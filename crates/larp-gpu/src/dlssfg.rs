@@ -1575,9 +1575,8 @@ pub(crate) fn present(
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
                 list.ResourceBarrier(&to_write);
-                let distortion = if feature.context.patched.disocclusion {
-                    // AMD's interpolation pass would misread the shadow's mark.
-                    let shadow = feature.context.patched.interpolation && crate::fgcar::shadow_on();
+                let distortion = if feature.context.patched.car() {
+                    let shadow = crate::fgcar::shadow_on();
                     car_field(&mut car, &mut car_old, &mut car_table, list, &inputs, reset, shadow)
                 } else {
                     None

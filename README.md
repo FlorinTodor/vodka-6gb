@@ -77,7 +77,7 @@ With FSR 2× and FSR 3.1's generator, three fixes replace passes of AMD's interp
 - `$env:LARP_FG_CAR_SHADOW = '0'`: the car's shadow edge flickers at speed again. Works only with the car fix on.
 - `$env:LARP_FG_EDGE_FIX = '0'`: the smeared band along the screen's edges while the camera moves comes back. Independent of the car fix.
 
-They need the shipped `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555 and a `vodka.exe` built with the FidelityFX SDK files (release builds always are), and leave FSR 4's ML generator alone. The log reports `FSR frame generation fixes: AMD's passes swapped for ours` when the frame generation context is made, or `AMD's passes not found; off` with another generator, or `not in this build` for a build without the SDK files.
+They need the shipped `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555 and a `vodka.exe` built with the FidelityFX SDK files (release builds always are), and leave FSR 4's ML generator alone. The log reports `FSR frame generation fixes: active, AMD's passes swapped for ours` when the frame generation context is made, `car fix off` when only one of the car fix's two passes was found, or `AMD's passes not found; off` with another generator, or `not in this build` for a build without the SDK files.
 
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 

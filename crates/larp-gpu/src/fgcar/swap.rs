@@ -13,7 +13,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Acquire, Release};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_SHADER_BYTECODE, ID3D12Device, ID3D12Device_Vtbl,
+    D3D12_CACHED_PIPELINE_STATE, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_SHADER_BYTECODE, ID3D12Device,
+    ID3D12Device_Vtbl,
 };
 use windows::core::{GUID, HRESULT, Interface};
 use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
@@ -248,6 +249,32 @@ fn ours_for(hash: u128, inverted: bool, wanted: Wanted) -> Option<(&'static [u8]
     }
 }
 
+/// Ours for the pass `desc` makes, while a context is made on this thread: the
+/// thread's `MAKING`, our bytecode and which pass it is.
+///
+/// # Safety
+///
+/// `desc` is null or points at a description whose bytecode pointer, when not
+/// null, has `BytecodeLength` readable bytes.
+unsafe fn ours_for_desc(desc: *const D3D12_COMPUTE_PIPELINE_STATE_DESC) -> Option<((bool, Wanted, Passes), &'static [u8], Passes)> {
+    // A thread past its thread-locals' end makes no context.
+    let making = MAKING.try_with(Cell::get).ok().flatten()?;
+    let (inverted, wanted, _) = making;
+    // SAFETY: by the caller.
+    let code = unsafe { desc.as_ref() }?.CS;
+    if code.pShaderBytecode.is_null() || code.BytecodeLength < 20 {
+        return None;
+    }
+    // SAFETY: by the caller, at least 20 bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), 20) };
+    let (ours, pass) = ours_for(checksum(bytes)?, inverted, wanted)?;
+    Some((making, ours, pass))
+}
+
+/// Our hook of `CreateComputePipelineState`. Nothing in it unwinds into the
+/// caller (the runtime's C++, which a panic would abort): a panic while
+/// choosing makes AMD's pass, and one while saying that ours was refused is
+/// dropped.
 unsafe extern "system" fn create_compute(
     this: *mut c_void,
     desc: *const D3D12_COMPUTE_PIPELINE_STATE_DESC,
@@ -255,37 +282,34 @@ unsafe extern "system" fn create_compute(
     out: *mut *mut c_void,
 ) -> HRESULT {
     let create = original().CreateComputePipelineState;
+    // SAFETY: the caller's description, as the method takes it.
+    let found = std::panic::catch_unwind(|| unsafe { ours_for_desc(desc) }).ok().flatten();
     // SAFETY: the call as it was made, to the method it was made for; the
     // caller owns the description and the other pointers.
     unsafe {
-        let making = MAKING.with(Cell::get);
-        let code = desc.as_ref().map(|asked| asked.CS);
-        let found = making.zip(code).and_then(|((inverted, wanted, _), code)| {
-            if code.pShaderBytecode.is_null() || code.BytecodeLength < 20 {
-                return None;
-            }
-            let bytes = std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), 20);
-            ours_for(checksum(bytes)?, inverted, wanted)
-        });
-        let (Some((inverted, wanted, mut swapped)), Some((ours, pass))) = (making, found) else {
+        let Some(((inverted, wanted, mut swapped), ours, pass)) = found else {
             return create(this, desc, iid, out);
         };
-        // AMD's root signature, borrowed; only the bytecode changes.
+        // AMD's root signature, borrowed; only the bytecode changes. A cached
+        // blob is of AMD's bytecode and would make the driver refuse ours.
         let mut patched = ManuallyDrop::new(desc.read());
         patched.CS = D3D12_SHADER_BYTECODE { pShaderBytecode: ours.as_ptr().cast(), BytecodeLength: ours.len() };
+        patched.CachedPSO = D3D12_CACHED_PIPELINE_STATE { pCachedBlob: std::ptr::null(), CachedBlobSizeInBytes: 0 };
         let result = create(this, &*patched, iid, out);
         if result.is_ok() {
             swapped.disocclusion |= pass.disocclusion;
             swapped.interpolation |= pass.interpolation;
-            MAKING.with(|m| m.set(Some((inverted, wanted, swapped))));
+            _ = MAKING.try_with(|m| m.set(Some((inverted, wanted, swapped))));
             result
         } else {
-            tracing::warn!(
-                hr = format_args!("{:#x}", result.0),
-                disocclusion = pass.disocclusion,
-                interpolation = pass.interpolation,
-                "FSR frame generation fixes: our pass was refused; AMD's is used"
-            );
+            _ = std::panic::catch_unwind(|| {
+                tracing::warn!(
+                    hr = format_args!("{:#x}", result.0),
+                    disocclusion = pass.disocclusion,
+                    interpolation = pass.interpolation,
+                    "FSR frame generation fixes: our pass was refused; AMD's is used"
+                );
+            });
             create(this, desc, iid, out)
         }
     }
@@ -379,6 +403,32 @@ mod tests {
         assert_eq!(outcome(edge, passes(true, true)), Outcome::Active);
         assert_eq!(outcome(edge, passes(false, false)), Outcome::NotFound);
         assert_eq!(outcome(edge, passes(true, false)), Outcome::NotFound);
+    }
+
+    /// The hook takes AMD's pass only while a context is made on this thread,
+    /// and never for a null description or too short bytecode.
+    #[test]
+    fn a_pass_is_chosen_only_while_making() {
+        let mut code = [0u8; 20];
+        code[..4].copy_from_slice(b"DXBC");
+        code[4..].copy_from_slice(&DISOCCLUSION[0].to_be_bytes());
+        let desc = |length| D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: length },
+            ..Default::default()
+        };
+        let (whole, short) = (desc(code.len()), desc(19));
+        let car = Wanted { car: true, edge: false };
+        // SAFETY: descriptions of live bytes, or null.
+        let choose = |d: *const D3D12_COMPUTE_PIPELINE_STATE_DESC| unsafe { ours_for_desc(d) };
+        assert!(choose(&whole).is_none(), "not while making");
+        let ((), _) = making((false, car, Passes::default()), || {
+            let (state, ours, pass) = choose(&whole).expect("AMD's disocclusion pass");
+            assert_eq!(state, (false, car, Passes::default()));
+            assert_eq!(ours.as_ptr(), DISOCCLUSION_STANDARD.as_ptr());
+            assert_eq!(pass, Passes { disocclusion: true, interpolation: false });
+            assert!(choose(&short).is_none());
+            assert!(choose(std::ptr::null()).is_none());
+        });
     }
 
     #[test]

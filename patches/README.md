@@ -10,7 +10,7 @@ them is in this repository.
 
 ## Which patch is which
 
-The switches (`LARP_FG_CAR_FIX`, `LARP_FG_CAR_SHADOW`, `LARP_FG_EDGE_FIX`)
+The switches (`LARP_FG_CAR_FIX`, `LARP_FG_EDGE_FIX`)
 are described in the main README, under "FSR 3.1 frame generation fixes".
 
 - `fsr3-edge-fade.patch`: the interpolation pass fades to the current frame
@@ -19,7 +19,7 @@ are described in the main README, under "FSR 3.1 frame generation fixes".
   from the distortion field (`LARP_FG_CAR_FIX`).
 - `fsr3-car-shadow.patch`: the interpolation pass leans toward the real
   frames where they disagree next to the car, for its shadow
-  (`LARP_FG_CAR_SHADOW`).
+  (`LARP_FG_CAR_FIX`, which needs both car patches' passes).
 
 ## Where the files come from
 

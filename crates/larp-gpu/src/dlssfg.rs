@@ -1242,7 +1242,6 @@ fn car_field<'a>(
     list: &ID3D12GraphicsCommandList,
     inputs: &Inputs,
     reset: bool,
-    shadow: bool,
 ) -> Option<&'a ID3D12Resource> {
     static SAID: AtomicBool = AtomicBool::new(false);
     let said = |why: &String| {
@@ -1264,7 +1263,6 @@ fn car_field<'a>(
         vectors_scale: inputs.vectors_scale,
         depth_inverted: inputs.depth_inverted,
         reset,
-        shadow,
         fov: inputs.fov,
     };
     let (field, held) = car.as_mut()?.record(list, &from).inspect_err(said).ok()?;
@@ -1576,8 +1574,7 @@ pub(crate) fn present(
                     .collect();
                 list.ResourceBarrier(&to_write);
                 let distortion = if feature.context.patched.car() {
-                    let shadow = crate::fgcar::shadow_on();
-                    car_field(&mut car, &mut car_old, &mut car_table, list, &inputs, reset, shadow)
+                    car_field(&mut car, &mut car_old, &mut car_table, list, &inputs, reset)
                 } else {
                     None
                 };

@@ -71,10 +71,9 @@ Run `.\vodka.exe config` to see the active data and cache paths. On Windows they
 
 ### FSR 3.1 frame generation fixes
 
-With FSR 2× and FSR 3.1's generator, three fixes replace passes of AMD's interpolation. All are on by default; set one to `0` (or `off`) before launching to turn it off and compare:
+With FSR 2× and FSR 3.1's generator, two fixes replace passes of AMD's interpolation. Both are on by default; set one to `0` (or `off`) before launching to turn it off and compare:
 
-- `$env:LARP_FG_CAR_FIX = '0'`: the player's car smears its colour across the road behind it again. The fix marks the car each frame so road it hid in one real frame takes its colour from the other.
-- `$env:LARP_FG_CAR_SHADOW = '0'`: the car's shadow edge flickers at speed again. Works only with the car fix on.
+- `$env:LARP_FG_CAR_FIX = '0'`: the player's car smears its colour across the road behind it again, and its shadow edge flickers at speed. The fix marks the car each frame so road it hid in one real frame takes its colour from the other, and the zone where its shadow can fall so the shadow stays where it is on screen. It needs both of its passes swapped; with only one found it stays off.
 - `$env:LARP_FG_EDGE_FIX = '0'`: the smeared band along the screen's edges while the camera moves comes back. Independent of the car fix.
 
 They need the shipped `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555 and a `vodka.exe` built with the FidelityFX SDK files (release builds always are), and leave FSR 4's ML generator alone. The log reports `FSR frame generation fixes: active, AMD's passes swapped for ours` when the frame generation context is made, `car fix off` when only one of the car fix's two passes was found, or `AMD's passes not found; off` with another generator, or `not in this build` for a build without the SDK files.

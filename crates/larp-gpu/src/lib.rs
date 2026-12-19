@@ -82,6 +82,7 @@ mod copystat;
 /// own in.
 #[cfg(feature = "diagnostics")]
 pub use copystat::Counting;
+pub mod antilag;
 pub mod descriptor;
 pub mod device;
 mod draw;

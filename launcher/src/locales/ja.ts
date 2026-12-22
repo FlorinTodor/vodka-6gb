@@ -42,6 +42,8 @@ export default {
   "Frame generation type": "フレーム生成方式",
   "Unlock frame generation": "フレーム生成アンロッカー",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "AMD Anti-Lag 2 には AMD のグラフィックスカードが必要です。",
   "Reflex Frame Warp": "Reflex フレームワープ",
   "Pedestrian density": "群衆の密度",
   "Sets upscaling, frame generation, texture quality, draw distance, and crowd and traffic density. Resets LOD. Changing any of these except frame generation shows Custom.": "アップスケーリング、フレーム生成、テクスチャ品質、描画距離、歩行者と車両の密度を設定し、LOD をリセットします。フレーム生成以外のいずれかを変更すると「カスタム」と表示されます。",

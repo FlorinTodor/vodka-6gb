@@ -40,6 +40,8 @@ export default {
   "Frame generation type": "Kare oluşturucu",
   "Unlock frame generation": "Kare oluşturma kilidini aç",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "AMD Anti-Lag 2, AMD bir ekran kartı gerektirir.",
   "Reflex Frame Warp": "Reflex Frame Warp",
   "Draw distance": "Görüş mesafesi çarpanı",
   "Pedestrian density": "Kalabalık yoğunluğu",

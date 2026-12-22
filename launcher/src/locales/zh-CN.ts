@@ -39,6 +39,8 @@ export default {
   "Frame generation type": "帧生成技术",
   "Unlock frame generation": "帧生成解锁工具",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "AMD Anti-Lag 2 需要 AMD 显卡。",
   "Reflex Frame Warp": "Reflex 帧变换",
   "Draw distance": "绘制距离比例",
   "Pedestrian density": "行人密度",

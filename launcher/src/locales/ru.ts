@@ -39,6 +39,8 @@ export default {
   "Frame generation type": "Генератор кадров",
   "Unlock frame generation": "Разблокировка генерации кадров",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "AMD Anti-Lag 2 требует видеокарту AMD.",
   "Reflex Frame Warp": "Reflex Frame Warp",
   "Draw distance": "Дальность прорисовки",
   "Pedestrian density": "Плотность пешеходов",

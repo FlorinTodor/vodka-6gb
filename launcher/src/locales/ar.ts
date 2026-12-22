@@ -40,6 +40,8 @@ export default {
   "Frame generation type": "مولّد الإطارات",
   "Unlock frame generation": "أداة تفعيل توليد الإطارات",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "يتطلب AMD Anti-Lag 2 بطاقة رسومات AMD.",
   "Reflex Frame Warp": "Reflex Frame Warp",
   "Draw distance": "مقياس مسافة الرسم",
   "Pedestrian density": "كثافة الحشود",

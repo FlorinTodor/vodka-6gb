@@ -40,6 +40,8 @@ export default {
   "Frame generation type": "Générateur d’images",
   "Unlock frame generation": "Déblocage de la génération d’images",
   "NVIDIA Reflex": "NVIDIA Reflex",
+  "AMD Anti-Lag 2": "AMD Anti-Lag 2",
+  "AMD Anti-Lag 2 requires an AMD graphics card.": "AMD Anti-Lag 2 nécessite une carte graphique AMD.",
   "Reflex Frame Warp": "Reflex Frame Warp",
   "Draw distance": "Distance d’affichage",
   "Pedestrian density": "Densité de la foule",

@@ -8936,6 +8936,17 @@ impl Drop for ScatterScratch {
     }
 }
 
+/// The size `LARP_PRETEND_CARD_MB` gives, in MiB: 2 GiB to 64 GiB.
+#[cfg(any(feature = "diagnostics", test))]
+fn pretended_card(value: &str) -> Option<u64> {
+    value.trim().parse().ok().filter(|mb| (2 << 10..=64 << 10).contains(mb))
+}
+
+#[test]
+fn a_pretended_card_has_a_sane_size() {
+    assert_eq!(["8188", " 8188 ", "8", "", "-1", "99999999"].map(pretended_card), [Some(8188), Some(8188), None, None, None, None]);
+}
+
 #[cfg(test)]
 mod scatter_range_tests {
     use super::*;
@@ -23959,10 +23970,17 @@ impl Host {
     }
 
     /// The host adapter's dedicated video memory in bytes (its physical
-    /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
+    /// size), or 0 where it cannot be asked. Diagnostics builds take
+    /// `LARP_PRETEND_CARD_MB` instead, with `--card-budget` to try the policy
+    /// of a smaller card. Unlike [`Self::video_memory`]'s
     /// budget this does not move with other processes or `--card-budget`.
     pub(crate) fn adapter_memory(&self) -> u64 {
         *self.adapter_memory.get_or_init(|| {
+            #[cfg(feature = "diagnostics")]
+            if let Some(mb) = std::env::var("LARP_PRETEND_CARD_MB").ok().and_then(|v| pretended_card(&v)) {
+                tracing::warn!(mb, "card memory: this run takes the card for one of this size (LARP_PRETEND_CARD_MB)");
+                return mb << 20;
+            }
             self.adapter
                 .as_ref()
                 .and_then(|a| unsafe { a.GetDesc1() }.ok())

@@ -488,6 +488,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // Which of two passes AMD's generator is given; no pipeline of the title's.
     "LARP_FG_CAR_FIX",
     "LARP_FG_EDGE_FIX",
+    // Diagnostics: how the card's memory is shared out.
+    "LARP_PRETEND_CARD_MB",
     "LARP_COALESCE_SENDS",
     "LARP_DROP_UNBUILT_RT",
     "LARP_TURN_LIMIT",

@@ -35,10 +35,10 @@ export function renderLauncherRows(): string {
     </div>
     <div class="setting-row" data-row-key="clearNews">
       <div class="setting-info">
-        <label class="setting-label" for="launcher-clearNews">${tx('Clear New tags on exit')}</label>
-        <p class="setting-desc">${tx('New and Updated mark options that an update added or changed. Turn off to keep the marks.')}</p>
+        <label class="setting-label" for="launcher-clearNews">${tx('Clear New and Updated tags on exit')}</label>
+        <p class="setting-desc">${tx('New and Updated mark options that an update added or changed. Search for either word to list them. Turn off to keep the marks.')}</p>
       </div>
-      <div class="setting-control-cell">${renderSwitch('launcher', 'clearNews', 'Clear New tags on exit', !keepNews())}</div>
+      <div class="setting-control-cell">${renderSwitch('launcher', 'clearNews', 'Clear New and Updated tags on exit', !keepNews())}</div>
     </div>
     <div class="setting-row" data-row-key="rememberWindowState">
       <div class="setting-info">

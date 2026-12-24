@@ -313,8 +313,8 @@ export const settingCopy: Record<string, SettingCopy> = {
   longPage: { label: 'One long page', description: 'Scroll from one page to the next. Turn off for separate pages.' },
   playPage: { label: 'Play page', description: 'Turn off to hide it. The Play button stays in the bar at the bottom of the other pages.' },
   clearNews: {
-    label: 'Clear New tags on exit',
-    description: 'New and Updated mark options that an update added or changed. Turn off to keep the marks.',
+    label: 'Clear New and Updated tags on exit',
+    description: 'New and Updated mark options that an update added or changed. Search for either word to list them. Turn off to keep the marks.',
   },
   rememberWindowState: { label: 'Remember window size' },
   playtime: {

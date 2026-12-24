@@ -253,6 +253,10 @@ function frameGeneratorNotes(key: string): { info: string[]; warn: string[] } {
       info.push(t(settingCopy.dlssInt8.description))
     }
   }
+  const times = Number.parseInt(fg)
+  if (!nonDlss && times > 2 && state.config.launch.vsync) {
+    warn.push(t('With VSync, generated frames count toward your display’s refresh rate. At 60 Hz, {0} leaves only {1} real frames per second.', `${times}×`, 60 / times))
+  }
   if (nonDlss && settingValue('frame_warp') === 'on') {
     warn.push(t('Frame Warp with Frame Generation requires DLSS Frame Generation.'))
   }

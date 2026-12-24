@@ -68,6 +68,17 @@ export function newsTag(key: string): News['tag'] | undefined {
   return entry.tag
 }
 
+/** Which tag a search asks for, in English or the launcher's language. */
+export function newsSearch(query: string, translate: (word: string) => string): News['tag'] | undefined {
+  const asked = query.trim().toLowerCase()
+  return (['New', 'Updated'] as const).find(tag => asked === tag.toLowerCase() || asked === translate(tag).toLowerCase())
+}
+
+/** For the search: also what this player has cleared already. */
+export function hasNews(key: string, tag: News['tag']): boolean {
+  return Object.hasOwn(news, key) && news[key].tag === tag && (!news[key].linux || !!state.config.linux)
+}
+
 /** The tags in the open settings section count as seen once the player is on that page. */
 export function noteNews(): void {
   if (state.tab !== 'Settings') return

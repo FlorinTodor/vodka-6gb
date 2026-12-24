@@ -120,6 +120,15 @@ Run `.\vodka-continued.exe config` to see the active data and cache paths. On Wi
 
 Neural Rendering is experimental and off by default. It requires native Windows, an active upscaler and a current NVIDIA driver. Install the model under **System → Runtimes**. GeForce RTX 50 and recognized RTX PRO Blackwell workstation and laptop GPUs require a signed NVIDIA model and confirmation from NGX. GeForce RTX 20/30/40 and recognized RTX A-series and RTX Ada workstation and laptop GPUs prefer the signed model and can use the SHA-256-verified openNR fallback with driver 610.88 or newer. A model number alone, such as RTX 5000, does not identify the architecture.
 
+### FSR 3.1 frame generation fixes
+
+With FSR as the frame generator, two fixes replace passes of AMD's FSR 3.1 generator. Both are on by default. To compare, set one to `0` before starting the game:
+
+- `LARP_FG_CAR_FIX=0`: the car smears its colour across the road behind it again, and the edge of its shadow flickers at speed.
+- `LARP_FG_EDGE_FIX=0`: the smeared band along the edges of the screen comes back while the camera moves.
+
+They need the `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555 that the launcher installs. FSR 4, DLSS and XeSS frame generation stay as they are. The log says `FSR frame generation fixes: active` when they run.
+
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
 On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:

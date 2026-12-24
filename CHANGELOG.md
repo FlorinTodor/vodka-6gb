@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Cars no longer smear or flicker at the rear bumper and shadow with FSR frame generation.** At speed, the generated frames moved the car's lower edge and its shadow along with the road. Reported by **u/iIVANFULL** on Reddit for an RX 6700 XT. The smeared band along the edges of the screen while the camera moves is gone as well. The fix is by [c0ldpiston](https://github.com/skuza-oss/vodka/pull/1604). It works with FSR 3.1 frame generation, which every card before the RX 9000 series uses. FSR 4, DLSS and XeSS frame generation are unchanged. `LARP_FG_CAR_FIX=0` and `LARP_FG_EDGE_FIX=0` turn the two parts off.
+- Building from source fetches 13 files of AMD's FidelityFX SDK 2.4.0 once, with `scripts/fetch-ffx.ps1` or `linux/fetch-ffx.sh`. See [patches](patches/README.md).
+
 ## 1.0.2 - Linux package, Quit Game and smoother shadows
 
 - **Quit Game in the pause menu**, under **Settings → Game**. It is off by default and an optional download: the launcher asks first, then fetches [NativeQuit](https://github.com/0xAuro/NativeQuit) by 0xAuro and the mod loader [VISE](https://github.com/letilav0/VISE) by letilav0 from their own release pages and checks both files. It saves, then closes the game. Windows only.

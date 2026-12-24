@@ -750,6 +750,8 @@ static LATE: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static COPIED: AtomicU64 = AtomicU64::new(0);
 static UNSUBMITTED: AtomicU64 = AtomicU64::new(0);
+/// FSR generations the car fix ([`crate::fgcar`]) was on for, without its mask.
+static NO_CAR_MASK: AtomicU64 = AtomicU64::new(0);
 /// Since the start; by generator.
 static FEATURES: AtomicU64 = AtomicU64::new(0);
 static COPIES_MADE: AtomicU64 = AtomicU64::new(0);
@@ -761,7 +763,7 @@ fn describe(texture: &ID3D12Resource) -> (D3D12_RESOURCE_DESC, (u64, u32, i32)) 
 }
 
 /// A texture of ours like `desc`, in `state`.
-fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
+pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
@@ -1362,7 +1364,7 @@ enum Shown {
 
 // As in dlss/nr.rs, a removed device completes no work, even at sent zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Finished(u64);
+pub(crate) struct Finished(pub(crate) u64);
 
 fn completion(value: u64) -> Option<Finished> {
     (value != u64::MAX).then_some(Finished(value))
@@ -1372,7 +1374,7 @@ fn next_signal(sent: u64) -> Option<u64> {
     sent.checked_add(1).filter(|&n| n != u64::MAX)
 }
 
-fn retire_completed<T>(holds: &mut Vec<(u64, T)>, finished: Finished) {
+pub(crate) fn retire_completed<T>(holds: &mut Vec<(u64, T)>, finished: Finished) {
     holds.retain(|(target, _)| *target > finished.0);
 }
 
@@ -1546,6 +1548,8 @@ struct Presenting {
     anew: bool,
     failures: u32,
     kept_failures: u32,
+    /// The player's car's marks for FSR frame generation ([`crate::fgcar`]).
+    car: Option<crate::fgcar::mask::Mask>,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1581,6 +1585,7 @@ impl Presenting {
             anew: true,
             failures: 0,
             kept_failures: 0,
+            car: None,
         })
     }
 
@@ -1611,6 +1616,7 @@ impl Presenting {
 
     fn release_images(&mut self) {
         self.pictures = None;
+        self.car = None;
         self.warp_field = None;
         self.stretched = None;
     }
@@ -1904,6 +1910,54 @@ impl Presenting {
             self.retire(Box::new(old));
         }
         Some(made)
+    }
+}
+
+/// Records the car's marks into `list` ([`crate::fgcar`]) and returns the
+/// distortion field. A mask of another render size moves to `old`, to be kept
+/// until the list has run. Without a mask the frame is generated without the
+/// car fix, counted in [`NO_CAR_MASK`].
+fn car_field<'a>(
+    car: &'a mut Option<crate::fgcar::mask::Mask>,
+    old: &mut Option<crate::fgcar::mask::Mask>,
+    table: &mut Option<crate::fgcar::mask::Table>,
+    list: &ID3D12GraphicsCommandList,
+    inputs: &Inputs,
+    reset: bool,
+) -> Option<&'a ID3D12Resource> {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let said = |why: &String| {
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!("FSR frame generation car fix: no car mask ({why}); frames go on without it (said once)");
+        }
+    };
+    if car.as_ref().is_some_and(|c| c.size() != inputs.render) {
+        *old = car.take();
+    }
+    if car.is_none() {
+        *car = crate::fgcar::mask::Mask::new(inputs.render).inspect_err(said).ok();
+    }
+    let from = crate::fgcar::mask::Inputs {
+        depth: &inputs.copies.depth,
+        vectors: &inputs.copies.vectors,
+        render: inputs.render,
+        vectors_size: inputs.vectors_size,
+        vectors_scale: inputs.vectors_scale,
+        depth_inverted: inputs.depth_inverted,
+        reset,
+        fov: inputs.fov,
+    };
+    // A mask that could not be made was said above.
+    let recorded = car.as_mut().map(|mask| mask.record(list, &from).inspect_err(said));
+    match recorded {
+        Some(Ok((field, held))) => {
+            *table = Some(held);
+            Some(field)
+        }
+        Some(Err(_)) | None => {
+            NO_CAR_MASK.fetch_add(1, Relaxed);
+            None
+        }
     }
 }
 
@@ -2266,6 +2320,9 @@ pub(crate) fn present(
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = step.as_secs_f32() * 1000.0;
+    let mut car = p.car.take();
+    let mut car_old = None;
+    let mut car_table = None;
     let ran = p.run(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(wanted).map(Arc::new));
@@ -2303,6 +2360,11 @@ pub(crate) fn present(
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
                 list.ResourceBarrier(&to_write);
+                let distortion = if feature.context.patched.car() {
+                    car_field(&mut car, &mut car_old, &mut car_table, list, &inputs, reset)
+                } else {
+                    None
+                };
                 let [right, up, forward, position] = view.axes();
                 let frame = crate::fsrfg::Frame {
                     swap_chain,
@@ -2323,6 +2385,7 @@ pub(crate) fn present(
                     up,
                     right,
                     forward,
+                    distortion,
                 };
                 failure = feature.context.generate(list, &frame).err();
                 let to_show: Vec<_> = pictures
@@ -2335,8 +2398,9 @@ pub(crate) fn present(
             list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
         }
     });
+    p.car = car;
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), car_old, car_table)));
     // NR can release its output on the very next present. Its own fence
     // covers evaluation, while this list has a later, independent fence.
     if shown.rest().is_some() {
@@ -3223,7 +3287,7 @@ pub(crate) fn report(frames: f64) {
         "  frame generation {}: per second {:.1} frames generated by DLSS and {:.1} by FSR, {:.1} presented by \
          it, {:.1} of the title's frames; per frame of the title {:.2} input copies, {:.2} presented as they are \
          for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} failed with DLSS and \
-         {:.2} with FSR (generation, feature or list), {:.2} resets, {:.2} of its own pictures shown late (the \
+         {:.2} with FSR (generation, feature or list), {:.2} generated by FSR without the car fix's mask, {:.2} resets, {:.2} of its own pictures shown late (the \
          next frame was there), {:.2} generated pictures let go; {} inputs of lists never submitted; since the \
          start {} FSR contexts made, {} input copy pairs",
         match (running(), generated_each()) {
@@ -3240,6 +3304,7 @@ pub(crate) fn report(frames: f64) {
         take(&STEPPED_ASIDE) / frames,
         take(&FAILED[dlss]) / frames,
         take(&FAILED[fsr]) / frames,
+        take(&NO_CAR_MASK) / frames,
         take(&RESETS) / frames,
         take(&LATE) / frames,
         take(&DROPPED) / frames,

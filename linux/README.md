@@ -98,7 +98,7 @@ bash linux/build.sh --check-deps
 bash linux/build.sh
 ```
 
-The dependency check reports the required Rust toolchain and target if missing. The executable goes to `target/x86_64-pc-windows-msvc/release/vodka-continued.exe`. Keep the same `CARGO_TARGET_DIR` if you override the Cargo output path. The build always puts compiled shaders in `target/shader-replace/`. Run the same setup and launch commands from the checkout root. Run `bash linux/tests/launcher.sh` for offline wrapper tests.
+The dependency check reports the required Rust toolchain and target if missing, and whether the FidelityFX SDK files for the FSR 3.1 frame generation fixes are there. The first build fetches them with `./linux/fetch-ffx.sh`. Offline, it warns and builds without those fixes. See [patches](../patches/README.md). The executable goes to `target/x86_64-pc-windows-msvc/release/vodka-continued.exe`. Keep the same `CARGO_TARGET_DIR` if you override the Cargo output path. The build always puts compiled shaders in `target/shader-replace/`. Run the same setup and launch commands from the checkout root. Run `bash linux/tests/launcher.sh` for offline wrapper tests.
 
 ### Building the shared launcher
 

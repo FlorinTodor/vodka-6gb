@@ -3,3 +3,5 @@
 *.rs text eol=lf
 # Mixed line endings upstream. Keep the bytes.
 crates/larp-shader/src/emit/key.rs -text
+# FidelityFX sources are patched as CRLF (crates/larp-gpu/build.rs): byte for byte.
+patches/*.patch -text

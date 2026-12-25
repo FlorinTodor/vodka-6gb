@@ -9,6 +9,7 @@
 - **The launcher no longer says that the frame rate limit "Auto" means 60 FPS.** Auto keeps the game's own limit, which is 30 FPS. Choose 60 or 120 in **Settings → Display** for more.
 - **Settings → Advanced → Environment variables** passes extra `LARP_` variables to the game, for example `LARP_KILLS_GO_ON=all` against blocky tree outlines on RX 6000 cards. Suggested by **vuduc810** ([#6](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/6)). They stay out of shared profiles.
 - **Smooth lamp shadows** no longer shows a fine grid in the soft edges right after a quick turn of the camera. Reported by **sYnapZiX** ([#1](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/1)).
+- The game has twice the room for its lists of the textures that objects in view need. It stopped itself when they ran out, as on an RTX 5080 with the distances under **Engine overrides** at 4× to 8×. This uses 5 MB more RAM. Not yet confirmed by the player who reported it.
 - Building from source fetches 13 files of AMD's FidelityFX SDK 2.4.0 once, with `scripts/fetch-ffx.ps1` or `linux/fetch-ffx.sh`. See [patches](patches/README.md).
 
 ## 1.0.2 - Linux package, Quit Game and smoother shadows

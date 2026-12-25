@@ -1756,7 +1756,7 @@ export default {
   "try Frame Generation Off": "フレーム生成をオフにしてみる",
   "try Series S profile to cut VRAM usage": "VRAM の使用量を減らすため Series S プロファイルを試す",
   "unknown date": "日付不明",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe は高パフォーマンス GPU で実行されるようになりました。",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe は次回の起動から高パフォーマンス GPU を使用します。",
   "{0} (Custom)": "{0} (カスタム)",
   "{0} B": "{0} B",
   "Memory channels": "メモリチャネル",

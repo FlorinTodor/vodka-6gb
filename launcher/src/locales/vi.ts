@@ -2148,7 +2148,7 @@ export default {
   "Variable-rate shading.": "Đổ bóng với tỷ lệ thay đổi.",
   "Vehicles in high detail at once.": "Số phương tiện hiển thị chi tiết cao cùng lúc.",
   "Width of the water reflection.": "Độ rộng của phản chiếu trên nước.",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe hiện chạy trên GPU Hiệu năng cao.",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe sẽ dùng GPU Hiệu năng cao từ lần khởi động sau.",
   "An installation is already in progress": "Một quá trình cài đặt đang diễn ra",
   "An operation is already running": "Một thao tác đang chạy",
   "Another installation or update is already in progress": "Một quá trình cài đặt hoặc cập nhật khác đang diễn ra",

@@ -2026,7 +2026,7 @@ export default {
   "try Ray Tracing Off to test stability": "안정성 확인을 위해 레이 트레이싱 끄기 시도",
   "try Series S profile to cut VRAM usage": "VRAM 사용량을 줄이기 위해 Series S 프로필 시도",
   "unknown date": "날짜 알 수 없음",
-  "vodka-continued.exe now runs on the High performance GPU.": "이제 vodka-continued.exe가 고성능 GPU에서 실행됩니다.",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe는 다음 시작부터 고성능 GPU를 사용합니다.",
   "{0} (Custom)": "{0} (사용자 지정)",
   "{0} / {1} verified · SHA-256": "{0} / {1} 검증 완료 · SHA-256",
   "{0} B": "{0} B",

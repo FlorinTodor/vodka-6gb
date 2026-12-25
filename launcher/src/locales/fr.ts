@@ -2050,7 +2050,7 @@ export default {
   "try Ray Tracing Off to test stability": "essayez de désactiver le ray tracing pour tester la stabilité",
   "try Series S profile to cut VRAM usage": "essayez le profil Series S pour réduire l’utilisation de mémoire vidéo",
   "unknown date": "date inconnue",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe s’exécute désormais sur le GPU hautes performances.",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe utilisera le GPU hautes performances dès le prochain démarrage.",
   "will be created on edit": "sera créé lors de la modification",
   "{0} (Custom)": "{0} (personnalisé)",
   "{0} / {1} verified · SHA-256": "{0} / {1} vérifiés · SHA-256",

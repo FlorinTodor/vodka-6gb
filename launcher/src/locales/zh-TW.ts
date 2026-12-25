@@ -2049,7 +2049,7 @@ export default {
   "try Series S profile to cut VRAM usage": "試著改用 Series S 設定檔以減少顯示記憶體用量",
   "unknown date": "日期未知",
   "unlocks NVIDIA Streamline DLSS Frame Generation (2×–4×) + Reflex with far cleaner image quality than FSR Frame Gen.": "可解鎖 NVIDIA Streamline DLSS 影格生成（2×–4×）與 Reflex，畫質遠優於 FSR 影格生成。",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe 現已配置為使用高效能 GPU。",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe 將從下次啟動起使用高效能 GPU。",
   "{0} (Custom)": "{0}（自訂）",
   "{0} / {1} verified · SHA-256": "已驗證 {0}/{1} 項 · SHA-256",
   "{0} B": "{0} B",

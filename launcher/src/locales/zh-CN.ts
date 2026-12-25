@@ -2011,7 +2011,7 @@ export default {
   "try Ray Tracing Off to test stability": "尝试关闭光线追踪，检查是否稳定",
   "try Series S profile to cut VRAM usage": "尝试改用 Series S 预设以减少显存占用",
   "unknown date": "日期未知",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe 现已配置为使用高性能 GPU。",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe 将从下次启动起使用高性能 GPU。",
   "{0} (Custom)": "{0}（自定义）",
   "{0} / {1} verified · SHA-256": "已校验 {0}/{1} 项 · SHA-256",
   "{0} B": "{0} B",

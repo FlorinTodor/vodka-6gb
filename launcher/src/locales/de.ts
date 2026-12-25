@@ -2272,7 +2272,7 @@ export default {
   "An operation is already running": "Es läuft bereits ein Vorgang",
   "Stop VODKA before installing an update": "Beende VODKA, bevor du ein Update installierst",
   "shader-replace is already clean.": "shader-replace enthält keine fremden Dateien.",
-  "vodka-continued.exe now runs on the High performance GPU.": "vodka-continued.exe läuft jetzt auf der Hochleistungs-GPU.",
+  "vodka-continued.exe uses the High performance GPU from its next start.": "vodka-continued.exe nutzt ab dem nächsten Start die Hochleistungs-GPU.",
   "Choose an absolute path": "Wähle einen absoluten Pfad",
   "This drive does not exist": "Dieses Laufwerk existiert nicht",
   "Select a shader replacement folder": "Wähle einen Ordner mit Shader-Ersetzungen",

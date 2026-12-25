@@ -172,7 +172,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   frame_rate: {
     label: 'Frame rate limit',
-    description: 'Auto keeps the game’s own limit of 30 FPS. Choose 60 or 120 for more. A steady lower limit feels smoother than an unstable higher one. 120 adds CPU load.',
+    description: 'Auto limits to 60 FPS. A steady lower limit feels smoother than an unstable higher one. 120 adds CPU load.',
     impact: { CPU: 2 },
   },
   frame_pacing: {

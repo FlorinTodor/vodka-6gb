@@ -717,6 +717,7 @@ impl Setting {
         match self.key {
             "panel_position" => Some("top-left"),
             "overlay_opacity" => Some("80%"),
+            "frame_rate" => Some("60"),
             _ => self.target.layer_default(),
         }
     }

@@ -503,8 +503,7 @@ options! {
         "resolution" => row("Resolution",
             "The game sets this once when it starts. Change it in the launcher before you play."),
         "frame_rate" => row("Frame rate limit",
-            "Default keeps the game's own limit, 30 FPS. Choose 60 or 120 for more. \
-             A steady lower limit can feel smoother than a higher frame rate that jumps around."),
+            "The default is 60 FPS. A steady lower limit can feel smoother than a higher frame rate that jumps around."),
     }
     BRIGHTNESS("Brightness and HDR") {
         "gamma" => row("Gamma", "Higher values look darker.").slider().when(|v| v("hdr") == 0.0),

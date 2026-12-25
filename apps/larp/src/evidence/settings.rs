@@ -324,7 +324,7 @@ impl Settings {
             ("fg", enabled("frame_generation").to_string()),
             (
                 "frameCap",
-                (values.get("frame_rate").copied().unwrap_or(0.0) as u32).to_string(),
+                (values.get("frame_rate").copied().unwrap_or(60.0) as u32).to_string(),
             ),
             ("hdr", enabled("hdr").to_string()),
             ("sync", sync.to_string()),

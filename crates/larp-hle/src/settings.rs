@@ -73,6 +73,9 @@ fn definitions() -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().chain(panels::EXTRA)
 }
 
+/// The frame rate limit with none chosen ([`Setting::layer_default`]).
+const DEFAULT_FRAME_RATE: f64 = 60.0;
+
 fn layer_default(def: &Setting) -> Option<&'static str> {
     def.layer_default()
 }
@@ -105,6 +108,8 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            // The title's own limit is 30. Many players took that for a slow PC.
+            .or_else(|| (self.def.key == "frame_rate").then_some(DEFAULT_FRAME_RATE))
     }
 
     // A live block may already contain our zero from native TAAU. Use
@@ -2243,7 +2248,11 @@ mod tests {
         rate.env = None;
         rate.title = Some(40.0);
         rate.running = parse(rate.def, "default").unwrap();
-        assert_eq!(rate.written(), None);
+        // None chosen is ours, not the title's.
+        assert_eq!(rate.written(), Some(60.0));
+        assert_eq!(rate.block_value(false, rate.title), Some(60.0));
+        assert_eq!(rate.def.layer_default(), Some("60"));
+        assert_eq!(rate.text(None), "default (60)");
         assert_eq!(rate.title, Some(40.0));
     }
 

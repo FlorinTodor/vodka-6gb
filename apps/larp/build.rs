@@ -47,13 +47,26 @@ fn main() {
     build_id();
 }
 
-/// Gives `vodka-continued.exe` the launcher's icon, for Explorer and the taskbar.
+/// Gives `vodka-continued.exe` the launcher's icon, for Explorer and the taskbar,
+/// and says what it is (Explorer's Details).
 fn icon() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let from = repo.join("launcher/src-tauri/icons/icon.ico");
     println!("cargo:rerun-if-changed={}", from.display());
     let ico = std::fs::read(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
     let res = exe_icon::resource(&ico).unwrap_or_else(|| panic!("{}: not a whole icon file", from.display()));
+    let version = env!("CARGO_PKG_VERSION");
+    let strings = [
+        ("CompanyName", "Vodka Continued"),
+        ("FileDescription", "Vodka Continued"),
+        ("FileVersion", version),
+        ("InternalName", "vodka-continued"),
+        ("LegalCopyright", "VODKA by skuza and contributors, GPL-3.0-or-later"),
+        ("OriginalFilename", "vodka-continued.exe"),
+        ("ProductName", "Vodka Continued"),
+        ("ProductVersion", version),
+    ];
+    let res = exe_icon::with_version(res, version, &strings).unwrap_or_else(|| panic!("no version in {version}"));
     let to = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("vodka-icon.res");
     std::fs::write(&to, res).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
     println!("cargo:rustc-link-arg-bins={}", to.display());

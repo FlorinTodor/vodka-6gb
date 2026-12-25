@@ -1,0 +1,14 @@
+{
+  "env": {
+    "LARP_D3D12_BG_MODE": "no-work",
+    "LARP_RESOLUTION": "1920x1080",
+    "LARP_NO_MODS": "0",
+    "LARP_DSTORAGE_CACHE_GB": "256",
+    "LARP_LAZY_PIPELINES": "0",
+    "LARP_DLSS_PATH": "{sourceDir}\\dlss",
+    "LARP_STREAMLINE_DIR": "{sourceDir}\\streamline",
+    "LARP_FSR_PATH": "{sourceDir}\\fsr",
+    "LARP_XESS_PATH": "{sourceDir}\\xess"
+  },
+  "extraArgs": "--stream-budget 3400 --console series-s"
+}

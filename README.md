@@ -1,3 +1,5 @@
+> **Versión personal y no oficial** de Vodka 0.9.2 para una RTX 2060 de 6 GB. Cambios y medidas: [mi-pc/LEEME.md](mi-pc/LEEME.md).
+
 # VODKA
 
 **[🌐 vodka.build](https://vodka.build/)** · **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**

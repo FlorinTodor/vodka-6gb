@@ -12,6 +12,7 @@
 - **Use High performance GPU** under **PC recommendations** works while the game is running. It stopped with "This VODKA installation is already in use", although it only sets the graphics card for the next start.
 - The README explains the portable mode with `vodka-portable.txt`. Suggested by **Iahim** ([#10](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/10)).
 - **System → Runtimes** no longer calls DirectX, SDL or another package missing when only its license text is not there. Reported by **Iahim** ([#12](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/12)).
+- **Xbox controllers no longer get the PS5 vibration volume.** Since 0.9.2 every controller did, which could make the vibration far too strong. Reported by **saga** ([#23](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/23)).
 - The benchmark explains what to do when Windows reports no load figures ("Windows load counters stopped responding"), with the commands that rebuild the Windows performance counters.
 - Building from source fetches 13 files of AMD's FidelityFX SDK 2.4.0 once, with `scripts/fetch-ffx.ps1` or `linux/fetch-ffx.sh`. See [patches](patches/README.md).
 

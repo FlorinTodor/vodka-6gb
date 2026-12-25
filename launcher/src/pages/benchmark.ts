@@ -356,10 +356,13 @@ const REBUILD_COUNTERS = ['C:\\Windows\\System32\\lodctr.exe /R', 'C:\\Windows\\
 function renderFailure(message: string, attributes = '', busy: BenchmarkRun['busy'] = []): string {
   const counters = /Windows load counters (?:stopped responding|unavailable)/.test(message)
   const loaded = /Background (?:CPU|GPU)|background load/.test(message)
+  // Only a closed window ends the game with exit code 0. A crash leaves another code.
+  const closed = /exited during \w+ \(0\)/.test(message)
   return `<p class="bench-error"${attributes}>${esc(backendText(message))}</p>
     ${counters ? `<p>${tx('Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.')}</p>
     <pre class="bench-commands" dir="ltr">${REBUILD_COUNTERS.map(esc).join('\n')}</pre>` : ''}
     ${loaded ? `<p>${tx('Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.')}</p>` : ''}
+    ${closed ? `<p>${tx('The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.')}</p>` : ''}
     ${loaded && busy.length ? `<p>${tx('Busiest programs: {0}', busy.map(b => `${b.name} (${b.percent}%)`).join(', '))}</p>` : ''}`
 }
 

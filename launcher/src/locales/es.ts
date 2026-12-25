@@ -2069,6 +2069,7 @@ export default {
   "VIrage failed ({0})": "VIrage falló ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows no informó a tiempo de la carga del PC. Reinicia el PC y vuelve a ejecutar el benchmark. Si sigue fallando, reconstruye los contadores de rendimiento de Windows: abre el Símbolo del sistema como administrador, ejecuta estos comandos uno por uno y reinicia el PC.",
   "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "Otros programas usaban demasiado el PC. El benchmark necesita que estén por debajo del 15 % del procesador y del 20 % de la tarjeta gráfica. Cierra navegadores, grabadores, launchers y descargas, espera un minuto tras encender el PC y vuelve a ejecutarlo.",
+  "The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.": "La ventana del juego se cerró durante el benchmark. El benchmark cierra el juego por sí mismo al terminar, así que no uses el PC hasta entonces y vuelve a ejecutarlo.",
   "Busiest programs: {0}": "Programas más activos: {0}",
   "Peak VRAM": "VRAM máxima",
   "VIrage produced no report": "VIrage no generó ningún informe",

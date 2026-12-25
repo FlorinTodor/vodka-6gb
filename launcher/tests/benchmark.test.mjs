@@ -181,3 +181,10 @@ test('A PC too busy for the benchmark names the programs', () => {
   page.error = message
   assert.match(renderBenchmark(), /role="alert"[\s\S]*below 15% of the processor/)
 })
+
+test('A closed game window is told apart from a crash during the flight', () => {
+  const { renderDetail } = fixture({ backendText: String })
+  const detail = code => renderDetail({ id: 'a', passes: [], settings: {}, duration: 60, message: `Victory exited during flyover (${code}) (VIrage failed (exit code: 13))` })
+  assert.match(detail(0), /The game window was closed/)
+  assert.doesNotMatch(detail(3221225477), /The game window was closed/)
+})

@@ -2273,6 +2273,7 @@ export default {
   "VIrage failed ({0})": "VIrage 실패({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows가 PC 부하를 제때 보고하지 않았습니다. PC를 다시 시작하고 벤치마크를 다시 실행하세요. 계속 실패하면 Windows 성능 카운터를 다시 빌드하세요. 명령 프롬프트를 관리자 권한으로 열고 다음 명령을 하나씩 실행한 뒤 PC를 다시 시작하세요.",
   "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "다른 프로그램이 PC를 너무 많이 사용했습니다. 벤치마크를 실행하려면 이들의 사용률이 프로세서의 15%, 그래픽 카드의 20%보다 낮아야 합니다. 브라우저, 녹화 프로그램, 런처, 다운로드를 닫고 PC를 켠 뒤 1분 정도 기다렸다가 다시 실행하세요.",
+  "The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.": "벤치마크 중에 게임 창이 닫혔습니다. 벤치마크가 끝나면 게임을 자동으로 닫으므로 그때까지 PC를 사용하지 말고 다시 실행하세요.",
   "Busiest programs: {0}": "가장 많이 사용한 프로그램: {0}",
   "Peak VRAM": "최대 VRAM",
   "VIrage produced no report": "VIrage가 보고서를 생성하지 않았습니다",

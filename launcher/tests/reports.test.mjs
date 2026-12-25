@@ -117,6 +117,7 @@ test('The relay passes a report on without pings, addresses or its secret', asyn
   assert.equal(reply.status, 200)
   assert.match(json.id, /^[2-9A-HJKMNP-Z]{8}$/)
   assert.equal(calls[0][0], env.FLUXER_WEBHOOK)
+  assert.equal(calls[0][1].redirect, 'manual', 'Cloudflare refuses every other value but follow')
   const form = calls[0][1].body
   const message = JSON.parse(form.get('payload_json'))
   assert.deepEqual(message.allowed_mentions, { parse: [] })

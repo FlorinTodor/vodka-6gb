@@ -95,11 +95,12 @@ export default {
     try {
       const url = new URL(env.FLUXER_WEBHOOK)
       if (url.protocol !== 'https:') throw new Error('address')
-      sent = await fetch(url, { method: 'POST', body: form, redirect: 'error', signal: AbortSignal.timeout(20_000) })
+      sent = await fetch(url, { method: 'POST', body: form, redirect: 'manual', signal: AbortSignal.timeout(20_000) })
     } catch {
       return answer(502, { error: 'channel' })
     }
     if (sent.status === 429) return answer(429, { error: 'busy' })
-    return sent.ok ? answer(200, { id }) : answer(502, { error: 'channel' })
+    // The channel's status helps to repair the relay and gives nothing away.
+    return sent.ok ? answer(200, { id }) : answer(502, { error: 'channel', status: sent.status })
   },
 }

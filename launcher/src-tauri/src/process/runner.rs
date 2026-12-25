@@ -254,7 +254,15 @@ impl Runner {
             attempt,
         };
         let base = base.to_owned();
-        let user_details = std::env::var_os(gpu_details::SWITCH);
+        let custom_env = config::custom_env(&config.launch.custom_env).unwrap_or_default();
+        if !custom_env.is_empty() {
+            let list: Vec<_> = custom_env.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            output.note(format!("Environment variables from Settings → Advanced: {}", list.join("; ")));
+        }
+        let user_details = std::env::var_os(gpu_details::SWITCH).or_else(|| {
+            let (_, value) = custom_env.iter().find(|(name, _)| name == gpu_details::SWITCH)?;
+            Some(value.into())
+        });
         if gpu_details::apply(&mut first, kind, &config.launch, &base, user_details.as_deref()) {
             output.note("Light GPU crash details are on for this run (LARP_D3D12_DRED=hw) because an earlier one ended in a graphics failure. You can turn this off in Settings → Advanced.");
             output

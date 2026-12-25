@@ -112,6 +112,8 @@ pub(super) struct Menu {
     pending: Option<Pending>,
     rebind: Option<Rebind>,
     pad_rebind: Option<PadRebind>,
+    /// The first-person choice that its key (F7) comes back to.
+    first_person_view: Option<usize>,
     /// The pad's buttons held at this poll, before any remap: a bit each in the
     /// order remapping has.
     pad_buttons: u16,

@@ -79,6 +79,8 @@ export interface LaunchOptions {
   /** 'last', 'primary' or the id of a display. */
   gameDisplay: string
   gameDisplayName: string
+  /** More LARP_* variables, `NAME=value` with `;` between them. */
+  customEnv: string
 }
 
 export interface Theme {

@@ -490,7 +490,16 @@ fn commit(s: &mut State, item: Item, index: Pick) {
 
 pub(super) fn first_person(s: &mut State) {
     if let Some(i) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson) {
-        change(s, i, Some(usize::from(!crate::firstperson::on())));
+        // The key switches between Off and the view chosen last.
+        let last = s.menu.first_person_view.unwrap_or(1);
+        let to = match s.opts[i].wanted {
+            Some(now) if now != 0 => {
+                s.menu.first_person_view = Some(now);
+                0
+            }
+            _ => last,
+        };
+        change(s, i, Some(to));
     }
 }
 

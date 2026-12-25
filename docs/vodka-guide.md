@@ -82,7 +82,7 @@ Find these settings under **F10 → Display → Overlays**. The launcher also of
 
 ### First-person camera
 
-On game version 1.0.2.1, turn on **First-person view** under **F10 → Display → Camera** or **Settings → Game → Camera** in the launcher. **F7** switches views. **First-person field of view** sets the horizontal angle at 16:9 from 70° to 120°. Zoom and camera effects can change the visible angle. Use **Reset to default** in F10 to restore the original angle.
+On game version 1.0.2.1, turn on **First-person view** under **F10 → Display → Camera** or **Settings → Game → Camera** in the launcher. Choose **Everywhere**, or **In vehicles** to see in first person only while you are in one. **F7** turns the chosen view off and on. **First-person field of view** sets the horizontal angle at 16:9 from 70° to 120°. Zoom and camera effects can change the visible angle. Use **Reset to default** in F10 to restore the original angle.
 
 ### HDR
 
@@ -322,7 +322,7 @@ Each hitch report shows the time and volume of data copied from the game's memor
 
 The `host pipeline workers: in-world concurrency cap` line shows two limits after startup. `in_world_cap` counts workers eligible for any job. `requested_cap` includes those same workers plus any reserved for pipelines the game requests. For example, `2` and `3` allow up to three workers in total. Setting `LARP_IN_WORLD_PIPELINE_WORKERS=2` in that case leaves two for both limits.
 
-Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
+Optional environment variables for troubleshooting are listed below. Set them in the launcher under **Settings → Advanced → Environment variables**, as `NAME=value` with a semicolon between two of them. Restart the game after changing one.
 
 | Variable | Effect |
 | --- | --- |

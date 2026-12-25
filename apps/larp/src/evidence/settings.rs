@@ -52,7 +52,7 @@ fn override_value(s: &Setting, text: &str) -> Option<f64> {
             _ => choice(s, t),
         },
         Target::TextureDetail | Target::FirstPerson
-            if matches!(t, "0" | "1") || (s.target == Target::TextureDetail && t == "2") =>
+            if matches!(t, "0" | "1" | "2") =>
         {
             num()
         }

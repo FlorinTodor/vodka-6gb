@@ -172,7 +172,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   frame_rate: {
     label: 'Frame rate limit',
-    description: 'A steady lower limit feels smoother than an unstable higher frame rate. 120 adds CPU load.',
+    description: 'Auto keeps the game’s own limit of 30 FPS. Choose 60 or 120 for more. A steady lower limit feels smoother than an unstable higher one. 120 adds CPU load.',
     impact: { CPU: 2 },
   },
   frame_pacing: {
@@ -281,7 +281,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   skipIntro: { label: 'Skip intro videos' },
   first_person: {
     label: 'First-person view',
-    description: 'Plays on foot and in vehicles from first person. F7 switches views in game.',
+    description: 'Everywhere, or only while you are in a vehicle. Press F7 to toggle.',
   },
   first_person_fov: { label: 'First-person field of view' },
   steadierSound: {

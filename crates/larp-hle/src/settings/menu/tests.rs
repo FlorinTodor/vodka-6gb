@@ -670,6 +670,16 @@ fn pad_settings_and_f7_still_work_without_mouse_and_keyboard() {
         assert_eq!(crate::firstperson::on(), on);
         assert!(!poll(&mut s, 0, false, &[]));
     }
+    // Off and back, F7 keeps the view chosen last: here only in vehicles, so on foot nothing shows.
+    let view = s.opts.iter().position(|o| o.def.key == "first_person").unwrap();
+    change::change(&mut s, view, Some(2));
+    for (pick, text) in [(0, "off"), (2, "vehicles"), (0, "off")] {
+        assert!(!poll(&mut s, FIRST_PERSON, true, &[]));
+        assert!(!poll(&mut s, 0, false, &[]));
+        assert_eq!(s.opts[view].wanted, Some(pick));
+        assert!(!crate::firstperson::on());
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains(&format!("first_person = {text}")));
+    }
     assert!(std::fs::read_to_string(&s.path).unwrap().contains("; keep"));
     std::fs::remove_file(s.path).unwrap();
 }
@@ -1217,7 +1227,7 @@ fn settings_mouse_clicks_the_displayed_switch_and_scrolls_both_ways() {
     let mut s = menu_with_options();
     s.path = std::env::temp_dir().join(format!("larp-menu-click-{}.ini", std::process::id()));
     std::fs::write(&s.path, "").unwrap();
-    let switch = Item::Option("first_person");
+    let switch = Item::Option("hdr");
     select(&mut s, Tab::Display, switch);
     let view = s.menu.shown.as_ref().unwrap();
     let row = view.selected;
@@ -1233,7 +1243,7 @@ fn settings_mouse_clicks_the_displayed_switch_and_scrolls_both_ways() {
     let click = Pointer { pressed: true, released: true, ..Pointer::default() };
     assert!(mouse::handle(&mut s, click, at, now));
     change::flush(&mut s);
-    assert!(std::fs::read_to_string(&s.path).unwrap().contains("first_person = on"));
+    assert!(std::fs::read_to_string(&s.path).unwrap().contains("hdr = on"));
     let mut view = view::build(&mut s);
     view.scroll = 0.0;
     let step = view.scroll_most().min(100.0);
@@ -1257,16 +1267,16 @@ fn a_setting_that_only_appeared_is_not_edited_when_the_change_before_it_is_not_s
     let parent = std::env::temp_dir().join(format!("larp-menu-unsaved-{}", std::process::id()));
     std::fs::write(&parent, "").unwrap();
     s.path = parent.join("settings.ini"); // A file as its parent: no save succeeds.
-    let (switch, fov) = (Item::Option("first_person"), Item::Option("first_person_fov"));
-    select(&mut s, Tab::Display, switch);
-    press(&mut s, CONFIRM);
+    let (view_row, fov) = (Item::Option("first_person"), Item::Option("first_person_fov"));
+    select(&mut s, Tab::Display, view_row);
+    press(&mut s, RIGHT);
     let i = s.menu.items.iter().position(|&i| i == Some(fov)).unwrap();
     let view = s.menu.shown.as_ref().unwrap();
     let at = (0..640).map(|y| Point::new(560.0, y as f32))
         .find(|&p| matches!(view.target(p), Some(Target::Slider(row, _)) if row == i)).unwrap();
     let click = Pointer { down: true, pressed: true, moved: true, ..Pointer::default() };
     assert!(mouse::handle(&mut s, click, at, Instant::now()));
-    assert_eq!(s.menu.selected(), Some(switch));
+    assert_eq!(s.menu.selected(), Some(view_row));
     assert!(s.menu.status.as_ref().unwrap().problem);
     assert!(s.menu.pending.is_none() && s.menu.drag.is_none());
     assert_eq!(first_person_fov(), None);

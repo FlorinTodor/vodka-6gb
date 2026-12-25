@@ -503,7 +503,8 @@ options! {
         "resolution" => row("Resolution",
             "The game sets this once when it starts. Change it in the launcher before you play."),
         "frame_rate" => row("Frame rate limit",
-            "A steady lower limit can feel smoother than a higher frame rate that jumps around."),
+            "Default keeps the game's own limit, 30 FPS. Choose 60 or 120 for more. \
+             A steady lower limit can feel smoother than a higher frame rate that jumps around."),
     }
     BRIGHTNESS("Brightness and HDR") {
         "gamma" => row("Gamma", "Higher values look darker.").slider().when(|v| v("hdr") == 0.0),
@@ -519,7 +520,7 @@ options! {
     }
     CAMERA("Camera") {
         "first_person" => row("First-person view",
-            "Shows your character's view on foot and in vehicles. \
+            "Shows your character's view everywhere, or only while you are in a vehicle. \
              Requires game version 1.0.2.1."),
         "first_person_fov" => row("First-person field of view",
             "How wide the view is, measured horizontally at 16:9. Zoom still works.")
@@ -730,6 +731,8 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         ("panel_position", "bottom-right") => "Bottom right",
         ("panel_position", "top-center") => "Top center",
         ("panel_position", "bottom-center") => "Bottom center",
+        ("first_person", "on") => "Everywhere",
+        ("first_person", "vehicles") => "In vehicles",
         ("upscaler", "off") => "TAAU",
         ("upscaler_sharpening", "1") => "1.0",
         ("texture_detail", "1 level down") => "Half",

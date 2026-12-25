@@ -1,6 +1,6 @@
 # Vodka Continued
 
-The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.0 Beta 2**, a test version. The latest finished version is 1.0.2. It is aimed mainly at graphics cards with 12 GB of video memory: lower and honest memory use, fewer freezes and a correct picture. It also takes in all or part of 73 open pull requests for the original.
+The original VODKA project has shut down. Vodka Continued goes on from its last version. This is version **1.1.0**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 73 open pull requests for the original, and 67 that the community made for this fork.
 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
@@ -28,6 +28,17 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 ## What is different from the original
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
+
+### New in 1.1.0
+
+- **Nearly full graphics cards stay fast.** Windows could move about 174 MB that every frame needs to the PC's slower memory. With that data there, the same flight ran at 47 instead of 61 FPS. While the card has room, nothing changes. After **Baphomet**'s work on [Darner](https://git.gtahub.st/TrustNo1/Darner/pulls/1180).
+- **The launcher recommends the Performance preset for cards of up to 8 GB.** In a flight through the city it gave 18% more FPS and used 0.4 GB less video memory.
+- **67 pull requests by the community**: a crash with explosions, ghosting raw reflections, trigger vibration, late textures on processors with a few slow cores, and many small savings.
+- **Cars no longer smear at the rear bumper and shadow with FSR frame generation**, by [c0ldpiston](https://github.com/skuza-oss/vodka/pull/1604).
+- **60 FPS is the default limit**, first person can be limited to vehicles, and the benchmark explains why a run failed.
+- **The launcher can send crash reports, if you agree.** It asks once and sends nothing without a yes. [What a report contains](docs/vodka-guide.md#crash-reports).
+
+The [changelog](CHANGELOG.md) names every change and its author.
 
 ### The launcher
 
@@ -213,7 +224,7 @@ You need a working VODKA folder. If you have none, follow the [quick start in th
 2. Copy your VODKA folder, your saves and your launcher settings to a safe place. **Settings → Launcher → Folders** shows where your saves are. The launcher settings are in `launcher-config.json`, in `%APPDATA%\app.skuza.vodka` or beside the launcher.
 3. Download `vodka-continued-win64.zip` and `SHA256SUMS.txt` from the [releases page](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases). Compare the checksum with `Get-FileHash -Algorithm SHA256 .\vodka-continued-win64.zip`.
 4. Extract the ZIP over your VODKA folder and replace the files. Your runtimes and mods stay in place.
-5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.0-beta.2**.
+5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.0**.
 6. Delete `vodka.exe` and `vodka-launcher.exe` if they are still in the folder. They are the old programs under their old names. Point your own shortcuts, and anything that watches for `vodka.exe`, to the new names. If you raised the driver's shader heap or chose the graphics card for `vodka.exe`, **System → Health** offers it again for the new name.
 
 **Coming from the original or from an earlier version of this fork, install this one by hand once.** The project's address has changed, and the older launchers only look at the old one. They do not show this update.

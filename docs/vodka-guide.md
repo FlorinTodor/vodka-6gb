@@ -26,7 +26,7 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 ## Quick start
 
-For a per-user Windows installation, download `Vodka-Continued-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\Vodka-Continued-Setup.exe` before running it. Choose a dedicated VODKA folder.
+If a release has an installer, you can use it for a per-user Windows installation: download `Vodka-Continued-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\Vodka-Continued-Setup.exe` before running it. Choose a dedicated VODKA folder.
 
 For a portable installation, download `vodka-continued-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-continued-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 

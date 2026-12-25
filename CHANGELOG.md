@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Explosions should no longer stop the graphics card.** One particle effect could be given far more work than a card can do in one go, for example at the boats in chapter 5. Found and explained by **firewaterburn12345** ([#17](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/17)), fixed by **samblian** ([#25](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/25)).
+- **Raw reflections at native 4K** should no longer ghost. Reported by **zy77329** ([#15](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/15)), fixed by **samblian** ([#27](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/27)).
+- **Raw reflections** keep very bright spots instead of turning them black, by **Bionov** and **FIocker** ([#31](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/31)), and flicker less when a frame is missing, by **recompdev** and **sanjxz54** ([#46](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/46), [#76](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/76)).
+- **DLSS** samples more positions per pixel, above all with Ray Reconstruction, for a calmer picture. By **Logan**, **finn** and **sanjxz54** ([#48](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/48)).
+- The launcher remembers that the shaders are prepared. It said **Not checked** after every restart. Reported by **bruno32600** ([#118](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/118)).
+- `LARP_4K_UI_PLANE=1` lets **Reflex 2 Frame Warp** work at 3840x2160. Suggested by **aboba228** ([#43](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/43)), by **lixonik** ([#53](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/53)).
+- **Quit Game** shows the installed versions of its add-ons. Suggested by **Iahim** ([#106](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/106)).
+
 ## 1.1.0 - FSR frame generation fixes, 60 FPS and first person in vehicles
 
 - **Cars no longer smear or flicker at the rear bumper and shadow with FSR frame generation.** At speed, the generated frames moved the car's lower edge and its shadow along with the road. Reported by **u/iIVANFULL** on Reddit for an RX 6700 XT. The smeared band along the edges of the screen while the camera moves is gone as well. The fix is by [c0ldpiston](https://github.com/skuza-oss/vodka/pull/1604). It works with FSR 3.1 frame generation, which every card before the RX 9000 series uses. FSR 4, DLSS and XeSS frame generation are unchanged. `LARP_FG_CAR_FIX=0` and `LARP_FG_EDGE_FIX=0` turn the two parts off.

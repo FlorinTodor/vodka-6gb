@@ -332,6 +332,8 @@ Optional environment variables for troubleshooting are listed below. Set them in
 | `LARP_DSTORAGE_BARRIER_PRIO=0` | Turn off FIFO realtime texture-ring draining and immediate polled synchronous packfile reads. |
 | `LARP_SNAPSHOT_SCATTER=0` | Copy shader data snapshots one at a time instead of filling a batch with a GPU shader. |
 | `LARP_SNAPSHOT_WIPE=0` | When snapshots are copied individually, clear the padding for each one separately. This has no effect on batches filled by a GPU shader. |
+| `LARP_4K_UI_PLANE=1` | At 3840x2160, keep the interface on a plane of its own as at other sizes. Reflex 2 Frame Warp needs that. Uses 64 MiB more. Off by default, takes effect at the next start. |
+| `LARP_DLSS_JITTER_32` | `1` always uses at least 32 jitter positions with DLSS, `0` never does. Unset: with Ray Reconstruction only. |
 | `LARP_RESET_TARGET_VIEWS=0` | Skip cleanup of unused standalone render target views after a reset. This can keep more video memory in use. |
 | `LARP_PLACE_VALUES=0` | Disable an optimization that lets some Radeon compute shaders reuse calculations across branches. Changing this setting can make VODKA prepare shaders and pipelines again. |
 | `LARP_HELPER_AT_ENTRY` | Set to `0` to disable the early helper-lane check used by five pixel shaders on native RDNA 3 drivers. Changing this setting can make VODKA prepare shaders and pipelines again. |

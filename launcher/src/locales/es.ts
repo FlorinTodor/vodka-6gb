@@ -2067,6 +2067,7 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "La carga en segundo plano o la pérdida de foco de la ventana afectaron a la prueba.",
   "VIrage failed ({0})": "VIrage falló ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows no informó a tiempo de la carga del PC. Reinicia el PC y vuelve a ejecutar el benchmark. Si sigue fallando, reconstruye los contadores de rendimiento de Windows: abre el Símbolo del sistema como administrador, ejecuta estos comandos uno por uno y reinicia el PC.",
+  "Peak VRAM": "VRAM máxima",
   "VIrage produced no report": "VIrage no generó ningún informe",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Abre la carpeta de la ejecución para consultar runner-errors.log.",
   "Frame generation is always off: VIrage measures rendered frames only.": "La generación de fotogramas siempre está desactivada: VIrage solo mide los fotogramas renderizados.",

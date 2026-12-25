@@ -183,6 +183,16 @@ pub struct Entry {
     track_hash: Option<String>,
     summary: Option<Summary>,
     passes: Vec<Pass>,
+    vram: Option<Vram>,
+}
+
+/// The game's video memory in a run, in MiB, from the core's own record.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Vram {
+    peak_mb: u32,
+    median_mb: u32,
+    budget_mb: u32,
 }
 
 #[derive(Serialize)]
@@ -227,6 +237,17 @@ fn report<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<T> {
     directories(dir)
         .into_iter()
         .find_map(|path| read_json(&path.join("run.json")))
+}
+
+fn vram(dir: &Path) -> Option<Vram> {
+    directories(dir).into_iter().find_map(|run| {
+        let seen = settings::load_vram_observed(&run.join("data"))?;
+        Some(Vram {
+            peak_mb: seen.peak_used_mb,
+            median_mb: seen.median_used_mb,
+            budget_mb: seen.median_budget_mb,
+        })
+    })
 }
 
 // Translation keys and driver blob names use a two-digit hex shard.
@@ -283,6 +304,7 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
                 track_hash,
                 summary,
                 passes,
+                vram: vram(&path),
             })
         })
         .collect();
@@ -846,6 +868,31 @@ fn clear_leftover_mod(mods: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_shows_the_video_memory_its_core_recorded() {
+        let run = tempfile::tempdir().unwrap();
+        assert!(vram(run.path()).is_none());
+        let data = run.path().join("20261225T000000Z-1").join("data");
+        let file = settings::path(&data).with_file_name("vram-observed.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut record = serde_json::to_value(crate::budget::vram::Settings::default()).unwrap();
+        record.as_object_mut().unwrap().extend(
+            serde_json::json!({
+                "schema": 1, "windows": 7, "gpu": "RTX 3070", "driverVersion": "1.2.3.4",
+                "peakUsedMb": 5930, "medianUsedMb": 5363, "medianBudgetMb": 7168,
+                "maxPressureLevel": 0, "overTargetSamples": 0, "totalSamples": 6030
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+        let seen = vram(run.path()).unwrap();
+        assert_eq!((seen.peak_mb, seen.median_mb, seen.budget_mb), (5930, 5363, 7168));
+        fs::write(&file, b"{}").unwrap();
+        assert!(vram(run.path()).is_none());
+    }
 
     #[test]
     fn runner_loads_only_the_benchmark_mods() {

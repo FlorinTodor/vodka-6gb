@@ -133,6 +133,16 @@ function number(value: number): string {
   return value.toLocaleString(getLanguage(), { maximumFractionDigits: 2 })
 }
 
+function gigabytes(mebibytes: number): string {
+  return (mebibytes / 1024).toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' GB'
+}
+
+/** The highest video memory use of the runs that recorded it. */
+function peakVram(runs: readonly BenchmarkRun[]): string {
+  const peaks = runs.flatMap(run => (run.vram ? [run.vram.peakMb] : []))
+  return peaks.length ? gigabytes(Math.max(...peaks)) : '—'
+}
+
 function date(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString(getLanguage(), { dateStyle: 'short', timeStyle: 'short' })
 }
@@ -327,12 +337,13 @@ function renderLatest(): string {
     return `<tr><th scope="row">${esc(variantName(id))}</th><td>${runs.length}</td>
       <td>${number(mean(runs.map(run => run.summary.fps_mean)))}</td>
       <td>${number(mean(runs.map(run => run.summary.frametime_p95_ms)))}</td>
-      <td>${number(mean(runs.map(run => run.summary.frametime_p99_ms)))}</td></tr>`
+      <td>${number(mean(runs.map(run => run.summary.frametime_p99_ms)))}</td>
+      <td>${peakVram(runs)}</td></tr>`
   }).join('')
   return `<section class="card">
     <div class="card-head"><h2 class="card-title">${tx('Latest series')}</h2></div>
     <div class="bench-table-wrap"><table class="bench-table">
-      <thead><tr><th>${tx('Configuration')}</th><th>${tx('Runs')}</th><th>FPS</th><th>p95 (ms)</th><th>p99 (ms)</th></tr></thead>
+      <thead><tr><th>${tx('Configuration')}</th><th>${tx('Runs')}</th><th>FPS</th><th>p95 (ms)</th><th>p99 (ms)</th><th>${tx('Peak VRAM')}</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
   </section>`
@@ -359,11 +370,11 @@ function renderDetail(run: BenchmarkRun): string {
           <td>${pass.summary ? number(pass.summary.frametime_p99_ms) : '—'}</td></tr>`).join('')}</tbody>
       </table>`
     : ''
-  return `<tr class="bench-detail" id="bench-run-${esc(run.id)}"><td colspan="7"><div class="bench-detail-body">
+  return `<tr class="bench-detail" id="bench-run-${esc(run.id)}"><td colspan="8"><div class="bench-detail-body">
     <p>${esc(run.adapter ?? t('Unknown graphics card'))} · Vodka Continued ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
     ${run.duration !== null ? `<p>${tx('Duration: {0} s', run.duration)}</p>` : ''}
     ${run.message ? renderFailure(run.message) : ''}
-    <dl class="bench-facts">${SAVED.map(([key, label]) => `<dt>${tx(label)}</dt><dd>${run.settings[key] ? esc(displayValue(key, run.settings[key])) : '—'}</dd>`).join('')}</dl>
+    <dl class="bench-facts">${run.vram ? `<dt>${tx('Peak VRAM')}</dt><dd>${gigabytes(run.vram.peakMb)} / ${gigabytes(run.vram.budgetMb)}</dd>` : ''}${SAVED.map(([key, label]) => `<dt>${tx(label)}</dt><dd>${run.settings[key] ? esc(displayValue(key, run.settings[key])) : '—'}</dd>`).join('')}</dl>
     ${passes}
     <div class="bench-actions">
       <button type="button" class="btn sm" data-bench-folder="${esc(run.id)}">${tx('Open folder')}</button>
@@ -388,6 +399,7 @@ function renderHistory(): string {
       <td>${esc(variantName(run.variant))} · ${run.warmup ? tx('Warm-up') : run.repeat}</td>
       <td>${tx(STATUS[run.status] ?? 'Interrupted')}</td>
       <td>${run.summary ? number(run.summary.fps_mean) : '—'}</td>
+      <td>${peakVram([run])}</td>
       <td><button type="button" class="bench-toggle bench-detail-toggle" id="bench-details-${esc(run.id)}" data-bench-detail="${esc(run.id)}" aria-expanded="${open}"
         aria-controls="bench-run-${esc(run.id)}">${chevron(open)}${tx('Details')}</button></td>
     </tr>${open ? renderDetail(run) : ''}`
@@ -396,7 +408,7 @@ function renderHistory(): string {
     ? `<p class="setting-desc bench-hint">${tx('Select 1 to 3 finished runs of the same track.')}</p>
       <div class="bench-table-wrap bench-history" id="bench-history"><table class="bench-table">
         <thead><tr><th><span class="visually-hidden">${tx('Compare')}</span></th><th>${tx('Date')}</th><th>${tx('Track')}</th>
-          <th>${tx('Configuration')}</th><th>${tx('Status')}</th><th>FPS</th><th>${tx('Details')}</th></tr></thead>
+          <th>${tx('Configuration')}</th><th>${tx('Status')}</th><th>FPS</th><th>${tx('Peak VRAM')}</th><th>${tx('Details')}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
       ${page.reportError && !page.report ? `<p class="bench-error" role="alert">${esc(page.reportError)}</p>` : ''}
@@ -495,6 +507,7 @@ async function generate(): Promise<void> {
       metrics: [t('Average FPS'), t('FPS at p95'), t('FPS at p99')],
       name: run => variantName(run.variant) + ' · ' + run.repeat,
       number,
+      vram: run => (run.vram ? `VRAM  ${gigabytes(run.vram.peakMb)}` : ''),
       settings: run => SAVED.slice(0, 8).filter(([key]) => key in run.settings).map(([key, label]) =>
         `${t(label)}${getLanguage() === 'fr' ? '\u00a0: ' : ': '}${displayValue(key, run.settings[key] ?? 'default')}`),
     })

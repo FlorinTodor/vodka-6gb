@@ -1995,6 +1995,7 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "Benchmark bị ảnh hưởng do tải chạy nền hoặc cửa sổ mất tiêu điểm.",
   "VIrage failed ({0})": "VIrage thất bại ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows không báo mức tải của PC kịp thời. Hãy khởi động lại PC và chạy lại benchmark. Nếu vẫn lỗi, hãy dựng lại bộ đếm hiệu năng của Windows: mở Command Prompt với quyền quản trị viên, chạy lần lượt từng lệnh sau rồi khởi động lại PC.",
+  "Peak VRAM": "VRAM cao nhất",
   "VIrage produced no report": "VIrage không tạo được báo cáo",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Hãy mở thư mục của lần chạy để xem runner-errors.log.",
   "Frame generation is always off: VIrage measures rendered frames only.": "Frame generation luôn tắt: VIrage chỉ đo các khung hình được kết xuất.",

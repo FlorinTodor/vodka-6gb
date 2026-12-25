@@ -2067,6 +2067,7 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "Arka plan yükü veya pencerenin odağı kaybetmesi performans testini etkiledi.",
   "VIrage failed ({0})": "VIrage başarısız oldu ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows, bilgisayarın yükünü zamanında bildirmedi. Bilgisayarı yeniden başlatıp benchmark’ı tekrar çalıştırın. Yine başarısız olursa Windows performans sayaçlarını yeniden oluşturun: Komut İstemi’ni yönetici olarak açın, bu komutları tek tek çalıştırın ve bilgisayarı yeniden başlatın.",
+  "Peak VRAM": "En yüksek VRAM",
   "VIrage produced no report": "VIrage rapor oluşturmadı",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Çalıştırma klasörünü açıp runner-errors.log dosyasını inceleyin.",
   "Frame generation is always off: VIrage measures rendered frames only.": "Kare üretimi her zaman kapalıdır: VIrage yalnızca işlenen kareleri ölçer.",

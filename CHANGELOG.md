@@ -12,6 +12,7 @@
 - The game has twice the room for its lists of the textures that objects in view need. It stopped itself when they ran out, as on an RTX 5080 with the distances under **Engine overrides** at 4× to 8×. This uses 5 MB more RAM. Not yet confirmed by the player who reported it.
 - **Use High performance GPU** under **PC recommendations** works while the game is running. It stopped with "This VODKA installation is already in use", although it only sets the graphics card for the next start.
 - The README explains the portable mode with `vodka-portable.txt`. Suggested by **Iahim** ([#10](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/10)).
+- **System → Runtimes** no longer calls DirectX, SDL or another package missing when only its license text is not there. Reported by **Iahim** ([#12](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/12)).
 - Building from source fetches 13 files of AMD's FidelityFX SDK 2.4.0 once, with `scripts/fetch-ffx.ps1` or `linux/fetch-ffx.sh`. See [patches](patches/README.md).
 
 ## 1.0.2 - Linux package, Quit Game and smoother shadows

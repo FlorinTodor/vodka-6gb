@@ -26,6 +26,14 @@ Ruta fija de VIrage, sin generación de fotogramas. FPS en carretera / centro de
 - XeSS 2x mantuvo unos 30 FPS reales y 60 en pantalla. FSR no llegó a generar fotogramas, así que no se pudo comparar.
 - Sin comprobar: si los 20 arreglos reducen los tirones con la memoria de vídeo llena.
 
+## Americas Launcher
+
+`launcher/enlazar-launcher.ps1` enlaza una entrada propia llamada «Vodka 6GB» con este repositorio y le pone las órdenes de compilación correctas. Guarda una copia de lo que cambia y no toca partidas ni ajustes. Con el juego y el launcher cerrados:
+
+```powershell
+pwsh -File enlazar-launcher.ps1 -Launcher "carpeta de AmericasLauncher.exe"
+```
+
 ## Herramientas
 
 - `grabar-sesion.ps1`: espera a que se abra el juego y graba los datos de la sesión.

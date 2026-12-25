@@ -124,8 +124,8 @@ pub enum Target {
     /// Nits the title's interface planes and the layer's overlays are
     /// shown at on an HDR10 output (`larp_gpu::hdr::ask_paper_white`).
     HdrPaperWhite,
-    /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
-    /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
+    /// Composite draw distance scale (`lod_scale`, and `grass_lod` for `> 100%`)
+    /// applied dynamically to un-overridden fields.
     DrawScale,
     /// Live ambient & scenario pedestrian crowd density multiplier (`larp_hle::population`).
     CrowdDensity,
@@ -1471,7 +1471,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "draw_scale",
         page: Page::Picture,
         label: "Draw distance scale",
-        about: "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.",
+        about: "Scales how far away objects keep their detail. Above 100%, grass too.",
         target: Target::DrawScale,
         choices: DRAW_SCALE,
         when: When::Now,

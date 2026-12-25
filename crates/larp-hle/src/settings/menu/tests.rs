@@ -1327,7 +1327,7 @@ fn advanced_defaults_include_the_draw_distance() {
     let draw = s.opts.iter_mut().find(|o| o.def.target == OptionTarget::DrawScale).unwrap();
     draw.running = draw.def.choices.iter().position(|c| c.value == 0.5);
     assert!(draw.running.is_some());
-    assert_eq!(["grass_lod", "lod_scale", "small_cull_threshold"].map(|key| shown(&s, key)), [0.5, 0.5, 2.0]);
+    assert_eq!(["grass_lod", "lod_scale", "small_cull_threshold"].map(|key| shown(&s, key)), [1.0, 0.5, 1.0]);
 }
 
 #[test]

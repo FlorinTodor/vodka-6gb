@@ -8936,8 +8936,12 @@ impl Drop for ScatterScratch {
     }
 }
 
+/// Whether this build can take the card for one of another size: a build for
+/// diagnostics, or one made with `LARP_BUILD_PRETEND_CARD` set. The latter is
+/// for measuring, since the checks of diagnostics builds cost frame time.
+const PRETEND: bool = cfg!(feature = "diagnostics") || option_env!("LARP_BUILD_PRETEND_CARD").is_some();
+
 /// The size `LARP_PRETEND_CARD_MB` gives, in MiB: 2 GiB to 64 GiB.
-#[cfg(any(feature = "diagnostics", test))]
 fn pretended_card(value: &str) -> Option<u64> {
     value.trim().parse().ok().filter(|mb| (2 << 10..=64 << 10).contains(mb))
 }
@@ -23970,14 +23974,13 @@ impl Host {
     }
 
     /// The host adapter's dedicated video memory in bytes (its physical
-    /// size), or 0 where it cannot be asked. Diagnostics builds take
-    /// `LARP_PRETEND_CARD_MB` instead, with `--card-budget` to try the policy
-    /// of a smaller card. Unlike [`Self::video_memory`]'s
+    /// size), or 0 where it cannot be asked. A build made for it ([`PRETEND`])
+    /// takes `LARP_PRETEND_CARD_MB` instead, with `--card-budget` to try the
+    /// policy of a smaller card. Unlike [`Self::video_memory`]'s
     /// budget this does not move with other processes or `--card-budget`.
     pub(crate) fn adapter_memory(&self) -> u64 {
         *self.adapter_memory.get_or_init(|| {
-            #[cfg(feature = "diagnostics")]
-            if let Some(mb) = std::env::var("LARP_PRETEND_CARD_MB").ok().and_then(|v| pretended_card(&v)) {
+            if PRETEND && let Some(mb) = std::env::var("LARP_PRETEND_CARD_MB").ok().and_then(|v| pretended_card(&v)) {
                 tracing::warn!(mb, "card memory: this run takes the card for one of this size (LARP_PRETEND_CARD_MB)");
                 return mb << 20;
             }

@@ -2173,7 +2173,7 @@ export default {
   "Release is missing SHA256SUMS.txt \u2014 cannot verify update integrity": "Bản phát hành thiếu SHA256SUMS.txt - không thể xác minh tính toàn vẹn của bản cập nhật",
   "Release is missing vodka-continued-win64.zip": "Bản phát hành thiếu vodka-continued-win64.zip",
   "Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).": "Điều chỉnh trực tiếp mật độ người đi bộ và tình huống nền xuất hiện (0% đến 150%) để giảm tải AI và draw trên CPU (1.0.2.1).",
-  "Scales how far away objects keep their detail. Above 100%, grass too.": "Điều chỉnh khoảng cách mà vật thể vẫn giữ chi tiết. Trên 100%, áp dụng cho cả cỏ.",
+  "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.": "Điều chỉnh trực tiếp khoảng cách chi tiết của vật thể và cỏ, đồng thời tăng loại bỏ vật thể nhỏ khi dưới 100% để giảm draw call trên CPU.",
   "Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).": "Điều chỉnh trực tiếp mật độ phương tiện đang chạy và đang đỗ xuất hiện (0% đến 150%) để giảm tải mô phỏng và draw trên CPU (1.0.2.1).",
   "Starting vodka-continued.exe": "Đang khởi động vodka-continued.exe",
   "Stop VODKA before installing an update": "Hãy dừng VODKA trước khi cài đặt bản cập nhật",

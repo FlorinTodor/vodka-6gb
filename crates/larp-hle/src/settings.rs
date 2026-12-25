@@ -1298,15 +1298,14 @@ fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
 }
 
 /// The title's `base` for `key` with the draw distance `scale` in it:
-/// `lod_scale`, and `grass_lod` above 1.0. Below 1.0 the grass and the size under
-/// which small objects are left out stay the title's: lowering them took grass and
-/// small things out of the picture and made no frame shorter (Series S, RTX 4070
-/// SUPER, in the city and in the country; all of the gain is `lod_scale`'s).
+/// `lod_scale`, `grass_lod` and, inversely and below 1.0, `small_cull_threshold`.
 fn scaled_default(key: &str, base: f64, scale: Option<f64>) -> f64 {
     let Some(s) = scale else { return base };
     match key {
         "lod_scale" if base > 0.0 => (base * s).clamp(base.min(0.5), 4.0),
-        "grass_lod" if base > 0.0 && s > 1.0 => (base * s).min(4.0),
+        "grass_lod" if base > 0.0 => (base * s).clamp(0.10, 4.0),
+        "small_cull_threshold" if s < 1.0 && base > 0.0 => (base / s).min(4.0),
+        "small_cull_threshold" if s < 1.0 => ((1.0 - s) * 2.5).clamp(0.0, 4.0),
         _ => base,
     }
 }
@@ -2030,7 +2029,7 @@ mod tests {
                 o.title = Some(if o.def.key == "small_cull_threshold" { 0.0 } else { 1.0 });
             }
         }
-        for (choice, grass, cull) in [("50%", 1.0, 0.0), ("40%", 1.0, 0.0), ("50%", 1.0, 0.0)] {
+        for (choice, grass, cull) in [("50%", 0.5, 1.25), ("40%", 0.4, 1.5), ("50%", 0.5, 1.25)] {
             let scale = opts.iter_mut().find(|o| o.def.key == "draw_scale").unwrap();
             scale.running = scale.def.choice_index(choice);
             // SAFETY: a full block with the same fields as the title's.
@@ -2084,7 +2083,7 @@ mod tests {
     }
 
     #[test]
-    fn low_draw_scale_floors_objects_and_leaves_grass_and_small_ones_alone() {
+    fn low_draw_scale_floors_objects_but_keeps_scaling_grass_and_culling() {
         let mut opts = options(Path::new("settings.ini"), &file::File::parse(""));
         opts.retain(|o| is_draw_scale_controlled(o.def.key));
         assert_eq!(opts.len(), 3);
@@ -2093,14 +2092,14 @@ mod tests {
             o.title = Some(if o.def.key == "small_cull_threshold" { 0.5 } else { 1.0 });
         }
         let mut block = vec![0u8; BLOCK_SIZE];
-        for scale in [0.2, 0.3, 0.4, 0.5, 0.7, 1.0, 1.5] {
+        for scale in [0.2, 0.3, 0.4, 0.5, 0.7] {
             // SAFETY: all three fields belong to this full-sized settings block.
             unsafe { apply_draw_scale(block.as_mut_ptr(), &opts, Some(scale)) };
             for o in &opts {
                 let expected = match o.def.key {
                     "lod_scale" => scale.max(0.5),
-                    "grass_lod" => scale.max(1.0),
-                    "small_cull_threshold" => 0.5,
+                    "grass_lod" => scale,
+                    "small_cull_threshold" => 0.5 / scale,
                     _ => unreachable!(),
                 };
                 // SAFETY: read the same initialized fields.

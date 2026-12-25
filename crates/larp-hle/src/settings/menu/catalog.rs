@@ -447,7 +447,7 @@ options! {
         "full_reflections" => row("Full-detail reflections",
             "Reflections in water and glass look sharper. Costs some FPS. Applies after a restart."),
         "draw_scale" => row("Draw distance",
-            "How far away objects keep their detail. Lower it for more FPS. Above 100%, grass keeps its detail farther too.")
+            "How far away objects and grass keep their detail. Below 100%, the game also hides more small objects.")
             .slider(),
         "crowd_density" => row("Pedestrian density", "Fewer pedestrians take load off the CPU in busy areas.").slider(),
         "traffic_density" => row("Traffic density",

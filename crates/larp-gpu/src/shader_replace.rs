@@ -1893,8 +1893,8 @@ mod tests {
     fn smooth_lamp_shadows_stand_for_the_bundled_filter_only() {
         // The compiled file belongs to this source. Compile it again after a change (shaders/smooth/README.md).
         let source = include_str!("../../../shaders/smooth/b1eb5db361c10621.compute.hlsl").replace("\r\n", "\n");
-        assert_eq!(source.len(), 22079);
-        assert_eq!(super::SMOOTH_LAMP_SHADOWS.len(), 7556);
+        assert_eq!(source.len(), 22483);
+        assert_eq!(super::SMOOTH_LAMP_SHADOWS.len(), 7612);
 
         let bundled = |digest: [u8; 16]| {
             let mut file = test_file(0);

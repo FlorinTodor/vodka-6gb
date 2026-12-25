@@ -6,6 +6,8 @@
 // their own 8 x 8 tile. With one ray a pixel that leaves grain, and the pattern shows in it. Here:
 // - up to 49 taps lie evenly over the same radius and count less the further out they are;
 // - the radius is two pixels at least;
+// - where fewer than three frames have gathered, as after a quick turn of the camera, up to 81 taps on every pixel
+//   within a shorter radius take their place: taps some pixels apart print their own grid on one ray a pixel;
 // - a tap counts where its depth lies on the plane of the pixel, so a floor seen at an angle keeps its taps.
 // Its sibling for every second column (c07823591d4c66c0) has no such form.
 //
@@ -336,8 +338,10 @@ void comp_main()
     {
         // The radius of the blur in pixels, squeezed along the surface's slope. Two at least, as the edge of a
         // shadow close to what casts it is one ray per pixel too.
-        float2 reach = max(float2(_757, _762), 2.0f);
-        float2 stride = max(reach * (1.0f / 3.0f), 1.0f);
+        bool young = _483 < 3.0f;
+        float2 reach = clamp(float2(_757, _762), 2.0f, young ? 6.0f : 1000000.0f);
+        float2 stride = young ? 1.0f : max(reach * (1.0f / 3.0f), 1.0f);
+        int side = young ? 4 : 3, row = 2 * side + 1;
         float value = asfloat(_434), frames = _483, weight = 1.0f, youngest = _483;
         // Depth is linear on screen over a plane. The nearer neighbour on each axis gives the plane of this surface.
         Texture2D<float4> depths = heap_Texture2D_float4(min(tl_0_3520, 999999u));
@@ -346,13 +350,13 @@ void comp_main()
         float below = depths.Load(int3(here + int2(0, 1), 0)).x - _872, above = _872 - depths.Load(int3(here - int2(0, 1), 0)).x;
         float2 slope = float2(abs(right) < abs(left) ? right : left, abs(below) < abs(above) ? below : above);
         float room = 0.0025f * abs(_915); // a quarter of a percent of the distance
-        [loop] for (int n = 0; n < 49; n++)
+        [loop] for (int n = 0; n < row * row; n++)
         {
-            int2 step = int2(n % 7, n / 7) - 3;
+            int2 step = int2(uint(n) % uint(row), uint(n) / uint(row)) - side;
             int2 offset = int2(round(float2(step) * stride));
             float2 away = float2(offset) / reach;
             float w = exp(-2.0f * dot(away, away));
-            if (n == 24 || w < 0.02f)
+            if (all(step == 0) || w < 0.02f)
                 continue;
             float depth = depths.Load(int3(here + offset, 0)).x;
             if (!(abs(depth - _872 - dot(slope, float2(offset))) < room))

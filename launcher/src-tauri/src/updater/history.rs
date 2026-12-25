@@ -290,7 +290,8 @@ mod tests {
     fn a_shown_version_leads_back_to_its_tag() {
         for text in [CURRENT_VERSION.to_owned(), format!("v{CURRENT_VERSION}")] {
             assert_eq!(tag_of(&text), format!("{TAG}{CURRENT_VERSION}"));
-            assert!(stable(&tag_of(&text)).is_some());
+            // The launcher never leads to a beta, not even to the running one.
+            assert_eq!(stable(&tag_of(&text)).is_some(), !CURRENT_VERSION.contains('-'));
         }
         // The text of the list, not a tag, is what the launcher sends back.
         for text in ["v1.0.0/../x", "vv1.0.0", "v 1.0.0", "", "latest"] {
@@ -301,7 +302,11 @@ mod tests {
     #[test]
     fn only_a_later_release_under_this_name_is_an_update() {
         let found = |tag: &str| info(fixture(tag), None).map(|i| i.update_available);
-        assert!(!found(&format!("{TAG}{CURRENT_VERSION}")).unwrap());
+        // The finished version is an update for its own betas, and only for them.
+        let finished = CURRENT_VERSION.split('-').next().unwrap();
+        assert_eq!(found(&format!("{TAG}{finished}")).unwrap(), CURRENT_VERSION.contains('-'));
+        assert!(!found("vodka-continued-1.0.0").unwrap());
+        assert!(found("vodka-continued-999.0.0-beta.1").is_err());
         assert!(found("vodka-continued-999.0.0").unwrap());
         assert!(is_newer("1.9.0", "1.10.0"));
         // The original's own versions are no release of this project.

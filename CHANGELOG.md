@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - FSR frame generation fixes, 60 FPS and first person in vehicles
 
 - **Cars no longer smear or flicker at the rear bumper and shadow with FSR frame generation.** At speed, the generated frames moved the car's lower edge and its shadow along with the road. Reported by **u/iIVANFULL** on Reddit for an RX 6700 XT. The smeared band along the edges of the screen while the camera moves is gone as well. The fix is by [c0ldpiston](https://github.com/skuza-oss/vodka/pull/1604). It works with FSR 3.1 frame generation, which every card before the RX 9000 series uses. FSR 4, DLSS and XeSS frame generation are unchanged. `LARP_FG_CAR_FIX=0` and `LARP_FG_EDGE_FIX=0` turn the two parts off.
 - Search the settings for **new** or **updated** to list what recent updates added or changed, also after the tags were cleared. The switch is now called **Clear New and Updated tags on exit**, because it always covered both. Suggested by **Iahim** ([#4](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/4)).

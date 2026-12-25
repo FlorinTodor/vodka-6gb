@@ -12,8 +12,9 @@ export const news: Record<string, News> = {
   shadow_smoothing: { since: '1.0.2', tag: 'New' },
   rt_local_shadows: { since: '1.0.2', tag: 'Updated' },
   frame_generation: { since: '1.0.2', tag: 'Updated', linux: true },
-  first_person: { since: '1.0.3', tag: 'Updated' },
-  customEnv: { since: '1.0.3', tag: 'New' },
+  first_person: { since: '1.1.0', tag: 'Updated' },
+  frame_rate: { since: '1.1.0', tag: 'Updated' },
+  customEnv: { since: '1.1.0', tag: 'New' },
 }
 
 const NEWS_KEY = 'vodka.news'

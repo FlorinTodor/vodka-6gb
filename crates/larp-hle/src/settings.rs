@@ -1550,12 +1550,11 @@ fn listed_within(w: u32, h: u32) -> (u32, u32) {
         .unwrap_or((1280, 720))
 }
 
-/// Separate UI plane extent for a non-zero output size: an approved hosted
-/// ultrawide plane takes precedence; otherwise keep the 4K UI overlay plane
-/// enabled (including at 3840x2160) so the scene plane stays HUD-less for
-/// Reflex 2 Frame Warp and DLSS-G.
-fn ui_plane_for(output: (u32, u32), approved: Option<(u32, u32)>) -> Option<(u32, u32)> {
-    (output.0 != 0 && output.1 != 0).then(|| approved.unwrap_or((3840, 2160)))
+/// The stock 4K output draws the HUD directly, unless a plane of its own is
+/// asked for there (`larp_game::settings::plane_at_4k`). A hosted ultrawide
+/// target can replace even that initial output with a separate plane.
+fn ui_plane_for(output: (u32, u32), approved: Option<(u32, u32)>, plane_at_4k: bool) -> Option<(u32, u32)> {
+    approved.or_else(|| (output != (3840, 2160) || plane_at_4k).then_some((3840, 2160)))
 }
 
 /// Writes the UI overlay plane fields (`uiOverlay` +0x638 and `uiResolution`
@@ -1563,8 +1562,13 @@ fn ui_plane_for(output: (u32, u32), approved: Option<(u32, u32)>) -> Option<(u32
 ///
 /// # Safety
 /// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
-unsafe fn apply_ui_plane(block: *mut u8, run: (u32, u32), approved: Option<(u32, u32)>) {
-    let Some((w, h)) = ui_plane_for(run, approved) else {
+unsafe fn apply_ui_plane(block: *mut u8, run: (u32, u32), approved: Option<(u32, u32)>, plane_at_4k: bool) {
+    if run.0 == 0 || run.1 == 0 {
+        return;
+    }
+    let Some((w, h)) = ui_plane_for(run, approved, plane_at_4k) else {
+        // SAFETY: inside the block, by the caller. A flag saved at another size would stay on.
+        unsafe { write(block, 0x638, Kind::Bool, 0.0) };
         return;
     };
     // SAFETY: inside the block (the table), by the caller.
@@ -1578,13 +1582,15 @@ unsafe fn apply_ui_plane(block: *mut u8, run: (u32, u32), approved: Option<(u32,
 /// Retail b99f876b: the UI plane (the video settings' `uiOverlay` +0x638 and
 /// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
 /// of back buffers at that size, draws its interface into it and hands both
-/// planes over (`larp_gpu` planes stretches each over the window). Keeping it
-/// on at 3840x2160 too (matched by `apps/larp` hooks' `backbuffer_budget`,
-/// with an approved hosted ultrawide plane taking precedence when enabled)
-/// ensures the scene plane stays HUD-less at 4K so Reflex 2 Frame Warp and
-/// DLSS-G never warp or interpolate the HUD/minimap. `larp-ultrawide` reads
-/// this layer's detour of the settings apply as a fork that forces 3840x2160
-/// here, and maps its UI from that size. The size is the run's, from its
+/// planes over (`larp_gpu` planes stretches each over the window). With an
+/// output other than 4K it normally runs at 4K, as the back-buffer budget sized for
+/// that output expects (`apps/larp` hooks' `backbuffer_budget`), also for a
+/// size the title does not list (16:10): `larp-ultrawide` reads this layer's
+/// detour of the settings apply as a fork that forces 3840x2160 here, and
+/// maps its UI from that size; at 4K it is
+/// off, as the stock budget expects (a flag the title saved from a run at
+/// another size would otherwise stay on), unless `LARP_4K_UI_PLANE=1` asks for
+/// it in both places. The size is the run's, from its
 /// first apply: the title makes its back buffers once.
 ///
 /// # Safety
@@ -1615,7 +1621,7 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
                 println!("ui layout      dedicated map plane requested {w}x{h}");
             }
         }
-        apply_ui_plane(block, run, guard.ui_plane);
+        apply_ui_plane(block, run, guard.ui_plane, larp_game::settings::plane_at_4k());
     }
 }
 
@@ -2789,13 +2795,12 @@ mod tests {
     #[test]
     fn ui_plane_follows_the_approved_budget_or_the_stock_layout() {
         let scaled = Some((5160, 2160));
-        assert_eq!(ui_plane_for((0, 0), None), None);
-        assert_eq!(ui_plane_for((0, 2160), scaled), None);
-        assert_eq!(ui_plane_for((3840, 2160), scaled), scaled);
-        assert_eq!(ui_plane_for((3440, 1440), scaled), scaled);
-        assert_eq!(ui_plane_for((3840, 2160), None), Some((3840, 2160)));
-        assert_eq!(ui_plane_for((3440, 1440), None), Some((3840, 2160)));
-        assert_eq!(ui_plane_for((1920, 1080), None), Some((3840, 2160)));
+        assert_eq!(ui_plane_for((3840, 2160), scaled, false), scaled);
+        assert_eq!(ui_plane_for((3440, 1440), scaled, false), scaled);
+        assert_eq!(ui_plane_for((3840, 2160), None, false), None);
+        assert_eq!(ui_plane_for((3840, 2160), None, true), Some((3840, 2160)));
+        assert_eq!(ui_plane_for((3440, 1440), None, false), Some((3840, 2160)));
+        assert_eq!(ui_plane_for((1920, 1080), None, false), Some((3840, 2160)));
     }
 
     #[test]
@@ -3006,25 +3011,27 @@ mod tests {
     }
 
     #[test]
-    fn ui_layout_keeps_separate_4k_ui_plane_enabled_at_4k_output() {
+    fn ui_layout_has_a_plane_of_its_own_at_4k_only_when_asked() {
         let mut block = vec![0u8; BLOCK_SIZE];
         let b = block.as_mut_ptr();
         unsafe {
-            apply_ui_plane(b, (0, 0), None);
+            apply_ui_plane(b, (0, 0), None, true);
             assert_eq!(read(b, 0x638, Kind::Bool), 0.0);
 
             for size in [(1920, 1080), (2560, 1440), (3840, 2160)] {
                 write(b, 0x638, Kind::Bool, 0.0);
                 write(b, 0x63C, Kind::U32, 0.0);
                 write(b, 0x640, Kind::U32, 0.0);
-                apply_ui_plane(b, size, None);
+                apply_ui_plane(b, size, None, true);
                 assert_eq!(read(b, 0x638, Kind::Bool), 1.0, "{size:?}");
                 assert_eq!(read(b, 0x63C, Kind::U32), 3840.0, "{size:?}");
                 assert_eq!(read(b, 0x640, Kind::U32), 2160.0, "{size:?}");
             }
 
-            write(b, 0x638, Kind::Bool, 0.0);
-            apply_ui_plane(b, (3840, 2160), Some((5160, 2160)));
+            // A flag left on from another size goes off again.
+            apply_ui_plane(b, (3840, 2160), None, false);
+            assert_eq!(read(b, 0x638, Kind::Bool), 0.0);
+            apply_ui_plane(b, (3840, 2160), Some((5160, 2160)), false);
             assert_eq!(read(b, 0x638, Kind::Bool), 1.0);
             assert_eq!(read(b, 0x63C, Kind::U32), 5160.0);
             assert_eq!(read(b, 0x640, Kind::U32), 2160.0);

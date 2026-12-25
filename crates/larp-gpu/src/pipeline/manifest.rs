@@ -315,6 +315,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_XESS_FG",
     // The hosted ultrawide UI plane only changes the title's buffer layout.
     "LARP_UW_MAP",
+    "LARP_4K_UI_PLANE",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "LARP_FRAME_RATE",
     "LARP_FRAME_PACING",

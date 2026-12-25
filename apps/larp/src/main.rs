@@ -20,7 +20,6 @@ mod record_room;
 mod run;
 mod shader;
 mod subrender;
-mod texture_sets;
 mod shader_manifest;
 mod translate;
 mod weather;

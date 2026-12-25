@@ -73,7 +73,7 @@ pub fn remember_window(exe: &Path) {
     }
 }
 
-#[cfg(feature = "pgo-flush")]
+#[cfg(any(feature = "pgo-flush", pgo_flush))]
 fn start_pgo_flusher() {
     unsafe extern "C" {
         fn __llvm_profile_write_file() -> i32;
@@ -98,7 +98,7 @@ pub fn run(
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
-    #[cfg(feature = "pgo-flush")]
+    #[cfg(any(feature = "pgo-flush", pgo_flush))]
     start_pgo_flusher();
     use std::sync::Arc;
     use larp_hle::{HleResolver, HostPolicy};

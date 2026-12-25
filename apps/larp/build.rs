@@ -34,6 +34,8 @@ mod shader_output;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Set by hand for a training build (Cargo.toml, `pgo-flush`).
+    println!("cargo:rustc-check-cfg=cfg(pgo_flush)");
     println!("cargo:rerun-if-changed=build_support/exe_icon.rs");
     println!("cargo:rerun-if-changed=build_support/shader_output.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

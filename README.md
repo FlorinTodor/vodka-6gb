@@ -1,3 +1,5 @@
+> **Versión personal y no oficial, rama de desarrollo**: Vodka Continued 1.1.0 con los ajustes para una RTX 2060 de 6 GB. La versión estable está en la rama `vodka-6gb`. Cambios y medidas: [mi-pc/LEEME.md](mi-pc/LEEME.md).
+
 # Vodka Continued
 
 The original VODKA project has shut down. Vodka Continued goes on from its last version. This is version **1.1.0**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 73 open pull requests for the original, and 67 that the community made for this fork.

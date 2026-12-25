@@ -2605,6 +2605,12 @@ fn let_go_idle_with<T>(
     }
 }
 
+/// Retire a replaced or released host copy of title memory: waits for
+/// lists recorded before this release where `LARP_HOLD_FREED` is on.
+fn retire_copy(shadow: Arc<Shadow>) {
+    crate::host::retire_held(shadow, crate::host::retire);
+}
+
 fn retire_idle(gone: Vec<Arc<Shadow>>) {
     let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
     crate::host::trail(|| {
@@ -3028,6 +3034,11 @@ impl Shadow {
     pub(crate) fn pieces(buffer: ID3D12Resource, start: u64, len: u64) -> Shadow {
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        Shadow::pieces_at(buffer, gpu, start, len)
+    }
+
+    /// [`Shadow::pieces`] of a buffer at `gpu`.
+    pub(crate) fn pieces_at(buffer: ID3D12Resource, gpu: u64, start: u64, len: u64) -> Shadow {
         let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, 0);
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         shadow.len = len;
@@ -4930,7 +4941,7 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         crate::descriptor::stage::changed(start, told);
     }
     for shadow in stale {
-        crate::host::retire(shadow);
+        retire_copy(shadow);
     }
     if take.is_some() {
         let (windows, any_removable) = {
@@ -4966,7 +4977,7 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
             for shadow in gone {
                 let (wstart, wlen) = shadow.span();
                 crate::descriptor::stage::changed(wstart, wstart + wlen);
-                crate::host::retire(shadow);
+                retire_copy(shadow);
             }
         }
     }
@@ -4994,7 +5005,7 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
             .collect()
     };
     for shadow in gone {
-        crate::host::retire(shadow);
+        retire_copy(shadow);
     }
 }
 
@@ -5108,7 +5119,7 @@ pub(crate) fn let_go_taken(start: u64) -> bool {
     };
     let any = !gone.is_empty();
     for shadow in gone.into_iter().flatten() {
-        crate::host::retire(shadow);
+        retire_copy(shadow);
     }
     any
 }
@@ -6318,7 +6329,7 @@ pub(crate) fn unregister(resource: usize, start: u64) {
         resource,
         start,
         crate::descriptor::stage::changed,
-        crate::host::retire,
+        retire_copy,
     );
 }
 
@@ -7074,7 +7085,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
                 _ => {}
             }
             if let Some(old) = old {
-                crate::host::retire(old);
+                retire_copy(old);
             }
             if copy.card.is_some() {
                 CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(copy));
@@ -7748,7 +7759,7 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
         old
     };
     old.place.promoted();
-    crate::host::retire(old);
+    retire_copy(old);
     true
 }
 

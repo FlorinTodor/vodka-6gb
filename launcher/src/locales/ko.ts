@@ -2270,6 +2270,7 @@ export default {
   "A variant uses a different console profile. Prepare shaders for both profiles if needed.": "다른 콘솔 프로필을 사용하는 구성이 있습니다. 필요한 경우 두 프로필 모두 셰이더를 준비하세요.",
   "Benchmark was disturbed by background load or window focus loss.": "백그라운드 부하 또는 창 포커스 손실로 벤치마크에 영향이 있었습니다.",
   "VIrage failed ({0})": "VIrage 실패({0})",
+  "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows가 PC 부하를 제때 보고하지 않았습니다. PC를 다시 시작하고 벤치마크를 다시 실행하세요. 계속 실패하면 Windows 성능 카운터를 다시 빌드하세요. 명령 프롬프트를 관리자 권한으로 열고 다음 명령을 하나씩 실행한 뒤 PC를 다시 시작하세요.",
   "VIrage produced no report": "VIrage가 보고서를 생성하지 않았습니다",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. 실행 폴더를 열어 runner-errors.log를 확인하세요.",
   "Frame generation is always off: VIrage measures rendered frames only.": "프레임 생성은 항상 꺼져 있습니다. VIrage는 렌더링된 프레임만 측정합니다.",

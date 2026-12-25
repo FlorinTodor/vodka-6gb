@@ -338,6 +338,17 @@ function renderLatest(): string {
   </section>`
 }
 
+/** Commands that rebuild Windows' performance counters. */
+const REBUILD_COUNTERS = ['C:\\Windows\\System32\\lodctr.exe /R', 'C:\\Windows\\SysWOW64\\lodctr.exe /R', 'winmgmt /resyncperf']
+
+/** A failed run's message, with what helps when VIrage gets no load figures from Windows. */
+function renderFailure(message: string, attributes = ''): string {
+  const counters = /Windows load counters (?:stopped responding|unavailable)/.test(message)
+  return `<p class="bench-error"${attributes}>${esc(backendText(message))}</p>
+    ${counters ? `<p>${tx('Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.')}</p>
+    <pre class="bench-commands" dir="ltr">${REBUILD_COUNTERS.map(esc).join('\n')}</pre>` : ''}`
+}
+
 function renderDetail(run: BenchmarkRun): string {
   const passes = run.passes.length
     ? `<table class="bench-table">
@@ -351,7 +362,7 @@ function renderDetail(run: BenchmarkRun): string {
   return `<tr class="bench-detail" id="bench-run-${esc(run.id)}"><td colspan="7"><div class="bench-detail-body">
     <p>${esc(run.adapter ?? t('Unknown graphics card'))} · Vodka Continued ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
     ${run.duration !== null ? `<p>${tx('Duration: {0} s', run.duration)}</p>` : ''}
-    ${run.message ? `<p class="bench-error">${esc(backendText(run.message))}</p>` : ''}
+    ${run.message ? renderFailure(run.message) : ''}
     <dl class="bench-facts">${SAVED.map(([key, label]) => `<dt>${tx(label)}</dt><dd>${run.settings[key] ? esc(displayValue(key, run.settings[key])) : '—'}</dd>`).join('')}</dl>
     ${passes}
     <div class="bench-actions">
@@ -415,7 +426,7 @@ function renderStatus(reason: string, busy: boolean): string {
   return `<section class="side-card bench-status"${shaders ? ' data-kind="shaders"' : ''}>
     ${shaders ? `<h2>${icons.shaders}${tx('Prepare shaders')}</h2>` : ''}
     ${blockedNote ? `<p role="status">${esc(reason)}</p>` : ''}
-    ${page.error ? `<p class="bench-error" role="alert">${esc(backendText(page.error))}</p>` : ''}
+    ${page.error ? renderFailure(page.error, ' role="alert"') : ''}
     ${shaders ? `<button type="button" class="btn primary" data-process="shaders">${icons.shaders}${tx('Prepare shaders')}</button>` : ''}
   </section>`
 }

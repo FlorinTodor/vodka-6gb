@@ -2066,6 +2066,7 @@ export default {
   "A variant uses a different console profile. Prepare shaders for both profiles if needed.": "Una variante usa un altro profilo console. Se necessario, prepara gli shader per entrambi i profili.",
   "Benchmark was disturbed by background load or window focus loss.": "Il carico in background o la perdita di focus della finestra ha interferito con il benchmark.",
   "VIrage failed ({0})": "VIrage non riuscito ({0})",
+  "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows non ha comunicato in tempo il carico del PC. Riavvia il PC ed esegui di nuovo il benchmark. Se non funziona ancora, ricostruisci i contatori delle prestazioni di Windows: apri il Prompt dei comandi come amministratore, esegui questi comandi uno alla volta e riavvia il PC.",
   "VIrage produced no report": "VIrage non ha generato alcun rapporto",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Apri la cartella della prova per controllare runner-errors.log.",
   "Frame generation is always off: VIrage measures rendered frames only.": "La generazione dei fotogrammi è sempre disattivata: VIrage misura solo i fotogrammi renderizzati.",

@@ -2066,6 +2066,7 @@ export default {
   "A variant uses a different console profile. Prepare shaders for both profiles if needed.": "يستخدم أحد الإعدادات البديلة ملف تعريف مختلفًا لوحدة التحكم. حضّر المظللات لكلا الملفين عند الحاجة.",
   "Benchmark was disturbed by background load or window focus loss.": "تأثر اختبار الأداء بالحمل في الخلفية أو بفقدان نافذة اللعبة للتركيز.",
   "VIrage failed ({0})": "فشل VIrage ‏({0})",
+  "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "لم يُبلغ Windows عن حمل الكمبيوتر في الوقت المناسب. أعد تشغيل الكمبيوتر وشغّل اختبار الأداء مرة أخرى. إذا استمر الفشل، فأعد بناء عدادات أداء Windows: افتح موجه الأوامر كمسؤول، ونفّذ هذه الأوامر واحدًا تلو الآخر، ثم أعد تشغيل الكمبيوتر.",
   "VIrage produced no report": "لم يُنشئ VIrage تقريرًا",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. افتح مجلد التشغيل للاطلاع على runner-errors.log.",
   "Frame generation is always off: VIrage measures rendered frames only.": "توليد الإطارات معطّل دائمًا: يقيس VIrage الإطارات المرسومة فقط.",

@@ -2255,6 +2255,7 @@ export default {
   "A variant uses a different console profile. Prepare shaders for both profiles if needed.": "某个变体使用了不同的主机配置。如有需要，请为两种配置都准备好着色器。",
   "Benchmark was disturbed by background load or window focus loss.": "后台负载或窗口失去焦点干扰了基准测试。",
   "VIrage failed ({0})": "VIrage 运行失败（{0}）",
+  "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows 未能及时报告电脑负载。请重启电脑并重新运行基准测试。如果仍然失败，请重建 Windows 性能计数器：以管理员身份打开命令提示符，逐条运行以下命令，然后重启电脑。",
   "VIrage produced no report": "VIrage 未生成报告",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}。请打开本次运行的文件夹，查看 runner-errors.log。",
   "Frame generation is always off: VIrage measures rendered frames only.": "帧生成始终关闭：VIrage 只测量渲染出的帧。",

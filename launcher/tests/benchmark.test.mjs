@@ -138,3 +138,16 @@ test('PNG report uses its translated heading and finite chart coordinates for in
   assert.ok(labels.includes('Rapport · Atlantic'))
   assert.ok(labels.some(label => label.startsWith('Avec VIrage')))
 })
+
+test('Missing load counters explain how to rebuild them, other failures do not', () => {
+  const { page, renderBenchmark, renderDetail } = fixture({ backendText: String })
+  const run = message => ({ id: 'a', passes: [], settings: {}, duration: 60, message })
+  for (const reason of ['stopped responding', 'unavailable; see load.stderr.log']) {
+    const html = renderDetail(run(`Windows load counters ${reason} (VIrage failed (exit code: 19))`))
+    assert.match(html, /rebuild the Windows performance counters/)
+    assert.match(html, /C:\\Windows\\System32\\lodctr\.exe \/R\nC:\\Windows\\SysWOW64\\lodctr\.exe \/R\nwinmgmt \/resyncperf/)
+  }
+  assert.doesNotMatch(renderDetail(run('VIrage failed (exit code: 13)')), /lodctr/)
+  page.error = 'Error: Windows load counters stopped responding'
+  assert.match(renderBenchmark(), /role="alert"[\s\S]*lodctr/)
+})

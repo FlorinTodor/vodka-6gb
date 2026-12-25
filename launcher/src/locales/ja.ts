@@ -2222,6 +2222,7 @@ export default {
   "A variant uses a different console profile. Prepare shaders for both profiles if needed.": "別のコンソールプロファイルを使う構成があります。必要に応じて両方のプロファイルでシェーダーを準備してください。",
   "Benchmark was disturbed by background load or window focus loss.": "バックグラウンドの負荷またはウィンドウのフォーカス喪失がベンチマークに影響しました。",
   "VIrage failed ({0})": "VIrage が失敗しました（{0}）",
+  "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows が PC の負荷を時間内に報告しませんでした。PC を再起動して、ベンチマークをもう一度実行してください。それでも失敗する場合は、Windows のパフォーマンスカウンターを再構築します。コマンドプロンプトを管理者として開き、次のコマンドを 1 つずつ実行してから、PC を再起動してください。",
   "VIrage produced no report": "VIrage はレポートを生成しませんでした",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}。実行フォルダーを開いて runner-errors.log を確認してください。",
   "Frame generation is always off: VIrage measures rendered frames only.": "フレーム生成は常にオフです。VIrage は描画されたフレームだけを計測します。",

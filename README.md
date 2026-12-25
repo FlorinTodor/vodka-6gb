@@ -222,6 +222,8 @@ From 1.0.0 on, the launcher tells you about later versions and installs them whe
 
 Installing a release of the original by hand replaces this fork's changes.
 
+**Portable:** to keep the launcher's settings next to the program, create an empty file named `vodka-portable.txt` beside `vodka-continued-launcher.exe` before the first start. Settings and saves that already exist elsewhere stay where they are.
+
 ### Linux (experimental)
 
 Nobody has played this build on Linux yet. The launcher was tested on Ubuntu 22.04 without the game. Reports are welcome.

@@ -55,7 +55,7 @@ def native_digest(blob: bytes, sha256: str, commit: str, version: str, build_id:
     source_commit = launcher_commit or commit
     if (not re.fullmatch("[a-f0-9]{40}", commit)
             or not re.fullmatch("[a-f0-9]{40}", source_commit)
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)):
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?", version)):
         raise ValueError("Invalid source revision or version")
     if not re.fullmatch(commit[:12] + "-[0-9]{14}", build_id):
         raise ValueError("Invalid build ID for the selected commit")

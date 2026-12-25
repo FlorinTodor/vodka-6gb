@@ -2224,6 +2224,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "バックグラウンドの負荷またはウィンドウのフォーカス喪失がベンチマークに影響しました。",
   "VIrage failed ({0})": "VIrage が失敗しました（{0}）",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows が PC の負荷を時間内に報告しませんでした。PC を再起動して、ベンチマークをもう一度実行してください。それでも失敗する場合は、Windows のパフォーマンスカウンターを再構築します。コマンドプロンプトを管理者として開き、次のコマンドを 1 つずつ実行してから、PC を再起動してください。",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "ほかのプログラムがPCに負荷をかけすぎていました。ベンチマークには、それらの使用率がCPUの15%未満、グラフィックカードの20%未満である必要があります。ブラウザー、録画ソフト、ランチャー、ダウンロードを終了し、PCの起動後1分ほど待ってからもう一度実行してください。",
+  "Busiest programs: {0}": "負荷の高いプログラム: {0}",
   "Peak VRAM": "最大 VRAM",
   "VIrage produced no report": "VIrage はレポートを生成しませんでした",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}。実行フォルダーを開いて runner-errors.log を確認してください。",

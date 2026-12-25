@@ -2068,6 +2068,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "Arka plan yükü veya pencerenin odağı kaybetmesi performans testini etkiledi.",
   "VIrage failed ({0})": "VIrage başarısız oldu ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows, bilgisayarın yükünü zamanında bildirmedi. Bilgisayarı yeniden başlatıp benchmark’ı tekrar çalıştırın. Yine başarısız olursa Windows performans sayaçlarını yeniden oluşturun: Komut İstemi’ni yönetici olarak açın, bu komutları tek tek çalıştırın ve bilgisayarı yeniden başlatın.",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "Diğer programlar bilgisayarı fazla kullanıyordu. Benchmark için bunların işlemcinin %15’inin ve ekran kartının %20’sinin altında kalması gerekir. Tarayıcıları, kayıt programlarını, launcher’ları ve indirmeleri kapatın, bilgisayar açıldıktan sonra bir dakika bekleyin ve yeniden çalıştırın.",
+  "Busiest programs: {0}": "En yoğun programlar: {0}",
   "Peak VRAM": "En yüksek VRAM",
   "VIrage produced no report": "VIrage rapor oluşturmadı",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Çalıştırma klasörünü açıp runner-errors.log dosyasını inceleyin.",

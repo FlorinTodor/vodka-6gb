@@ -9,6 +9,7 @@
 - The launcher remembers that the shaders are prepared. It said **Not checked** after every restart. Reported by **bruno32600** ([#118](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/118)).
 - `LARP_4K_UI_PLANE=1` lets **Reflex 2 Frame Warp** work at 3840x2160. Suggested by **aboba228** ([#43](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/43)), by **lixonik** ([#53](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/53)).
 - **Quit Game** shows the installed versions of its add-ons. Suggested by **Iahim** ([#106](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/106)).
+- **The benchmark says which programs keep the PC too busy.** It refuses to start or marks a run as disturbed when other programs use more than 15% of the processor or 20% of the graphics card, but did not name them.
 
 ## 1.1.0 - FSR frame generation fixes, 60 FPS and first person in vehicles
 

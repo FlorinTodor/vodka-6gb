@@ -2068,6 +2068,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "تأثر اختبار الأداء بالحمل في الخلفية أو بفقدان نافذة اللعبة للتركيز.",
   "VIrage failed ({0})": "فشل VIrage ‏({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "لم يُبلغ Windows عن حمل الكمبيوتر في الوقت المناسب. أعد تشغيل الكمبيوتر وشغّل اختبار الأداء مرة أخرى. إذا استمر الفشل، فأعد بناء عدادات أداء Windows: افتح موجه الأوامر كمسؤول، ونفّذ هذه الأوامر واحدًا تلو الآخر، ثم أعد تشغيل الكمبيوتر.",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "استهلكت برامج أخرى قدرًا كبيرًا من موارد الحاسوب. يتطلب اختبار الأداء أن تبقى دون 15% من المعالج و20% من بطاقة الرسوميات. أغلق المتصفحات وبرامج التسجيل والمشغلات والتنزيلات، وانتظر دقيقة بعد تشغيل الحاسوب، ثم أعد المحاولة.",
+  "Busiest programs: {0}": "البرامج الأكثر استهلاكًا: {0}",
   "Peak VRAM": "ذروة VRAM",
   "VIrage produced no report": "لم يُنشئ VIrage تقريرًا",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. افتح مجلد التشغيل للاطلاع على runner-errors.log.",

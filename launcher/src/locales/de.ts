@@ -2068,6 +2068,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "Hintergrundlast oder ein Fokusverlust des Spielfensters hat den Benchmark gestört.",
   "VIrage failed ({0})": "VIrage ist fehlgeschlagen ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows hat die Auslastung des PCs nicht rechtzeitig gemeldet. Starte den PC neu und führe den Benchmark erneut aus. Wenn er weiterhin fehlschlägt, baue die Windows-Leistungsindikatoren neu auf: Öffne die Eingabeaufforderung als Administrator, führe diese Befehle einzeln aus und starte den PC danach neu.",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "Andere Programme haben den PC zu stark ausgelastet. Der Benchmark braucht sie unter 15 % des Prozessors und 20 % der Grafikkarte. Schließe Browser, Aufnahmeprogramme, Launcher und Downloads, warte nach dem Start des PCs eine Minute und starte ihn erneut.",
+  "Busiest programs: {0}": "Aktivste Programme: {0}",
   "Peak VRAM": "VRAM-Spitze",
   "VIrage produced no report": "VIrage hat keinen Bericht erstellt",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Öffne den Ordner des Durchlaufs und prüfe runner-errors.log.",

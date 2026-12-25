@@ -2297,6 +2297,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "背景負載或視窗失去焦點干擾了效能測試。",
   "VIrage failed ({0})": "VIrage 執行失敗（{0}）",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows 未能及時回報電腦負載。請重新啟動電腦並再次執行效能測試。如果仍然失敗，請重建 Windows 效能計數器：以系統管理員身分開啟命令提示字元，逐一執行以下命令，然後重新啟動電腦。",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "其他程式佔用了過多電腦資源。效能測試要求它們的處理器使用率低於 15%，顯示卡使用率低於 20%。請關閉瀏覽器、錄影軟體、啟動器和下載工作，開機後等待一分鐘，然後重新執行。",
+  "Busiest programs: {0}": "使用率最高的程式：{0}",
   "Peak VRAM": "VRAM 峰值",
   "VIrage produced no report": "VIrage 未產生報告",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}。請開啟此次執行的資料夾，查看 runner-errors.log。",

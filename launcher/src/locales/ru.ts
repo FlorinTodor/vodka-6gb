@@ -2310,6 +2310,8 @@ export default {
   "Benchmark was disturbed by background load or window focus loss.": "На тест повлияла фоновая нагрузка или потеря фокуса окна.",
   "VIrage failed ({0})": "Ошибка VIrage ({0})",
   "Windows did not report the PC’s load in time. Restart the PC and run the benchmark again. If it still fails, rebuild the Windows performance counters: open Command Prompt as administrator, run these commands one at a time, then restart the PC.": "Windows не сообщила о загрузке ПК вовремя. Перезагрузите ПК и запустите бенчмарк ещё раз. Если ошибка повторится, перестройте счётчики производительности Windows: откройте командную строку от имени администратора, выполните эти команды по одной и перезагрузите ПК.",
+  "Other programs used too much of the PC. The benchmark needs them below 15% of the processor and 20% of the graphics card. Close browsers, recorders, launchers and downloads, wait a minute after starting the PC and run it again.": "Другие программы слишком сильно нагружали ПК. Для бенчмарка они должны занимать меньше 15% процессора и 20% видеокарты. Закройте браузеры, программы записи, лаунчеры и загрузки, подождите минуту после включения ПК и запустите его снова.",
+  "Busiest programs: {0}": "Самые активные программы: {0}",
   "Peak VRAM": "Пик VRAM",
   "VIrage produced no report": "VIrage не создал отчёт",
   "{0}. Open the run folder to inspect runner-errors.log.": "{0}. Откройте папку прогона и проверьте файл runner-errors.log.",

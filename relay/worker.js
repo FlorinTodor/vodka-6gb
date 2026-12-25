@@ -82,7 +82,7 @@ export default {
     form.append('payload_json', JSON.stringify({
       username: 'Vodka reports',
       content: [
-        `**${data.kind === 'crash' ? 'Crash' : 'Report'} ${id}** · ${plain(data.version, 40)}`,
+        `**${data.kind === 'crash' ? 'Crash' : 'Report'} ${id}** - ${plain(data.version, 40)}`,
         `Card: ${card}`,
         `Crash: ${cause}`,
         ...(note ? [`Player: ${note}`] : []),

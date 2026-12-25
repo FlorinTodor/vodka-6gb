@@ -310,6 +310,7 @@ export default {
   "VSync frame divider (1 = full refresh rate, 2 = half).": "Divisor do VSync (1 = taxa de atualização total, 2 = metade).",
   "Max FPS": "FPS máximos",
   "Highest FPS for 8 GB GPUs. Softer image.": "Máximo de FPS em GPUs de 8 GB. Imagem menos nítida.",
+  "Recommended for 8 GB": "Recomendado para 8 GB",
   "Smooth FPS with clean visuals.": "Jogo fluido com imagem limpa.",
   "Best mix of sharpness and FPS.": "Melhor equilíbrio entre nitidez e FPS.",
   "Full draw distance, crowds, and sharp upscaling.": "Distância de renderização e densidade da multidão máximas, com upscaling nítido.",

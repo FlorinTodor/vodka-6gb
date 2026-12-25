@@ -311,6 +311,7 @@ export default {
   "VSync frame divider (1 = full refresh rate, 2 = half).": "VSync 주사율 분할 값입니다(1 = 전체 주사율, 2 = 절반).",
   "Max FPS": "최대 FPS",
   "Highest FPS for 8 GB GPUs. Softer image.": "8GB GPU에서 FPS를 최대로 높입니다. 선명도는 다소 낮아집니다.",
+  "Recommended for 8 GB": "8GB에 권장",
   "Smooth FPS with clean visuals.": "부드러운 움직임과 깨끗한 화면을 제공합니다.",
   "Best mix of sharpness and FPS.": "선명도와 FPS의 균형이 가장 좋습니다.",
   "Full draw distance, crowds, and sharp upscaling.": "표시 거리와 군중 밀도를 최대로 설정하고 선명하게 업스케일링합니다.",

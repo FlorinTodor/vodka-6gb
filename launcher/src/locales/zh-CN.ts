@@ -311,6 +311,7 @@ export default {
   "VSync frame divider (1 = full refresh rate, 2 = half).": "垂直同步（VSync）分频系数（1 = 完整刷新率，2 = 一半）。",
   "Max FPS": "最高 FPS",
   "Highest FPS for 8 GB GPUs. Softer image.": "让 8 GB 显卡获得最高 FPS，画面稍显柔和。",
+  "Recommended for 8 GB": "推荐用于 8 GB 显卡",
   "Smooth FPS with clean visuals.": "画面流畅清晰。",
   "Best mix of sharpness and FPS.": "兼顾清晰度与 FPS，平衡效果最佳。",
   "Full draw distance, crowds, and sharp upscaling.": "拉满绘制距离和人群密度，超分辨率画面清晰。",

@@ -310,6 +310,7 @@ export default {
   "VSync frame divider (1 = full refresh rate, 2 = half).": "VSync kare böleni (1 = tam yenileme hızı, 2 = yarısı).",
   "Max FPS": "En yüksek FPS",
   "Highest FPS for 8 GB GPUs. Softer image.": "8 GB ekran kartlarında en yüksek FPS. Görüntü daha yumuşaktır.",
+  "Recommended for 8 GB": "8 GB için önerilir",
   "Smooth FPS with clean visuals.": "Akıcı oyun ve net görüntü.",
   "Best mix of sharpness and FPS.": "Netlik ve FPS arasında en iyi denge.",
   "Full draw distance, crowds, and sharp upscaling.": "Tam çizim mesafesi, yoğun kalabalıklar ve net çözünürlük yükseltme.",

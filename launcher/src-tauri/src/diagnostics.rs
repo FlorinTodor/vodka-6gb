@@ -591,9 +591,10 @@ fn report(
     devices.extend(memory_lines(hw, Some(&scrub)));
     let mut text = format!(
         "VODKA diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
-         OS: {}\n{}\nLogical cores: {}\n",
+         OS: {}\nProcessor: {}\n{}\nLogical cores: {}\n",
         build.as_deref().unwrap_or(UNKNOWN),
         scrub.line(&hw.os),
+        crate::cpu::name().map_or_else(|| UNKNOWN.to_owned(), |name| scrub.line(&name)),
         devices.join("\n"),
         hw.logical_cores,
     );

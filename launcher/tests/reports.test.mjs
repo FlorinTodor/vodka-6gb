@@ -100,7 +100,7 @@ test('A report by hand sends the text it shows and stays open when it fails', as
 })
 
 const env = { FLUXER_WEBHOOK: 'https://channel.example/webhooks/1/secret' }
-const REPORT = 'VODKA diagnostics\nLauncher 1.1.0 (build dev)\nGPU: NVIDIA GeForce RTX 4060 @everyone\nLast Play failure (current session, attempt #1): {"id":"gpu-removed","exitCode":1}\n'
+const REPORT = 'VODKA diagnostics\nLauncher 1.1.0 (build dev)\nGPU: NVIDIA GeForce RTX 4060 @everyone\nProcessor: 13th Gen Intel(R) Core(TM) i7-13620H\nLogical cores: 16\nLast Play failure (current session, attempt #1): {"id":"gpu-removed","exitCode":1}\n'
 const ask = (body, headers = {}, method = 'POST') => new Request('https://relay.example/', {
   method, headers: { 'cf-connecting-ip': '192.0.2.' + Math.random(), ...headers },
   ...(method === 'POST' ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
@@ -121,7 +121,7 @@ test('The relay passes a report on without pings, addresses or its secret', asyn
   const form = calls[0][1].body
   const message = JSON.parse(form.get('payload_json'))
   assert.deepEqual(message.allowed_mentions, { parse: [] })
-  assert.match(message.content, /Card: NVIDIA GeForce RTX 4060 everyone\nCrash: gpu-removed\nPlayer: see 1 everyone/)
+  assert.match(message.content, /Card: NVIDIA GeForce RTX 4060 everyone\nProcessor: 13th Gen Intel\(R\) Core\(TM\) i7-13620H\nCrash: gpu-removed\nPlayer: see 1 everyone/)
   assert.equal(await form.get('files[0]').text(), REPORT)
   assert.doesNotMatch(form.get('payload_json') + JSON.stringify(json), /192\.0\.2|secret/)
 })

@@ -75,6 +75,7 @@ export default {
 
     const id = number()
     const card = field(data.report, /^GPU[^:\n]*: (.+)$/m)
+    const processor = field(data.report, /^Processor: (.+)$/m)
     const crash = /^Last Play failure \([^)]*\): (?!none)(.+)$/m.exec(data.report)?.[1]
     const cause = crash ? field(crash, /"id":"([^"]+)"/) : 'none'
     const note = plain(data.note, 500)
@@ -84,6 +85,7 @@ export default {
       content: [
         `**${data.kind === 'crash' ? 'Crash' : 'Report'} ${id}** - ${plain(data.version, 40)}`,
         `Card: ${card}`,
+        `Processor: ${processor}`,
         `Crash: ${cause}`,
         ...(note ? [`Player: ${note}`] : []),
       ].join('\n'),

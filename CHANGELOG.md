@@ -16,6 +16,8 @@
 - **Copy diagnostics** keeps the start of very long lines. It left out the line that says why the graphics card stopped, just when the crash details were on.
 - **The benchmark shows the peak VRAM of every run**, in the history, the details and the picture report. Runs from 1.0.2 and earlier show it too, if they recorded it.
 - The benchmark explains what to do when Windows reports no load figures ("Windows load counters stopped responding"), with the commands that rebuild the Windows performance counters.
+- **Draw distance leaves grass and small objects alone below 100%.** It thinned out the grass and hid small things as well, which made no frame faster in our tests. Only the detail of objects brings FPS: 8% at 70% in the city (Series S, 1440p, DLSS Quality, RTX 4070 SUPER). The **Performance** and **Max FPS** presets keep more of the picture this way.
+- **The launcher recommends the Performance preset for cards of up to 8 GB.** In a flight through the city it gave 18% more FPS (73.2 instead of 61.8), a better 1% low and 0.4 GB less VRAM than DLSS Quality with full draw distance, crowds and traffic. Measured on Series S at 1440p with an RTX 4070 SUPER limited to 8 GB.
 - Building from source fetches 13 files of AMD's FidelityFX SDK 2.4.0 once, with `scripts/fetch-ffx.ps1` or `linux/fetch-ffx.sh`. See [patches](patches/README.md).
 
 ## 1.0.2 - Linux package, Quit Game and smoother shadows

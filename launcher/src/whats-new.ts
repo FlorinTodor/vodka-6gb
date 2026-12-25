@@ -15,6 +15,7 @@ export const news: Record<string, News> = {
   first_person: { since: '1.1.0', tag: 'Updated' },
   frame_rate: { since: '1.1.0', tag: 'Updated' },
   customEnv: { since: '1.1.0', tag: 'New' },
+  draw_scale: { since: '1.1.0', tag: 'Updated' },
 }
 
 const NEWS_KEY = 'vodka.news'

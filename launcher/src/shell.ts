@@ -9,6 +9,7 @@ import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, menuOpener, 
 import { icons, pathsReady } from './controls'
 import { refreshDisplays } from './displays'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
+import { openReport } from './reports'
 import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
@@ -933,6 +934,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       setNotice(t('Copied runtime directory path.'))
       break
     }
+    case 'send-report':
+      await openReport()
+      break
     case 'copy-diagnostics':
     case 'report-issue':
     case 'jump-latest':

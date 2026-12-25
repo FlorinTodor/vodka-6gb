@@ -18,6 +18,7 @@ mod playtime;
 mod process;
 mod profiles;
 mod quick_play;
+mod reports;
 mod runtimes;
 mod save_import;
 mod settings;
@@ -136,6 +137,8 @@ struct Bootstrap {
     definitions: Vec<settings::Definition>,
     notice: Option<String>,
     startup_status: Option<serde_json::Value>,
+    /// This build knows where to send crash reports.
+    reports: bool,
 }
 
 #[tauri::command]
@@ -179,6 +182,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         definitions: settings::definitions(),
         notice,
         startup_status: state.session.lock().unwrap().take_status(),
+        reports: reports::available(),
     })
 }
 
@@ -1106,6 +1110,7 @@ fn main() {
             stop_benchmark,
             save_benchmark_report,
             diagnostics::build_diagnostics,
+            reports::send_report,
             runtime_status,
             runtimes::open_runtime_folder,
             first_run::resolve_game_path,

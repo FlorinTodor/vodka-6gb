@@ -367,6 +367,9 @@ impl Runner {
                         "Shader preparation incomplete".into()
                     }
                     Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if kind == Kind::Play && report.diagnostics.window_closed => {
+                        format!("{} finished", kind.label())
+                    }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
                     }

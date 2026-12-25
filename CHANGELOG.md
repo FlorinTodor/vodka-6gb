@@ -17,6 +17,8 @@
 - **Hair** keeps the right strand width at low frame rates, by **recompdev** ([#49](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/49)).
 - **Frame generation** keeps its history unless the camera really cuts, and FSR no longer loses a reset, by **ERROR890** ([#54](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/54)). It also finishes open work before it pauses, by **xicvz** ([#32](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/32)).
 - Fewer endless waits when the game's lighting work is split, by **lixonik** ([#52](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/52)), complete mesh dispatches, by **Sanjxz** ([#44](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/44)), and a safer read-back, by **vanya890** ([#42](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/42)).
+- **Send crash reports**, if you want to. The launcher asks once and sends nothing without a yes. You can read a report first and change your answer under **Settings → Launcher**. Names, paths and network addresses are removed.
+- Closing the game with Alt+F4 is never shown as a crash any more, even when something goes wrong while the game closes.
 
 ## 1.1.0 - FSR frame generation fixes, 60 FPS and first person in vehicles
 

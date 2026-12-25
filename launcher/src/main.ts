@@ -24,6 +24,7 @@ import { changeMods, refreshMods, setMod } from './pages/mods'
 import { setQuitGame } from './pages/quit-game'
 import { setFixedPages, setPlayPage } from './long-page'
 import { setKeepNews, startNews } from './whats-new'
+import { askForReports, reportCrash, setCrashReports } from './reports'
 import {
   ingestLogMetrics,
   resetLiveMetrics,
@@ -308,6 +309,10 @@ function wireEvents(): void {
       else syncSettingsCounts()
     } else if (target.dataset.launcher === 'clearNews' && target instanceof HTMLInputElement) {
       setKeepNews(!target.checked)
+      if (state.changedOnly) drawSettingsTabContent()
+      else syncSettingsCounts()
+    } else if (target.dataset.launcher === 'crashReports' && target instanceof HTMLInputElement) {
+      setCrashReports(target.checked)
       if (state.changedOnly) drawSettingsTabContent()
       else syncSettingsCounts()
     } else if (target.dataset.launcher === 'quitGame' && target instanceof HTMLInputElement) {
@@ -601,6 +606,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
   updateChrome()
   if (autoPlay) void launchProcess('play')
+  else if (wasActive) void reportCrash(payload)
 }
 
 async function main(): Promise<void> {
@@ -659,6 +665,7 @@ async function main(): Promise<void> {
   const repair = state.boot.platform?.messages.find(([id]) => id === 'repairInstall' || id === 'repairPaths' || id === 'coreConflict')
   if (repair && !state.boot.notice) setNotice(repair[1], true)
   deliverStartupStatus(state.boot.startupStatus)
+  askForReports()
 
   void refreshReady()
   const settings = refreshSettings()

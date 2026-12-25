@@ -317,6 +317,10 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'New and Updated mark options that an update added or changed. Search for either word to list them. Turn off to keep the marks.',
   },
   rememberWindowState: { label: 'Remember window size' },
+  crashReports: {
+    label: 'Send crash reports',
+    description: 'After a crash, sends a report with your PC’s parts, your settings and the log to the developers. Names and paths are removed.',
+  },
   playtime: {
     label: 'Total playtime',
     description: 'Counts time in games started here, including menus and pauses.',

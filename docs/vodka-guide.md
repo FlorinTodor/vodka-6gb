@@ -159,6 +159,14 @@ Open **System → Health → PC recommendations** to check the page file, GPU se
 
 To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
 
+### Crash reports
+
+At the first start, the launcher asks whether it may send a report when the game crashes. **Nothing is sent without a yes**, and closing the question counts as a no. Change the answer at any time under **Settings → Launcher → Send crash reports**. **Send a report** beside it sends one report by hand, with a few words of yours if you like.
+
+A report is the same text as **Copy diagnostics**, and you can read it before you agree: graphics card, processor, memory, Windows version, launcher and game settings, and the last lines of the log. User names, folder paths and network addresses are removed first. Saves, screenshots, mod files and memory dumps are never sent. Closing the game with Alt+F4 or ending it in Task Manager is no crash and sends nothing.
+
+Reports go through a relay at Cloudflare to a private channel of the developers. The [relay](../relay/README.md) keeps nothing and does not pass on your network address. You get a report number; mention it if you want your report deleted. Builds without a relay address do not offer reports.
+
 ### Mods
 
 Open **Mods → Folders** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `vodka-continued.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.

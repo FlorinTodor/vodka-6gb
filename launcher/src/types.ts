@@ -171,6 +171,8 @@ export interface Bootstrap {
   singleKeyActions: string[]
   definitions: Definition[]
   notice: string | null
+  /** This build knows where to send crash reports. */
+  reports?: boolean
 }
 
 export interface UpdateInfo {

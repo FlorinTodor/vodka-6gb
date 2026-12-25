@@ -31,7 +31,7 @@ const MAX_LINE_BYTES: usize = 4096;
 // The core's own last words, such as why the graphics device was removed.
 const FAILURE_LINE_BYTES: usize = 8 * 1024;
 const SOURCE_BYTES: usize = 12 * 1024;
-const REPORT_BYTES: usize = 48 * 1024;
+pub(crate) const REPORT_BYTES: usize = 48 * 1024;
 // A snapshot holds allow-listed choices only. Cap it anyway.
 const SNAPSHOT_BYTES: usize = 4 * 1024;
 // "-- attempt #4294967295 --" and its newline.

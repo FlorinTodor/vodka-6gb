@@ -214,7 +214,7 @@ function defaultText(row: HTMLElement, key: string): string {
       : undefined
   if (typeof value === 'boolean') return switchLabels(key)[Number(value)]
   if (['rememberWindowState', 'longPage', 'playPage', 'clearNews'].includes(key)) return t('On')
-  if (key === 'quitGame') return t('Off')
+  if (key === 'quitGame' || key === 'crashReports') return t('Off')
   if (key.startsWith('pad:')) return remapDefaultName(key)
   if (key === 'theme') return t('Sunset')
   if (key === 'preset') return t('Balanced')

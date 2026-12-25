@@ -23711,6 +23711,9 @@ impl Host {
         // The scene plane sets the presentation size. Overlay planes, including
         // the Series S 4K UI, are sampled at that size when composed.
         let size @ [width, height] = [desc.Width as u32, desc.Height];
+        if width == 0 || height == 0 {
+            return None;
+        }
         if !over.is_empty() {
             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !ONCE.swap(true, Ordering::Relaxed) {
@@ -23723,6 +23726,7 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        let _sl_present_thread = crate::streamline::enter_present_thread();
         // Guest order may end before DXGI. Keep Reflex ownership serialized
         // by the presenter itself through every early return.
         let _reflex = crate::reflex::present_prepare();
@@ -24001,11 +24005,13 @@ impl Host {
                 let reflex_frame = crate::reflex::presenting_frame();
                 let present_t0 = std::time::Instant::now();
                 crate::reflex::present_call_begin(reflex_frame);
-                let hr = {
+                let (present_entry, hr) = {
                     let _guard = self.present_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    entry = std::time::Instant::now();
-                    p.swap_chain.Present(sync_interval, flags)
+                    crate::streamline::present_sync(|| {
+                        (std::time::Instant::now(), p.swap_chain.Present(sync_interval, flags))
+                    })
                 };
+                entry = present_entry;
                 crate::reflex::present_call_end(reflex_frame);
                 presented(hr);
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);

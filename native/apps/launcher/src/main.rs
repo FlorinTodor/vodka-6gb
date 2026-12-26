@@ -126,6 +126,16 @@ fn selected(root: &Path, key: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// `canonicalize` answers in the verbatim form (`\\?\C:\...`), where Windows no longer tidies a path up. With such a game folder the title does not
+/// find data\ttdb\graphics\ttdb_graphics.ttpf and stops itself after its first seconds (0x80000003 at +0x3e42541). With the usual form it goes on.
+fn plain(path: PathBuf) -> PathBuf {
+    let usual = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| {
+        let p = p.as_bytes();
+        p.len() > 2 && p[0].is_ascii_alphabetic() && p[1..3] == *br":\"
+    });
+    usual.map(PathBuf::from).unwrap_or(path)
+}
+
 impl Session {
     fn parse(args: &[String], bin: PathBuf, root: PathBuf) -> Result<Self> {
         let [action, game, options @ ..] = args else {
@@ -161,7 +171,7 @@ impl Session {
         if (profile && !nvidia) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
             return Err(USAGE.into());
         }
-        let game = fs::canonicalize(game)?;
+        let game = plain(fs::canonicalize(game)?);
         Ok(Self {
             action,
             bin,

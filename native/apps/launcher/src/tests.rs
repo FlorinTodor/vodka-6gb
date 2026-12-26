@@ -165,3 +165,13 @@ fn persistent_driver_changes_need_separate_play_consent() {
     assert!(!enabled(&["--nvidia", flag], true));
     assert!(enabled(&["--nvidia", flag], false));
 }
+
+#[test]
+fn the_game_folder_is_named_the_usual_way() {
+    let plain = |path: &str| super::plain(PathBuf::from(path));
+    assert_eq!(plain(r"\\?\C:\Games\The title"), Path::new(r"C:\Games\The title"));
+    assert_eq!(plain(r"\\?\d:\"), Path::new(r"d:\"));
+    for other in [r"C:\Games", r"\\server\games", r"\\?\UNC\server\games", r"\\?\Volume{1}\games", "/games", ""] {
+        assert_eq!(plain(other), Path::new(other));
+    }
+}

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Extend ClemEsBot1's instance guard to compacted structures.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/d400e8dd7a39c2ddb2f8676a94e706d290329264
 // VODKA Continued, 2026-12-26. Stage short ray tracing size queries without heap allocations.
 //! Structures rays are traced through (`docs/PC_RENDER.md`, "Structures").
 //!
@@ -252,6 +254,16 @@ pub(super) struct Built {
     pub(super) sum: u64,
     /// Made smaller since.
     pub(super) small: bool,
+    /// A top-level structure contains instances and cannot itself be one.
+    pub(super) top: bool,
+}
+
+impl Built {
+    // The instance shader clears a stale address only for NOWHERE. UNKEPT
+    // still names valid geometry, just without a copy of its triangles.
+    fn instance_place(self, place: Option<u32>) -> u32 {
+        if self.top { NOWHERE } else { place.unwrap_or(UNKEPT) }
+    }
 }
 
 /// Memory of one structure.
@@ -662,9 +674,9 @@ impl Rays {
         if self.at(address).is_some_and(|(_, built)| built.is_some()) { address } else { self.nothing }
     }
 
-    /// A structure is built at an address from here on. `beside`: the bytes that are kept beside it, `varies`: next time it may be some more.
+    /// A structure is built at an address from here on. Keep room for more instances on the next top-level build.
     /// Where they go (the same place as before if it serves), or [`NOWHERE`].
-    pub(super) fn built(&self, address: u64, built: Built, beside: u64, varies: bool) -> u32 {
+    pub(super) fn built(&self, address: u64, built: Built, beside: u64) -> u32 {
         let at = address.wrapping_sub(self.structures.va);
         let now = self.frame.load(Relaxed);
         self.notes("built", at, built.flags.into());
@@ -676,12 +688,12 @@ impl Rays {
             t.beside = None;
         }
         if t.beside.is_none() && beside != 0 {
-            let bytes = if varies { beside + beside / 4 } else { beside };
+            let bytes = if built.top { beside + beside / 4 } else { beside };
             t.beside = self.pool.take(bytes).ok().map(|place| (place, bytes));
         }
         t.built = Some(built);
         let place = t.beside.map(|(place, _)| place as u32);
-        self.places.put((at / ALIGN) as u32, place.unwrap_or(UNKEPT));
+        self.places.put((at / ALIGN) as u32, built.instance_place(place));
         place.unwrap_or(NOWHERE)
     }
 
@@ -690,20 +702,20 @@ impl Rays {
         let [from, to] = [from, to].map(|a| a.wrapping_sub(self.structures.va));
         self.notes("made smaller at", from, self.structures.va + to);
         let mut taken = self.taken();
-        let Some(&source) = taken.get(&from) else { return };
         if !taken.contains_key(&to) {
             return;
         }
-        if let Some(t) = taken.get_mut(&from) {
-            t.beside = None;
-        }
+        let Some(source) = taken.get_mut(&from) else { return };
+        let compact = source.built.map(|b| Built { small: true, ..b });
+        let beside = source.beside.take();
         if let Some(t) = taken.get_mut(&to) {
             if let Some((place, bytes)) = t.beside.take() {
                 self.pool.leave(place, bytes, self.frame.load(Relaxed));
             }
-            (t.built, t.beside) = (source.built.map(|b| Built { small: true, ..b }), source.beside);
+            (t.built, t.beside) = (compact, beside);
         }
-        self.places.put((to / ALIGN) as u32, source.beside.map_or(UNKEPT, |(place, _)| place as u32));
+        let place = beside.map(|(place, _)| place as u32);
+        self.places.put((to / ALIGN) as u32, compact.map_or(NOWHERE, |b| b.instance_place(place)));
     }
 
     /// For a structure of instances: where in the pool it is said where each one's triangles are.

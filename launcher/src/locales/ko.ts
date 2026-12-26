@@ -2285,7 +2285,7 @@ export default {
   "The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.": "벤치마크 중에 게임 창이 닫혔습니다. 벤치마크가 끝나면 게임을 자동으로 닫으므로 그때까지 PC를 사용하지 말고 다시 실행하세요.",
   "Help fix crashes?": "충돌 문제 해결을 도와주시겠어요?",
   "When the game crashes, the launcher can send a report to the developers of Vodka Continued. Nothing is sent without your yes.": "게임이 비정상 종료되면 런처가 Vodka Continued 개발자에게 보고서를 보낼 수 있습니다. 동의 없이는 아무것도 보내지 않습니다.",
-  "It contains your graphics card, processor, memory, Windows version, settings and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "그래픽 카드, 프로세서, 메모리, Windows 버전, 설정, 로그의 마지막 줄이 포함됩니다. 사용자 이름, 폴더 경로, 네트워크 주소는 제거됩니다. 저장 파일, 스크린샷, 모드 파일은 절대 보내지 않습니다.",
+  "It contains your graphics card, processor, memory, Windows version, settings, frame rate and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "그래픽 카드, 프로세서, 메모리, Windows 버전, 설정, 프레임 속도, 로그의 마지막 줄이 포함됩니다. 사용자 이름, 폴더 경로, 네트워크 주소는 제거됩니다. 저장 파일, 스크린샷, 모드 파일은 절대 보내지 않습니다.",
   "Reports go through a relay at Cloudflare to a private channel of the developers. You can change your answer at any time under Settings → Launcher.": "보고서는 Cloudflare의 중계 서비스를 거쳐 개발자의 비공개 채널로 전달됩니다. 답변은 언제든지 설정 → 런처에서 바꿀 수 있습니다.",
   "Show an example report": "보고서 예시 보기",
   "No thanks": "아니요",

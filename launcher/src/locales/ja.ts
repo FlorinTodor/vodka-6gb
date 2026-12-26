@@ -2237,7 +2237,7 @@ export default {
   "The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.": "ベンチマーク中にゲームのウィンドウが閉じられました。終了するとベンチマークが自動でゲームを閉じるので、それまでPCを操作せずに、もう一度実行してください。",
   "Help fix crashes?": "クラッシュの修正に協力しますか？",
   "When the game crashes, the launcher can send a report to the developers of Vodka Continued. Nothing is sent without your yes.": "ゲームがクラッシュしたとき、ランチャーはVodka Continuedの開発者にレポートを送信できます。同意なしに送信されることはありません。",
-  "It contains your graphics card, processor, memory, Windows version, settings and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "内容は、グラフィックカード、CPU、メモリ、Windowsのバージョン、設定、ログの最後の行です。ユーザー名、フォルダーのパス、ネットワークアドレスは削除されます。セーブデータ、スクリーンショット、MODのファイルは送信されません。",
+  "It contains your graphics card, processor, memory, Windows version, settings, frame rate and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "内容は、グラフィックカード、CPU、メモリ、Windowsのバージョン、設定、フレームレート、ログの最後の行です。ユーザー名、フォルダーのパス、ネットワークアドレスは削除されます。セーブデータ、スクリーンショット、MODのファイルは送信されません。",
   "Reports go through a relay at Cloudflare to a private channel of the developers. You can change your answer at any time under Settings → Launcher.": "レポートはCloudflare上の中継サービスを通り、開発者の非公開チャンネルに届きます。回答は「設定 → ランチャー」でいつでも変更できます。",
   "Show an example report": "レポートの例を表示",
   "No thanks": "いいえ",

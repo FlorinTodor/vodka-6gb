@@ -34,7 +34,7 @@ use crate::d3d::err;
 /// Steps in which memory is dealt out: to textures whose finest level is small, and to all others.
 const STEP: [u64; 2] = [4 << 10, 64 << 10];
 /// Bytes of a heap for either. (A larger texture gets one of its own size.)
-const HEAP: [u64; 2] = [4 << 20, 32 << 20];
+const HEAP: [u64; 2] = [4 << 20, 16 << 20];
 /// A heap with nothing in it stays so long.
 const KEPT: Duration = Duration::from_secs(5);
 /// Textures that move at a time, and their bytes; the same when the card is short of memory.
@@ -685,7 +685,7 @@ impl Card {
                 free += h.bytes - h.used;
                 closing += usize::from(h.closing.is_some());
             }
-            if closing >= if short { 3 } else { 1 } || free < (2 * HEAP[kind]).max(all / if short { 16 } else { 8 }) {
+            if closing >= if short { 3 } else { 1 } || free < (2 * HEAP[kind]).max(all / if short { 32 } else { 8 }) {
                 continue;
             }
             // (Some is lost where the others have it in short stretches.)

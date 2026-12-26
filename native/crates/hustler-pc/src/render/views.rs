@@ -100,6 +100,9 @@ fn unsigned_twin(format: u32) -> Option<u32> {
     }
 }
 
+/// Bytes ever made of them.
+pub(super) static MAPPED: AtomicU64 = AtomicU64::new(0);
+
 /// A buffer of ours the processor writes in place.
 pub(crate) struct Mapped {
     pub(crate) resource: ID3D12Resource,
@@ -130,6 +133,7 @@ impl Mapped {
             let resource = r.ok_or("no buffer")?;
             let mut cpu = std::ptr::null_mut();
             resource.Map(0, None, Some(&mut cpu)).map_err(err("its mapping"))?;
+            MAPPED.fetch_add(bytes, Relaxed);
             Ok(Mapped { va: resource.GetGPUVirtualAddress(), cpu: cpu as usize, resource, bytes, short: 0 })
         }
     }
@@ -264,8 +268,8 @@ struct Copies {
     look: Vec<(u64, u32, u64)>,
 }
 
-/// Bytes for all of them.
-const COPIES: u64 = 32 << 20;
+/// Bytes for all of them. (Of the title's own memory constants are hardly ever shown: in 25 minutes of play not once.)
+const COPIES: u64 = 8 << 20;
 /// Copies of a frame that are looked at again.
 const LOOKS: usize = 64;
 

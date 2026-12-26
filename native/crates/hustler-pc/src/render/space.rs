@@ -69,15 +69,23 @@ pub(crate) const STEP: u64 = 2 << 30;
 pub(crate) const GRANULE: u64 = 64 << 10;
 /// Granules between the beginnings of two windows.
 const PER: u64 = STEP / GRANULE;
-/// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. And it costs no more: memory of the
-/// card that the processor sees takes 0.35 ms to make for each MiB and 0.25 ms to give back, in heaps of whatever size.
-const HEAP: u64 = 1 << 20;
+/// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. (In the city a tenth of 2.2 GiB in heaps of
+/// 1 MiB had nothing in it.) To make one takes 0.3 ms and 0.3 more for each MiB of memory the processor sees: a thread does it ahead of need.
+const HEAP: u64 = 256 << 10;
 /// Frames such a heap stays with nothing in it.
 const KEPT: u64 = 300;
 /// With fewer free granules than this, heaps are made ahead of need ...
 const LOW: usize = (32 << 20) / GRANULE as usize;
 /// ... and so many heaps with nothing in them stay for good (No less than [`LOW`], or what goes back is made ahead again at once.)
 const SPARE: usize = (48 << 20) / HEAP as usize;
+
+/// [`LOW`] and [`SPARE`], half of either while the card is short of memory.
+fn low() -> usize {
+    if card::short() { LOW / 2 } else { LOW }
+}
+fn spare() -> usize {
+    if card::short() { SPARE / 2 } else { SPARE }
+}
 /// The most blocks of the title's memory that the card is shown.
 const SHOWS: usize = 4096;
 /// How much is taken at the most until two kinds of memory lie in a row.
@@ -132,6 +140,7 @@ pub(crate) fn upload(device: &ID3D12Device) -> D3D12_HEAP_PROPERTIES {
 
 struct Heap {
     heap: ID3D12Heap,
+    bytes: u64,
     /// Kept: its mapping is where the processor writes.
     _whole: ID3D12Resource,
     cpu: usize,
@@ -1257,7 +1266,7 @@ impl Space {
         }
         self.heaps_go(&mut b, now);
         if self.worker.load(Acquire) {
-            let to_do = b.free.len() < LOW || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
+            let to_do = b.free.len() < low() || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
             drop(b);
             if to_do {
                 self.called.notify_one();
@@ -1287,7 +1296,7 @@ impl Space {
         let (gone, more) = {
             let mut b = self.lock();
             loop {
-                let (gone, more) = (self.past(&mut b), b.free.len() < LOW);
+                let (gone, more) = (self.past(&mut b), b.free.len() < low());
                 if more || !gone.is_empty() {
                     break (gone, more);
                 }
@@ -1348,7 +1357,7 @@ impl Space {
                 continue;
             }
             let left = remaining.get_or_insert_with(|| b.heaps.iter().filter(|t| idle(t)).count());
-            if *left <= SPARE {
+            if *left <= spare() {
                 spared.push(b.heaps[n as usize].emptied(now, n));
             } else if let Some(heap) = self.nothing_leads_to(b, n) {
                 going.push(heap);
@@ -1431,7 +1440,7 @@ impl Space {
             }
         }
         self.map(b, runs.0)?;
-        if b.free.len() < LOW && self.worker.load(Acquire) {
+        if b.free.len() < low() && self.worker.load(Acquire) {
             self.called.notify_one();
         }
         self.counts.backed.fetch_add(fresh.len() as u64 * GRANULE, Relaxed);
@@ -1734,7 +1743,7 @@ impl Space {
             let whole = whole.ok_or("no buffer over the heap")?;
             let now = self.counts.heaps.fetch_add(bytes, Relaxed) + bytes;
             self.counts.heaps_most.fetch_max(now, Relaxed);
-            Ok(Heap { heap, _whole: whole, cpu: 0, twin: None })
+            Ok(Heap { heap, bytes, _whole: whole, cpu: 0, twin: None })
         }
     }
 
@@ -1775,7 +1784,7 @@ impl Space {
             whole.Map(0, None, Some(&mut cpu)).map_err(err("a heap's mapping"))?;
             let now = self.counts.heaps.fetch_add(bytes, Relaxed) + bytes;
             self.counts.heaps_most.fetch_max(now, Relaxed);
-            Ok(Heap { heap, _whole: whole, cpu: cpu as usize, twin: None })
+            Ok(Heap { heap, bytes, _whole: whole, cpu: cpu as usize, twin: None })
         }
     }
 
@@ -1844,6 +1853,40 @@ impl Space {
         self.counts.writes.fetch_add(1, Relaxed);
         self.counts.written.fetch_add(len, Relaxed);
         Ok(())
+    }
+
+    /// Where the card's memory behind the title's addresses goes, for people: what somebody holds, what nobody holds and is there all the same (the
+    /// longest stretches of it by name), and tiles with nothing in them.
+    pub(crate) fn owners(&self) -> String {
+        let b = self.lock();
+        let mut loose: Vec<u64> = b.places.keys().copied().filter(|g| !b.held.contains_key(g)).collect();
+        loose.sort_unstable();
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for &g in &loose {
+            match runs.last_mut() {
+                Some((from, n)) if *from + *n == g => *n += 1,
+                _ => runs.push((g, 1)),
+            }
+        }
+        let whole: u64 = b.heaps.iter().filter(|t| t.heap.is_some() && t.shows.is_empty()).map(|t| t.there().bytes).sum();
+        let leaving = b.left.len() as u64;
+        let mib = |granules: u64| granules * GRANULE >> 20;
+        let mut text = format!(
+            "{} MiB held, {} MiB held by nobody in {} stretches ({} MiB of that leaves within some frames), {} MiB in tiles with nothing in them, {} MiB in heaps that are somebody's as a whole, \
+             {} MiB ever mapped beside that\n",
+            mib(b.held.len() as u64),
+            mib(loose.len() as u64),
+            runs.len(),
+            mib(leaving),
+            mib(b.free.len() as u64),
+            whole >> 20,
+            super::views::MAPPED.load(Relaxed) >> 20
+        );
+        runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.1));
+        for (from, n) in runs.iter().take(60) {
+            text += &format!("{:#x} {} KiB\n", from * GRANULE, n * GRANULE >> 10);
+        }
+        text
     }
 
     /// The counters in one line.
@@ -2106,7 +2149,7 @@ mod tests {
             let (window, at) = space.place(address).expect("a window");
             assert!(gpu.read_buffer(window, at, bytes.len() as u64) == *bytes, "at {address:#x}");
         }
-        assert_eq!((space.counts.heaps.load(Relaxed), space.counts.given_back.load(Relaxed)), (HEAP, 3 * GRANULE));
+        assert_eq!((space.counts.heaps.load(Relaxed), space.counts.given_back.load(Relaxed)), ((7 * GRANULE).next_multiple_of(HEAP), 3 * GRANULE));
         println!("{}", space.line());
     }
 
@@ -2118,8 +2161,8 @@ mod tests {
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let window = space.window(9).expect("a window").resource.clone();
-        for mib in [1u64, 2, 4, 8, 16, 64] {
-            let (bytes, count) = (mib << 20, (512 / mib).min(128));
+        for kib in [64u64, 128, 256, 512, 1024, 4096, 16384] {
+            let (bytes, count) = (kib << 10, ((512 << 10) / kib).min(512));
             let began = std::time::Instant::now();
             let heaps: Vec<Heap> = (0..count).map(|_| space.heap_of(bytes, upload(&space.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap")).collect();
             let made = began.elapsed();
@@ -2140,12 +2183,12 @@ mod tests {
             let began = std::time::Instant::now();
             drop(gone);
             let each = |d: std::time::Duration| d.as_secs_f64() * 1e6 / count as f64;
-            println!("{mib:3} MiB, {count:3} of them: made in {:6.0} us, mapped in {:5.0} us, gone in {:5.0} us each", each(made), each(mapped), each(began.elapsed()));
+            println!("{kib:5} KiB, {count:3} of them: made in {:6.0} us, mapped in {:5.0} us, gone in {:5.0} us each", each(made), each(mapped), each(began.elapsed()));
         }
         // Scattered tiles one by one, and all at once.
         {
             let heap = space.heap_of(HEAP, upload(&space.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap");
-            let rows: Vec<Row> = (0..32).map(|n| Row { to: 2 * n, from: 2 * n, tiles: 1 }).collect();
+            let rows: Vec<Row> = (0..32).map(|n| Row { to: 2 * n, from: n % (HEAP / GRANULE) as u32, tiles: 1 }).collect();
             let took = |rows: &[Row]| {
                 let began = std::time::Instant::now();
                 for _ in 0..100 {
@@ -2243,7 +2286,7 @@ mod tests {
         };
         // The first fills a heap. The second lies in two others, over a seam between two windows, and has a second address and one for texels
         // of twelve bytes.
-        let (a, b, c) = (3u64 << 30, (40u64 << 30) - (1 << 20), 50u64 << 30);
+        let (a, b, c) = (3u64 << 30, (40u64 << 30) - HEAP, 50u64 << 30);
         put(a, 1, HEAP as u32);
         let of_b = put(b, 2, (HEAP + 4 * GRANULE) as u32);
         let before = b / STEP * STEP + STEP;
@@ -2280,7 +2323,7 @@ mod tests {
         let more = 2 + SPARE as u64;
         let of_b = put(b, 4, (more * HEAP) as u32);
         assert!(seen(b, 3 * HEAP / 2) == of_b[..(3 * HEAP / 2) as usize]);
-        assert!(seen(before, 1 << 20) == of_b[1 << 20..2 << 20]);
+        assert!(seen(before, HEAP) == of_b[HEAP as usize..2 * HEAP as usize]);
         assert!(seen(b + (more - 1) * HEAP, 64) == of_b[((more - 1) * HEAP) as usize..][..64]);
         assert!(seen(short, 64) == of_c[..64]);
         assert_eq!((there(), space.lock().heaps.len()), ((3, 2), SPARE + 3));

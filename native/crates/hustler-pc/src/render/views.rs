@@ -346,6 +346,22 @@ struct Structure {
     shows: u64,
 }
 
+/// Discard replaced slots and find changed addresses in the same pass.
+/// Leave publication to the writer that rechecks the slot under its lock.
+fn changed_structures(all: &mut Map<u32, Structure>, there: impl Fn(u32, &Structure) -> bool, mut shown: impl FnMut(u64) -> u64) -> Vec<u32> {
+    let mut changed = Vec::new();
+    all.retain(|&slot, s| {
+        if !there(slot, s) {
+            return false;
+        }
+        if shown(s.address) != s.shows {
+            changed.push(slot);
+        }
+        true
+    });
+    changed
+}
+
 struct Shown {
     /// Its object, or its address where the view has no object.
     what: u64,
@@ -1204,11 +1220,7 @@ impl Views {
     pub(crate) fn show_structures(&self) {
         let Some(rays) = self.rays.get() else { return };
         let there = |slot: u32, s: &Structure| self.turns[slot as usize].load(Relaxed) == s.turn;
-        let others: Vec<u32> = {
-            let mut all = self.structures();
-            all.retain(|&slot, s| there(slot, s));
-            all.iter().filter(|(_, s)| rays.shown(s.address) != s.shows).map(|(&slot, _)| slot).collect()
-        };
+        let others = changed_structures(&mut self.structures(), there, |address| rays.shown(address));
         for slot in others {
             let _making = self.places.making(slot);
             let shows = {
@@ -1936,6 +1948,30 @@ mod tests {
     use crate::render::testgpu::Gpu;
 
     const NOTHING: Says = Says::Constant { address: 0, size: 0 };
+
+    #[test]
+    fn changed_structures_skip_replaced_slots_and_defer_writes() {
+        let mut all = Map::default();
+        let nothing = 4096;
+        all.insert(1, Structure { address: 256, turn: 1, shows: nothing });
+        all.insert(2, Structure { address: 512, turn: 1, shows: 512 });
+        all.insert(3, Structure { address: 768, turn: 1, shows: 768 });
+        all.insert(4, Structure { address: 1024, turn: 1, shows: nothing });
+        let turns = [0, 1, 1, 1, 2];
+        let there = |slot: u32, s: &Structure| turns[slot as usize] == s.turn;
+        let mut checked = Vec::new();
+        let mut changed = changed_structures(&mut all, there, |address| {
+            checked.push(address);
+            if address == 512 { nothing } else { address }
+        });
+        checked.sort_unstable();
+        changed.sort_unstable();
+        assert_eq!(checked, [256, 512, 768]);
+        assert_eq!(changed, [1, 2]);
+        assert!(!all.contains_key(&4));
+        // Only the writer holding the slot can publish a new address.
+        assert_eq!([all[&1].shows, all[&2].shows, all[&3].shows], [nothing, 512, 768]);
+    }
 
     #[test]
     fn reused_draw_buffers_count_in_both_totals() {

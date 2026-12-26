@@ -16,6 +16,27 @@ use super::super::testgpu::Gpu;
 use super::super::textures::{DEPTH, TARGET, UNORDERED};
 use super::*;
 
+#[test]
+fn short_tables_use_exactly_the_requested_prefix_without_allocating() {
+    let mut short = [u32::MAX; UNSAID as usize];
+    for count in [0, 1, UNSAID - 1, UNSAID, UNSAID + 1, 256, 3] {
+        let before = short;
+        let mut long = Vec::new();
+        let words = table_words(count, &mut short, &mut long);
+        assert_eq!(words.len(), count as usize);
+        words.fill(count);
+        if count <= UNSAID {
+            assert_eq!(long.capacity(), 0);
+            assert!(short[..count as usize].iter().all(|&w| w == count));
+            assert_eq!(short[count as usize..], before[count as usize..]);
+        } else {
+            assert_eq!(long.len(), count as usize);
+            assert!(long.iter().all(|&w| w == count));
+            assert_eq!(short, before);
+        }
+    }
+}
+
 const CONTEXT: usize = 0x4_8000;
 /// Where the tests' buffers lie in the title's space.
 const HIGH: u64 = 0x5_0000_0000;

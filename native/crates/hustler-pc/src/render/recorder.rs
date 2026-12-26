@@ -57,6 +57,20 @@ const LOOKED: u64 = 4096;
 /// Entries of a table whose layout does not say how many it has.
 const UNSAID: u32 = 64;
 
+/// Keep the usual table on the stack, including a ready table with no declared count.
+fn table_words<'a>(
+    count: u32,
+    short: &'a mut [u32; UNSAID as usize],
+    long: &'a mut Vec<u32>,
+) -> &'a mut [u32] {
+    if count <= UNSAID {
+        &mut short[..count as usize]
+    } else {
+        long.resize(count as usize, 0);
+        long
+    }
+}
+
 /// A list of ours that is being recorded.
 pub(crate) struct Open {
     pub(crate) list: ID3D12GraphicsCommandList7,
@@ -1894,11 +1908,14 @@ impl Recorder {
             } else {
                 self.tables[n][i].cells.len() as u32
             };
-            // (Looked up first: a view made on the way takes room of the ring, not of the words.)
-            let mut words = Vec::with_capacity(count as usize);
-            for e in 0..count {
+            // Resolve entries before reserving the table. A lookup can itself upload constants.
+            let mut short = [0; UNSAID as usize];
+            let mut long = Vec::new();
+            let words = table_words(count, &mut short, &mut long);
+            for (entry, to) in words.iter_mut().enumerate() {
+                let e = entry as u32;
                 let c = self.cell(n, i, e);
-                let word = if halves.binary_search(&(title_slot, e)).is_ok() {
+                *to = if halves.binary_search(&(title_slot, e)).is_ok() {
                     let twin = self.ring_slots(1);
                     if c.record != 0 && r.views.twin(twin, c.record) { r.views.slot_word(twin, packed) } else { r.views.slot_word(self.slot_of(n, i, e), packed) }
                 } else if numbers.binary_search(&(title_slot, e)).is_ok() {
@@ -1916,7 +1933,6 @@ impl Recorder {
                     let slot = self.slot_of(n, i, e);
                     r.views.word(slot, packed)
                 };
-                words.push(word);
             }
             let (at, to) = self.room(u64::from(count.max(1)) * 4, 16);
             std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());

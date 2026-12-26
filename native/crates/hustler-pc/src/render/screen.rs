@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Skip the monitor lookup when waiting for a refresh.
 //! The screen: what the engine shows goes into the buffer its window shows next (`docs/PC_RENDER.md`, "Present").
 //!
 //! The engine presents its picture and, in most modes, a second one over it: the interface, in a size of its own, its colours multiplied by how
@@ -678,7 +679,7 @@ impl Chain {
     }
 
     fn present(&self) -> Result<(), String> {
-        let (interval, how) = presented(super::frames::refreshes(), self.past_refresh());
+        let (interval, how) = presented(super::frames::refreshes(), || self.past_refresh());
         // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
         unsafe { self.swap.Present(interval, how) }.ok().map_err(err("a present"))
     }
@@ -688,10 +689,10 @@ fn on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
 }
 
-/// How a picture that waits for so many refreshes is presented; `past`: one that waits for none may go past the refresh. (Windows refuses a present
-/// that does both.)
-fn presented(refreshes: u32, past: bool) -> (u32, DXGI_PRESENT) {
-    (refreshes, if refreshes == 0 && past { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) })
+/// Windows refuses a present that both waits and allows tearing. Only query the current
+/// monitor when the interval permits tearing, so moving the window still takes effect immediately.
+fn presented(refreshes: u32, past: impl FnOnce() -> bool) -> (u32, DXGI_PRESENT) {
+    (refreshes, if refreshes == 0 && past() { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) })
 }
 
 fn flags(tears: bool) -> DXGI_SWAP_CHAIN_FLAG {

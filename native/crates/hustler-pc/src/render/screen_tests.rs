@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Skip the monitor lookup when waiting for a refresh.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What the window shows, read back from its buffers, for a window nobody sees.
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_POPUP};
@@ -365,10 +366,11 @@ fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
 
 #[test]
 fn a_picture_that_waits_for_the_screen_never_goes_past_it() {
-    let tears = DXGI_PRESENT_ALLOW_TEARING;
-    assert_eq!([(0, true), (0, false)].map(|(n, past)| presented(n, past)), [(0, tears), (0, DXGI_PRESENT(0))]);
-    // (Windows refuses a present that waits and may tear.)
-    assert!((1..=4).all(|n| [true, false].iter().all(|&past| presented(n, past) == (n, DXGI_PRESENT(0)))));
+    assert_eq!(presented(0, || true), (0, DXGI_PRESENT_ALLOW_TEARING));
+    assert_eq!(presented(0, || false), (0, DXGI_PRESENT(0)));
+    for n in 1..=4 {
+        assert_eq!(presented(n, || panic!("the monitor cannot affect this present")), (n, DXGI_PRESENT(0)));
+    }
 }
 
 #[path = "framegen_tests.rs"]

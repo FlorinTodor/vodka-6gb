@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! The recorder's part of [`super::super::rays`]: structures are built, brought up to date, made smaller, and bound.
 use super::super::rays::{self, ALLOW_COMPACTION, ALLOW_UPDATE, Built, Geometry, Inputs, NOWHERE, PACKED_HEAD, Program as Step, SMALL_HEAD, TOP};
 use super::super::records;
@@ -467,7 +469,7 @@ impl Recorder {
             if !batch.unpacking.is_empty() || !batch.beside.is_empty() {
                 list.SetComputeRootSignature(&r.rays.signature);
                 self.state = 0;
-                self.sets[1] = Set::default();
+                self.sets[1].anew(0);
             }
             if !batch.unpacking.is_empty() {
                 run(&batch.unpacking);

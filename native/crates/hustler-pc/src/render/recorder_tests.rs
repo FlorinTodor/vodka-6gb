@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! The recorder with a context a test makes up: the engine's memory by its offsets, stand-ins for its functions, small programs of the
 //! finished programs' kind, and the card to say what came of it.
 use std::collections::HashMap;
@@ -15,6 +17,51 @@ use super::super::resources::tests as api;
 use super::super::testgpu::Gpu;
 use super::super::textures::{DEPTH, TARGET, UNORDERED};
 use super::*;
+
+#[test]
+fn root_parameters_require_a_first_write_after_each_reset() {
+    let [mut graphics, mut compute] = [Set::default(), Set::default()];
+    for signature in [3, 4, 3, 0, 3] {
+        graphics.anew(signature);
+        assert_eq!(graphics.signature, signature);
+        assert!(!graphics.system);
+        graphics.system = true;
+        for param in 0..64 {
+            let value = if param == 63 { u64::MAX } else { u64::from(param) };
+            assert!(!graphics.has_value(param, value));
+            assert!(graphics.has_value(param, value));
+            assert!(!graphics.has_value(param, value ^ 1));
+            assert!(graphics.has_value(param, value ^ 1));
+        }
+    }
+    assert!(!compute.has_value(0, 1));
+    assert!(graphics.has_value(0, 1));
+    compute.anew(0);
+    assert!(!compute.has_value(0, 1));
+    assert!(graphics.has_value(0, 1));
+}
+
+#[test]
+fn root_words_match_each_parameter_only_in_the_current_signature_and_list() {
+    let mut set = Set::default();
+    let mut words = [7; 64];
+    for signature in [42, 43, 0, 42] {
+        set.anew(signature);
+        assert!(!set.has(0, &words));
+        assert!(!set.has(1, &words));
+        assert!(set.has(0, &words));
+        assert!(set.has(1, &words));
+        words[63] ^= 1;
+        assert!(!set.has(1, &words));
+        assert!(set.has(1, &words));
+        assert!(!set.has(1, &words[..63]));
+        assert!(set.has(1, &words[..63]));
+        assert!(!set.has(0, &words));
+        assert!(!set.has(2, &words));
+        assert!(!set.has(2, &words));
+        assert!(set.has(0, &words));
+    }
+}
 
 #[test]
 fn short_tables_use_exactly_the_requested_prefix_without_allocating() {

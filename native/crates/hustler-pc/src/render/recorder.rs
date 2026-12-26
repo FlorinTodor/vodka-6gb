@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! What a context of the engine draws and dispatches, recorded into lists of ours (`docs/PC_RENDER.md`, "The recorder").
 //!
 //! One recorder for each context of the engine, used by the thread that has the context. At a draw it reads the state passes stored in the
@@ -518,32 +520,48 @@ struct Set {
     signature: usize,
     system: bool,
     values: [u64; 64],
-    /// The root constants: at which parameter and how many ([`NONE`]: none yet), and the words. (A stage has one block of them, and there are two at most.)
-    blocks: [(u32, u32); 2],
+    /// Parameters of `values` that were set for this signature.
+    valid: u64,
+    /// The signature builder emits the word blocks first, one per stage.
+    /// Index by parameter. A length of u8::MAX means no block is bound.
+    lengths: [u8; 2],
     words: [[u32; 64]; 2],
 }
 
 impl Default for Set {
     fn default() -> Self {
-        Set { signature: 0, system: false, values: [u64::MAX; 64], blocks: [(NONE, 0); 2], words: [[0; 64]; 2] }
+        Set { signature: 0, system: false, values: [0; 64], valid: 0, lengths: [u8::MAX; 2], words: [[0; 64]; 2] }
     }
 }
 
 impl Set {
     /// Another root signature is set: nothing of its arguments is.
     fn anew(&mut self, signature: usize) {
-        (self.signature, self.system, self.blocks) = (signature, false, [(NONE, 0); 2]);
-        self.values.fill(u64::MAX);
+        (self.signature, self.system, self.valid, self.lengths) = (signature, false, 0, [u8::MAX; 2]);
     }
 
-    /// The constants at a parameter are to be these. Whether they are already.
-    fn has(&mut self, param: u32, words: &[u32]) -> bool {
-        let Some(n) = self.blocks.iter().position(|b| b.0 == param).or_else(|| self.blocks.iter().position(|b| b.0 == NONE)) else { return false };
-        let kept = &mut self.words[n][..words.len()];
-        if self.blocks[n] == (param, words.len() as u32) && *kept == *words {
+    /// Return true when the list already has this value for this signature.
+    #[inline]
+    fn has_value(&mut self, param: u32, value: u64) -> bool {
+        let bit = 1u64 << param;
+        if self.values[param as usize] == value && self.valid & bit != 0 {
             return true;
         }
-        self.blocks[n] = (param, words.len() as u32);
+        self.valid |= bit;
+        self.values[param as usize] = value;
+        false
+    }
+
+    /// The inline constants already match if both length and contents are equal.
+    #[inline]
+    fn has(&mut self, param: u32, words: &[u32]) -> bool {
+        let n = param as usize;
+        let Some(len) = self.lengths.get_mut(n) else { return false };
+        let kept = &mut self.words[n][..words.len()];
+        if usize::from(*len) == words.len() && *kept == *words {
+            return true;
+        }
+        *len = words.len() as u8;
         kept.copy_from_slice(words);
         false
     }
@@ -788,7 +806,9 @@ impl Recorder {
         }
         self.worked = false;
         self.calls = 0;
-        self.sets = Default::default();
+        for set in &mut self.sets {
+            set.anew(0);
+        }
         self.fixed = Fixed::default();
         self.vertices.clear();
         self.state = 0;
@@ -1616,11 +1636,9 @@ impl Recorder {
 
     #[inline]
     fn set(&mut self, list: &ID3D12GraphicsCommandList7, n: usize, param: u32, kind: Kind, value: u64) {
-        let was = &mut self.sets[n].values[param as usize];
-        if *was == value {
+        if self.sets[n].has_value(param, value) {
             return;
         }
-        *was = value;
         let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: value };
         // SAFETY: a parameter of the root signature in place, of this kind (the plan is made with it), and a value for it.
         unsafe {

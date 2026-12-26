@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* Adapted [hungryshark (HungrySharkNet)'s Darner PR #1192](https://git.gtahub.st/TrustNo1/Darner/pulls/1192) at [483874ab00e6784d7c228a741975ae241c60a3ad](https://git.gtahub.st/TrustNo1/Darner/src/commit/483874ab00e6784d7c228a741975ae241c60a3ad) under GPL-3.0-or-later. The native recorder uses the validity mask for root parameters. This adaptation indexes inline constants by parameter and clears validity on new lists and during compute ray setup. Constant buffer uploads stay unchanged. See hustler-pc's recorder.rs, recorder_tests.rs and structures.rs.
 * Adapted [cryptical1864's Hustler PR #7](https://git.gtahub.st/skodar/CoinTosser/pulls/7) at [9db0484506c152a78df407e1802ec41949fca086](https://git.gtahub.st/skodar/CoinTosser/src/commit/9db0484506c152a78df407e1802ec41949fca086) under GPL-3.0-or-later. The compiler runs before the game opens a device for a pinned AMD adapter. The port checks the launcher selection, keeps the driver cache enabled and validates the primary archives and completion records. See `hustler-pc/src/start.rs` and `render/{card,driver,finished,mod,prepare,prepare_tests,start}.rs`.
 * The native texture tracker restores per-subresource layouts directly from the engine requests. A regression test covers target changes, copies and list boundaries.
 * The native recorder stages short descriptor tables in local storage before upload. The accompanying test covers the inline limit and longer tables.

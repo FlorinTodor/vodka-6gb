@@ -163,6 +163,11 @@ mod tests {
     #[test]
     fn a_thread_with_the_drivers_name_is_bound_and_no_other() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        // Other GPU tests can start real D3D background threads. Never
+        // count or change their affinity along with the synthetic thread.
+        if crate::descriptor::stage::run_isolated("driver_threads::tests::a_thread_with_the_drivers_name_is_bound_and_no_other") {
+            return;
+        }
         let own = || {
             // SAFETY: the thread's own mask, changed and put back.
             unsafe {

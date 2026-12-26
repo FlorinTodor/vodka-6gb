@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1190 at e17079d37751cfe570923fe6501df4b6d901edae
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
@@ -552,6 +554,43 @@ fn persistent(d: &Desk) {
         assert!(d.r.views.is_short(slot), "constants of the card's memory have a short address");
     }
     assert!(d.r.views.buffer(21, &bytes(HIGH + 0x500, 12)));
+}
+
+#[test]
+fn only_a_fresh_draw_buffer_is_reused_for_its_slot() {
+    let Some(mut d) = Desk::new("direct-buffer", &[], &[]) else { return };
+    let object = api::buffer(HIGH + 256, 256);
+    let record = records::of_object(false, Name::of(object), None, records::NOWHERE).unwrap();
+    let at = d.m.of(record) as u64;
+    let cell = Cell { record: at, known: false, ..EMPTY };
+    d.rec.tables[0][0] = Table { run: NONE, cells: vec![cell, cell], ..Table::default() };
+    let reused = || d.r.views.counts.reused_buffers.load(Relaxed);
+    let before = reused();
+    // SAFETY: the desk owns both entries and the buffer is live.
+    unsafe {
+        let first = d.rec.slot_of(0, 0, 0);
+        assert_eq!(reused(), before + 1);
+        assert_eq!(d.rec.slot_of(0, 0, 0), first);
+        let mut pending = None;
+        d.rec.cell_for_slot(0, 0, 1, |v| pending = Some(v));
+        assert!(pending.take().is_some());
+        d.rec.cell_for_slot(0, 0, 0, |v| pending = Some(v));
+        assert!(pending.is_none());
+        let second = d.rec.slot_of(0, 0, 1);
+        assert_ne!(first, second);
+        assert_eq!(d.r.views.va(first), d.r.space.va(HIGH + 256));
+        assert_eq!(d.r.views.va(first), d.r.views.va(second));
+        assert_eq!(reused(), before + 1);
+    }
+    let mut pending = None;
+    // SAFETY: the record of the test's buffer, still live.
+    unsafe { d.r.views.raw_bytes(&record, |v| pending = Some(v)) };
+    assert_eq!(crate::render::objects::tests::call!(object, 0x10), 0);
+    let slot = d.rec.ring_slots(1);
+    // SAFETY: the retired object's slot remains readable.
+    assert!(!unsafe { d.r.views.draw_buffer(slot, pending.unwrap()) });
+    assert_eq!(reused(), before + 1);
+    d.quiet();
 }
 
 #[test]

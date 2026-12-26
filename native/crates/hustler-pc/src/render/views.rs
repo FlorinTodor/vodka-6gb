@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
@@ -354,6 +356,8 @@ struct Shown {
 pub(crate) struct Counts {
     pub(crate) records: AtomicU64,
     buffers: AtomicU64,
+    #[cfg(test)]
+    pub(super) reused_buffers: AtomicU64,
     constants: AtomicU64,
     ours: AtomicU64,
     files: AtomicU64,
@@ -394,6 +398,12 @@ pub(crate) struct Counts {
     copied: AtomicU64,
     copied_bytes: AtomicU64,
     changed: AtomicU64,
+}
+
+/// A buffer decoded while resolving a single draw entry. Never stored in a table.
+pub(super) struct DrawBuffer {
+    view: BufferView,
+    owner: Option<Name>,
 }
 
 /// See the module.
@@ -807,25 +817,33 @@ impl Views {
         unsafe { self.device.CreateConstantBufferView(Some(&desc), self.seen.at(slot)) };
     }
 
+    fn back_draw(&self, address: u64, len: u64) {
+        if !self.space.backed(address, len) {
+            if let Err(why) = self.space.show(address, len, Wants::Always("a draw's view")) {
+                self.why(&format!("memory that cannot be shown: {}", why.split(" at ").next().unwrap_or(&why)));
+            }
+        }
+    }
+
     /// Sees to it that memory stands behind bytes a slot shows: the title's own where nobody says that a buffer lies there.
     fn stands(&self, slot: u32, address: u64, len: u64, says: &Says, last: bool) {
-        let ring = Self::of_ring(slot);
-        if last && !ring && !self.space.backed(address, len) && pieces::around(address as usize).is_none() {
+        if Self::of_ring(slot) {
+            return self.back_draw(address, len);
+        }
+        if last && !self.space.backed(address, len) && pieces::around(address as usize).is_none() {
             // Not streamed memory: whoever puts a buffer there says so, if late, and the view shows its place already. (To be shown now, the page would
             // have to be opened by its address, while others write into it. See [`pieces`].)
             self.why_of("a view of streamed memory nobody has said anything about yet", || format!("slot {slot}: {len} bytes at {address:#x}"));
             return;
         }
-        if !self.space.backed(address, len) && (ring || last) {
-            // (What a draw names has no buffer, or nobody will say so any more.)
-            let wants = if ring { Wants::Always("a draw's view") } else { Wants::Perhaps };
-            if let Err(why) = self.space.show(address, len, wants) {
+        if last && !self.space.backed(address, len) {
+            if let Err(why) = self.space.show(address, len, Wants::Perhaps) {
                 self.why(&format!("memory that cannot be shown: {}", why.split(" at ").next().unwrap_or(&why)));
                 return;
             }
         }
         if self.space.backed(address, len) {
-            if !ring && self.space.may_go(address) {
+            if self.space.may_go(address) {
                 /// When there are so many, those that were written over since go.
                 const MANY: usize = 1024;
                 let mut loose = self.loose.lock().unwrap_or_else(|e| e.into_inner());
@@ -834,7 +852,7 @@ impl Views {
                 }
                 loose.push(([address, len], slot, self.turns[slot as usize].load(Relaxed), says.clone()));
             }
-        } else if !ring && !last {
+        } else if !last {
             // (The engine writes a buffer's views before it says that it made it.)
             let turn = self.turns[slot as usize].load(Relaxed);
             self.bare.lock().unwrap_or_else(|e| e.into_inner()).push((Instant::now(), slot, turn, says.clone()));
@@ -1249,23 +1267,52 @@ impl Views {
         }
     }
 
+    /// Consume the buffer just decoded for this ring slot. A retired object
+    /// needs the usual record path, including its diagnostics.
+    ///
+    /// # Safety
+    /// The owner slot, if any, must still be readable as in `raw_bytes`.
+    pub(super) unsafe fn draw_buffer(&self, slot: u32, decoded: DrawBuffer) -> bool {
+        debug_assert!(Self::of_ring(slot));
+        if let Some(owner) = decoded.owner
+            && !matches!(owner.what(), Some(What::Buffer { .. }))
+        {
+            return false;
+        }
+        let v = decoded.view;
+        self.counts.transient.fetch_add(1, Relaxed);
+        self.counts.buffers.fetch_add(1, Relaxed);
+        #[cfg(test)]
+        self.counts.reused_buffers.fetch_add(1, Relaxed);
+        self.back_draw(v.address, v.own_bytes());
+        self.buffer(slot, &v);
+        true
+    }
+
     /// The raw bytes for a draw, from the same record snapshot used to check for constants.
+    /// Offer a reusable shader buffer (including typed views) to the immediate caller.
     ///
     /// # Safety
     /// The record must come from the engine. Any nonzero object address
     /// it names must still point to a readable engine object slot.
-    pub(super) unsafe fn raw_bytes(&self, record: &Words) -> Option<(u64, u64)> {
-        let (words, memory) = match records::read(&self.shapes, record)? {
+    pub(super) unsafe fn raw_bytes(&self, record: &Words, decoded: impl FnOnce(DrawBuffer)) -> Option<(u64, u64)> {
+        let (words, memory, owner) = match records::read(&self.shapes, record)? {
             Says::Shader { resource, desc } => match resource.what()? {
-                What::Buffer { address, bytes } => (desc.unwrap_or_else(|| whole_buffer(bytes, false)), address),
+                What::Buffer { address, bytes } => (desc.unwrap_or_else(|| whole_buffer(bytes, false)), address, Some(resource)),
                 What::Texture { .. } => return None,
             },
             Says::Placed { unordered: false, resource, desc } if resource[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 => {
-                (desc[..10].try_into().expect("ten"), u64::from(desc[10]) | u64::from(desc[11]) << 32)
+                (desc[..10].try_into().expect("ten"), u64::from(desc[10]) | u64::from(desc[11]) << 32, None)
             }
             _ => return None,
         };
-        let v = decode::buffer(&words, false, self.space.title_address(memory)).ok()?;
+        let address = self.space.title_address(memory);
+        let v = decode::buffer(&words, false, address).ok()?;
+        // Placed descriptors translate the address too. Object descriptors
+        // use the original address, so keep their old path if it differs.
+        if owner.is_none() || address == memory {
+            decoded(DrawBuffer { view: v, owner });
+        }
         (v.form == Form::Raw).then(|| (v.address + u64::from(v.shift), v.bytes() - u64::from(v.shift)))
     }
 
@@ -1968,7 +2015,7 @@ mod tests {
             // SAFETY: a record of the test's.
             unsafe { v.record(60, at) };
             // SAFETY: a record of the test's with a live object.
-            assert_eq!(unsafe { v.raw_bytes(&record) }, None, "neither a texture nor a typed view exposes raw bytes");
+            assert_eq!(unsafe { v.raw_bytes(&record, |_| {}) }, None, "neither a texture nor a typed view exposes raw bytes");
             let shown = (v.shown(60).is_some(), v.va(60));
             assert_eq!(shown, if words == stencil { (true, 0) } else { (false, space.va(memory)) });
             textures.let_go(object, 0x5000_0000);
@@ -1982,7 +2029,7 @@ mod tests {
                 // SAFETY: as above.
                 unsafe {
                     v.record(60, at);
-                    assert_eq!((v.shown(60), v.va(60), v.raw_bytes(&record), v.bytes_shown(at)), (None, 0, None, None));
+                    assert_eq!((v.shown(60), v.va(60), v.raw_bytes(&record, |_| {}), v.bytes_shown(at)), (None, 0, None, None));
                 }
             }
         }

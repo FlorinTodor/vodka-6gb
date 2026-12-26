@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1190 at e17079d37751cfe570923fe6501df4b6d901edae
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
@@ -58,7 +60,7 @@ use super::slow;
 use super::space::{Space, Wants};
 use super::targets::Targets;
 use super::textures::{Shape, Tex, Textures};
-use super::views::{BLOCK, Blocks, Mapped, NULL, SYSTEM, TITLE, Views, WORDS, short_word};
+use super::views::{BLOCK, Blocks, DrawBuffer, Mapped, NULL, SYSTEM, TITLE, Views, WORDS, short_word};
 use crate::d3d::err;
 use crate::title::get;
 
@@ -1926,6 +1928,14 @@ impl Recorder {
     /// The entry of a table, looked up.
     #[inline]
     unsafe fn cell(&mut self, n: usize, i: usize, entry: u32) -> Cell {
+        // SAFETY: the caller's.
+        unsafe { self.cell_for_slot(n, i, entry, |_| {}) }
+    }
+
+    /// Hand the decoded buffer directly to this lookup's caller. A known
+    /// cell has no such buffer, even if the same record address is reused.
+    #[inline]
+    unsafe fn cell_for_slot(&mut self, n: usize, i: usize, entry: u32, decoded: impl FnOnce(DrawBuffer)) -> Cell {
         let t = &self.tables[n][i];
         if t.run != NONE {
             let place = t.run.saturating_add(entry);
@@ -1942,12 +1952,12 @@ impl Recorder {
             return c;
         }
         // SAFETY: the caller's: a record the engine wrote.
-        let c = unsafe { self.look_up(c.record) };
+        let c = unsafe { self.look_up(c.record, decoded) };
         self.tables[n][i].cells[entry as usize] = c;
         c
     }
 
-    unsafe fn look_up(&mut self, record: u64) -> Cell {
+    unsafe fn look_up(&mut self, record: u64, decoded: impl FnOnce(DrawBuffer)) -> Cell {
         if record == 0 {
             return EMPTY;
         }
@@ -1963,7 +1973,7 @@ impl Recorder {
         let bytes = match constants {
             Some((address, size)) => Some((address, u64::from(size))),
             // SAFETY: the snapshot came from the engine, including its object slots.
-            None => unsafe { r.views.raw_bytes(&words) },
+            None => unsafe { r.views.raw_bytes(&words, decoded) },
         };
         match bytes {
             Some((address, len)) => {
@@ -2005,21 +2015,24 @@ impl Recorder {
         if let Some(slot) = self.tables[n][i].ready_slot(entry, |place| self.r.views.of(place)) {
             return slot;
         }
+        let mut decoded = None;
         // SAFETY: the caller's.
-        let c = unsafe { self.cell(n, i, entry) };
+        let c = unsafe { self.cell_for_slot(n, i, entry, |v| decoded = Some(v)) };
         if c.slot != NONE {
             return c.slot;
         }
         let slot = self.ring_slots(1);
         // SAFETY: the engine's record of this draw.
         unsafe {
-            match if c.record != 0 && c.va != 0 { Views::constants_at(c.record) } else { None } {
-                Some((_, size)) => {
-                    let va = if c.va % 256 == 0 { c.va } else { self.beside(n, i, entry).map_or(0, |(va, _)| va) };
-                    self.r.views.copied(slot, va, size);
-                }
-                None => {
-                    self.r.views.transient(slot, c.record);
+            if !decoded.is_some_and(|buffer| self.r.views.draw_buffer(slot, buffer)) {
+                match if c.record != 0 && c.va != 0 { Views::constants_at(c.record) } else { None } {
+                    Some((_, size)) => {
+                        let va = if c.va % 256 == 0 { c.va } else { self.beside(n, i, entry).map_or(0, |(va, _)| va) };
+                        self.r.views.copied(slot, va, size);
+                    }
+                    None => {
+                        self.r.views.transient(slot, c.record);
+                    }
                 }
             }
         }

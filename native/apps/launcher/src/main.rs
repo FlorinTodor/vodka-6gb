@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full]\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -43,6 +44,7 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    dred: Option<&'static str>,
 }
 
 fn child(exe: &Path, cwd: &Path) -> Command {
@@ -198,12 +200,20 @@ impl Session {
         let mut profile = false;
         let mut skip_nvidia = false;
         let mut warmup = false;
+        let mut dred = None;
         let (mut nvidia, mut fetch) = (false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
+                "--dred" if dred.is_none() && action != Action::Prepare => {
+                    dred = Some(match args.next() {
+                        Some("faults") => "faults",
+                        Some("full") => "1",
+                        _ => return Err(USAGE.into()),
+                    });
+                }
                 "--nvidia" if !nvidia && !skip_nvidia => nvidia = true,
                 "--no-nvidia" if !nvidia && !skip_nvidia && action != Action::Prepare => {
                     skip_nvidia = true
@@ -233,6 +243,7 @@ impl Session {
             skip_nvidia,
             profile,
             warmup,
+            dred,
             fetch,
         })
     }
@@ -264,6 +275,9 @@ impl Session {
         }
         if self.warmup && !check {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
+        }
+        if let Some(mode) = self.dred.filter(|_| !check) {
+            cmd.env("LARP_D3D12_DRED", mode);
         }
         if check {
             cmd.env("VODKA_NATIVE_VALIDATE", "1");
@@ -382,6 +396,10 @@ impl Session {
         let current = Generation::read(&self.root)?;
         self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
         if self.action == Action::Plan {
+            if let Some(mode) = self.dred {
+                let details = if mode == "1" { "full" } else { mode };
+                println!("GPU crash diagnostics requested: {details}");
+            }
             println!(
                 "Game folder: {}\nIsolated files: {}\nPackages: {:?}\nNVIDIA features requested: {}\nPlay: {:?}",
                 self.game.display(),

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-26. Check opt-in crash details across child processes.
 # VODKA Continued, 2026-12-26. Verify NVIDIA selection through the launcher.
 """Portable package checks and an optional Unix process fixture for the real native launcher."""
 import os
@@ -47,6 +48,8 @@ with open("actions", "a") as log:
     print(me.name, action, file=log)
 assert "LARP_PC_RENDER_SWAP" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
+playing = action == "-skipToIIS" and "VODKA_NATIVE_VALIDATE" not in os.environ
+assert os.environ.get("LARP_D3D12_DRED") == (os.environ.get("EXPECT_DRED") if playing else None)
 if action == "has" and args[-1] == "nvidia" and os.environ.get("FAIL") == "nvidia":
     sys.exit(9)
 if os.environ.get("FAIL") == action:
@@ -102,14 +105,17 @@ class Launch(unittest.TestCase):
                 result = subprocess.run(
                     [exe, action, game, *flags],
                     env=dict(os.environ, LOCALAPPDATA=str(base), LARP_PC_RENDER_SWAP="leak",
-                             HUSTLER_AFTER="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
+                             HUSTLER_AFTER="leak", LARP_D3D12_DRED="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
                              VODKA_NATIVE_ALLOW_PROFILE="1", **env),
                     capture_output=True, text=True, timeout=20,
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
                 return result.stdout
 
-            run("plan")
+            details = "GPU crash diagnostics requested"
+            self.assertNotIn(details, run("plan"))
+            for mode in ("full", "faults"):
+                self.assertIn(f"{details}: {mode}", run("plan", "--dred", mode))
             self.assertFalse(root.exists())
             run("play", success=False)
             run("prepare", "--fetch")
@@ -118,7 +124,7 @@ class Launch(unittest.TestCase):
             for step in ("pc-program", "stage", "make", "check", "-skipToIIS"):
                 run("prepare", success=False, FAIL=step)
                 self.assertEqual((root / "current").read_text(), first)
-            run("play", "--resolution", "1920x1080")
+            run("play", "--resolution", "1920x1080", "--dred", "faults", EXPECT_DRED="faults")
             run("play", success=False, CARD="card2")
             run("play", success=False, ADAPTER="invalid")
             run("play", success=False, FAIL="has")
@@ -138,7 +144,7 @@ class Launch(unittest.TestCase):
             run("play", EXPECT_NVIDIA="1")
             self.assertIn("NVIDIA features requested: true", run("plan"))
             self.assertIn("NVIDIA features requested: false", run("plan", "--no-nvidia"))
-            run("play", "--no-nvidia")
+            run("play", "--no-nvidia", "--dred", "full", EXPECT_DRED="1")
             run("play", "--allow-nvidia-profile", success=False)
             run("play", "--no-nvidia", success=False, FAIL="nvidia")
             run("play", success=False, FAIL="nvidia", EXPECT_NVIDIA="1")

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
@@ -264,4 +265,39 @@ fn runtime_gets_the_ordinary_game_drive_for_validation_and_play() {
         assert_eq!(env[OsStr::new("LARP_GAME_DIR")], Some(expected));
         assert_eq!(session.game, full);
     }
+}
+
+#[test]
+fn crash_details_are_explicit_and_only_for_play() {
+    let dir = Folder::new("diagnostics");
+    let dred = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == "LARP_D3D12_DRED")
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    for action in ["plan", "play"] {
+        for (mode, value) in [("faults", "faults"), ("full", "1")] {
+            let session = dir.session(action, &["--dred", mode]).unwrap();
+            assert_eq!(
+                dred(&session.runtime(&dir.0, false)).as_deref(),
+                Some(OsStr::new(value))
+            );
+            assert_eq!(dred(&session.runtime(&dir.0, true)), None);
+            assert_eq!(dred(&session.tool("shadermaker.exe")), None);
+        }
+        assert_eq!(
+            dred(&dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            None
+        );
+        for invalid in [
+            &["--dred"][..],
+            &["--dred", "off"],
+            &["--dred", "--nvidia"],
+            &["--dred", "faults", "--dred", "full"],
+        ] {
+            assert!(dir.session(action, invalid).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &["--dred", "full"]).is_err());
+    assert!(isolated(OsStr::new("larp_d3d12_dred")));
 }

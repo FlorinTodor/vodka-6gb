@@ -23,8 +23,10 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::SeqCst};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
+
+use super::mapper::Mapper;
 
 /// A line of a cache, and what the card's memory is best written in.
 const LINE: usize = 64;
@@ -42,6 +44,8 @@ pub(crate) struct Cached {
     own: usize,
     card: usize,
     len: usize,
+    /// The processor does not see the card's copy: what the engine is done with goes there with the next lists ([`super::twins`]).
+    twins: Option<Arc<Mapper>>,
     /// Since the last line: how many stretches ([`ONE`] each) and bytes, in one word, for threads say so thousands of times a frame; and the
     /// bytes and the nanoseconds of the large ones.
     sent: AtomicU64,
@@ -90,7 +94,16 @@ impl Cached {
         debug_assert_eq!(own % LINE, card % LINE);
         let none = || AtomicU64::new(0);
         let pieces = (0..len.div_ceil(BLOCK)).map(|_| AtomicU32::new(0)).collect();
-        Cached { own, card, len, sent: none(), large: none(), ns: none(), pieces, again: none(), watch: checked().then(|| Watch::new(len)) }
+        Cached { own, card, len, twins: None, sent: none(), large: none(), ns: none(), pieces, again: none(), watch: checked().then(|| Watch::new(len)) }
+    }
+
+    /// The same where only the card sees its copy, which `mapper` knows as the twin of these bytes.
+    ///
+    /// # Safety
+    /// `own` is mapped for as long as this lives.
+    pub(crate) unsafe fn of_twins(own: usize, len: usize, mapper: Arc<Mapper>) -> Cached {
+        // SAFETY: the caller's; the other place is never used.
+        Cached { twins: Some(mapper), ..unsafe { Cached::new(own, own, len) } }
     }
 
     /// The engine is done with a stretch of memory: the card is to see it. `false`: nothing of it is in here.
@@ -152,8 +165,11 @@ impl Cached {
     /// `n` bytes at `off` are in here.
     unsafe fn copy(&self, off: usize, n: usize) {
         let from = (self.own + off) as *const u8;
-        // SAFETY: the caller's.
-        unsafe { send(from, (self.card + off) as *mut u8, n) };
+        match self.twins.as_ref().and_then(|m| m.twins.as_ref()) {
+            Some(twins) => twins.written(self.own + off, n),
+            // SAFETY: the caller's.
+            None => unsafe { send(from, (self.card + off) as *mut u8, n) },
+        }
         if let Some(w) = &self.watch {
             // SAFETY: as above.
             unsafe { std::ptr::copy_nonoverlapping(from, w.shadow().as_mut_ptr().add(off), n) };

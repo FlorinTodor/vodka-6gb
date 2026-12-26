@@ -4,6 +4,7 @@
 
 - **Better advice when the processor is the limit.** The game said that lower graphics won't help. It now names what does: draw distance and traffic. On 6 cores (1080p, DLSS Performance, Series S), 70% draw distance with half the people and traffic made 74 instead of about 60 FPS.
 - The launcher marks the **Performance** preset as **Recommended for your CPU** on processors with up to 12 threads.
+- **Crash reports** name the place when a driver or a library stops the game without a word (`0xC0000409`). The launcher reads the file name and position from Windows' own log.
 - Programs or players that limit Vodka to some processor cores no longer make it start threads for all of them.
 
 ## 1.1.2 Beta 1 - Mod packages, help for AMD and a Max Quality preset

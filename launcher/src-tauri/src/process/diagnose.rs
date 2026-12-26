@@ -171,6 +171,9 @@ pub(super) fn diagnose_exit(
     let startup = diagnostics.startup_error(kind, code, &tail);
     let mut crash = (kind == Kind::Play && !report.exit.success())
         .then(|| crash::classify(code, diagnostics, &tail, &stack, startup, vendor));
+    if let Some(card) = &mut crash {
+        card.place_from(crate::platform::recorded_crash);
+    }
     // Use the same rule for the Play card and the launcher log, before
     // falling back to generic access violation or paging file advice.
     let message = match &crash {

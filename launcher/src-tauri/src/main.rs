@@ -1029,7 +1029,7 @@ fn main() {
     #[cfg(windows)]
     platform::dll_search::restrict();
     #[cfg(windows)]
-    native_bridge::dispatch();
+    native_bridge::dispatch(Some(platform::startup_message));
     // The narrow elevated helper of PC Setup, before any window or
     // single-instance forwarding.
     #[cfg(windows)]

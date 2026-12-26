@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* Following [lixonik's command-line report](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340#issuecomment-1215771), VODKA moved the optional native startup dialog from bridge.rs to the graphical launcher's Windows platform code.
 * Following [lixonik's compiler warning report](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340#issuecomment-1215771), VODKA restricted test helpers in larp-gpu/src/descriptor/native.rs and larp-shader/src/emit/direct.rs and removed an unnecessary mutable binding in hustler-pc/src/render/barriers_cost.rs.
 * Following [lixonik's report of parallel test hangs](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340#issuecomment-1215771), VODKA serialized tests sharing the D3D12 device, mapper registry and frame counters in hustler-pc's d3d.rs, engine/textures.rs and render tests. The lock is test-only.
 * After [lixonik's Windows test report](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340#issuecomment-1215771), VODKA aligned compiler selection in hustler-pc's build.rs and src/render/pipelines.rs tests and reuses the quad mask source file for verification.

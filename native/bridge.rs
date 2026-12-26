@@ -13,7 +13,9 @@ fn command(exe: &Path, args: &[OsString]) -> io::Result<Command> {
     Ok(cmd)
 }
 
-pub(crate) fn dispatch() {
+/// Only the graphical launcher supplies a dialog. The command line must
+/// also work with redirected output and without an interactive desktop.
+pub(crate) fn dispatch(dialog: Option<fn(&str)>) {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some("--native".as_ref()) {
         return;
@@ -23,43 +25,39 @@ pub(crate) fn dispatch() {
     match result {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => {
-            let message = format!(
-                "Cannot start native\\vodka-native.exe ({error}). Install the optional native package or launch normally to use the default renderer."
-            );
-            eprintln!("{message}");
-            #[cfg(windows)]
-            show_error(&message);
+            report(error, dialog, io::stderr());
             std::process::exit(1);
         }
     }
 }
 
-#[cfg(windows)]
-fn show_error(message: &str) {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MessageBoxW(
-            owner: *mut std::ffi::c_void,
-            text: *const u16,
-            title: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-    // SAFETY: Both buffers are NUL terminated and live until the modal window closes.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide(message).as_ptr(),
-            wide("VODKA").as_ptr(),
-            0x10,
-        );
+fn report(error: io::Error, dialog: Option<fn(&str)>, mut stderr: impl io::Write) {
+    let message = format!(
+        "Cannot start native\\vodka-native.exe ({error}). Install the optional native package or launch normally to use the default renderer."
+    );
+    let _ = writeln!(stderr, "{message}");
+    if let Some(show) = dialog {
+        show(&message);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_launcher_reports_to_stderr_and_only_the_gui_shows_a_dialog() {
+        let mut output = Vec::new();
+        report(io::ErrorKind::NotFound.into(), None, &mut output);
+        let message = String::from_utf8(output).unwrap();
+        assert!(message.contains(r"native\vodka-native.exe"));
+        assert!(message.contains("default renderer"));
+
+        static SHOWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let show = |text: &str| SHOWN.set(text.to_owned()).unwrap();
+        report(io::ErrorKind::NotFound.into(), Some(show), io::sink());
+        assert_eq!(SHOWN.get().unwrap(), message.trim_end());
+    }
 
     #[test]
     fn native_launch_is_relative_to_installation_and_preserves_arguments() {

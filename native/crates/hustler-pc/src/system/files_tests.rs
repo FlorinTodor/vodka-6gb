@@ -1,5 +1,10 @@
+// VODKA Continued, 2026-12-26. Adapted from relaymlg, Darner #1207, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1207 at 4fa35c61f298b21fb2f7bee75aee009f78431f94
 use super::*;
 use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::CreateEventW;
 
 /// A folder of a test's own, which goes with it.
 pub(in crate::system) struct Folder(pub(in crate::system) PathBuf);
@@ -131,6 +136,53 @@ fn a_real_path_stays() {
     let drives = [Drive::new(b'g', Path::new(r"T:\")), Drive::new(b't', Path::new(r"G:\"))];
     let real = |path: &str| String::from_utf16(&super::real(&drives, &spelled(path))).unwrap();
     assert_eq!((real("g:/x"), real("t:/x")), (r"T:\x".into(), r"G:\x".into()));
+}
+
+#[test]
+fn simultaneous_reads_keep_their_offsets_and_file() {
+    let folder = Folder::new("direct-reads");
+    let path = folder.0.join("original.bin");
+    let data = bytes(65_537, 3);
+    std::fs::write(&path, &data).unwrap();
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let file = File::open(&wide, "g:\\original.bin").unwrap();
+    let active = file.readers.lock().unwrap().source.clone();
+    let mut out = [0; 19];
+    file.read(127, &mut out).unwrap();
+    assert_eq!(out, data[127..146]);
+    assert_eq!(file.readers.lock().unwrap().spare.len(), 1);
+    let other = file.readers.lock().unwrap().spare[0].clone();
+    file.anew();
+    assert!(file.readers.lock().unwrap().spare.is_empty());
+    assert_eq!(read_at(&other, 400, &mut out).unwrap(), out.len());
+    assert_eq!(out, data[400..419]);
+    drop(other);
+    assert!(!Arc::ptr_eq(&active, &file.readers.lock().unwrap().source));
+    assert_eq!(read_at(&active, 300, &mut out).unwrap(), out.len());
+    assert_eq!(out, data[300..319]);
+    drop(active);
+
+    std::fs::rename(&path, folder.0.join("moved.bin")).unwrap();
+    std::fs::write(&path, [0; 1024]).unwrap();
+    file.anew();
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|s| {
+        for i in 0..8 {
+            let (file, data, start) = (&file, &data, &start);
+            s.spawn(move || {
+                start.wait();
+                let mut out = [0; 257];
+                for j in 0..128 {
+                    let at = (1237 * i + 571 * j) % (data.len() - out.len());
+                    file.read(at as u64, &mut out).unwrap();
+                    assert_eq!(out, data[at..at + out.len()]);
+                }
+            });
+        }
+    });
+    assert!(file.readers.lock().unwrap().spare.len() <= SPARES);
+    assert_eq!(file.some(data.len() as u64, &mut out).unwrap(), 0);
+    assert_eq!(file.read(data.len() as u64 - 1, &mut out).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
 }
 
 /// A file that is not packed is read as it is, in pieces if it is long, and not beyond its end.

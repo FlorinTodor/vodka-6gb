@@ -1,24 +1,27 @@
+// VODKA Continued, 2026-12-26. Adapted from relaymlg, Darner #1207, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1207 at 4fa35c61f298b21fb2f7bee75aee009f78431f94
 //! The game's files (docs/PC_SYSTEM.md, "Files"): where its drives are on this machine, how a file is opened and read, and what lies where in a
 //! packed one.
 //!
 //! The engine keeps every file open it has once opened, and knows it by an object ([`GameFile`]) that is made here. A packed file is cut into
 //! blocks, each packed for itself; a table at its beginning says where they are.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, ERROR_IO_PENDING, GENERIC_READ, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
-    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
+    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReOpenFile, ReadFile,
 };
-use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
-use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows_sys::Win32::System::IO::OVERLAPPED;
+use windows_sys::Win32::System::Threading::SetEvent;
 
 use super::imports::Ours;
 use super::reads::{self, Packing, Read, Source};
@@ -87,8 +90,7 @@ fn drives() -> &'static [Drive] {
 
 /// A file that is open for reading at any place, by any number of threads at once.
 pub(super) struct File {
-    /// (Another one after [`Self::anew`].)
-    handle: AtomicPtr<c_void>,
+    readers: Mutex<Readers>,
     /// Where it is, for Windows; it ends with a nought.
     path: Box<[u16]>,
     /// As the engine spells it, in small letters.
@@ -98,66 +100,51 @@ pub(super) struct File {
     pub(super) time: u64,
 }
 
-// SAFETY: Windows' handle, which any thread may use.
-unsafe impl Send for File {}
-unsafe impl Sync for File {}
+const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+/// As many idle handles as the maximum number of reading threads.
+const SPARES: usize = 6;
 
-impl Drop for File {
-    fn drop(&mut self) {
-        let handle = *self.handle.get_mut();
-        if handle != INVALID_HANDLE_VALUE {
-            // SAFETY: its own.
-            unsafe { CloseHandle(handle) };
-        }
-    }
-}
-
-/// What a read of this thread's waits for.
-struct Landed(HANDLE);
-impl Drop for Landed {
-    fn drop(&mut self) {
-        // SAFETY: its own.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-thread_local! {
-    // SAFETY: a new event, which is set by hand and is not yet.
-    static LANDED: Landed = Landed(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
+struct Readers {
+    /// Keeps the file open across concurrent reads and identifies this generation.
+    source: Arc<OwnedHandle>,
+    spare: Vec<Arc<OwnedHandle>>,
 }
 
 impl File {
-    /// `path` ends with a nought.
+    /// The path ends with a nought.
     pub(super) fn open(path: &[u16], name: &str) -> io::Result<File> {
-        let handle = Self::opened(path)?;
-        let mut file = File { handle: AtomicPtr::new(handle), path: path.into(), name: name.to_lowercase().into(), bytes: 0, time: 0 };
+        assert_eq!(path.last(), Some(&0));
+        // SAFETY: a terminated path. Leave the handle synchronous so the reader itself waits.
+        let raw = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ, SHARE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful call returned a new handle that closes with CloseHandle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         // SAFETY: a structure of numbers.
         let mut about: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: the file's handle, and room for the answer.
-        if unsafe { GetFileInformationByHandle(handle, &mut about) } == 0 {
+        // SAFETY: the file's handle and room for the answer.
+        if unsafe { GetFileInformationByHandle(raw, &mut about) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let long = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
-        file.bytes = long(about.nFileSizeHigh, about.nFileSizeLow);
-        file.time = long(about.ftLastWriteTime.dwHighDateTime, about.ftLastWriteTime.dwLowDateTime);
-        Ok(file)
+        Ok(File {
+            readers: Mutex::new(Readers { source: Arc::new(handle), spare: Vec::new() }),
+            path: path.into(),
+            name: name.to_lowercase().into(),
+            bytes: long(about.nFileSizeHigh, about.nFileSizeLow),
+            time: long(about.ftLastWriteTime.dwHighDateTime, about.ftLastWriteTime.dwLowDateTime),
+        })
     }
 
-    fn opened(path: &[u16]) -> io::Result<HANDLE> {
-        assert_eq!(path.last(), Some(&0));
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        // SAFETY: a path with its end.
-        let handle = unsafe {
-            CreateFileW(path.as_ptr(), GENERIC_READ, share, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, std::ptr::null_mut())
-        };
-        if handle == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) } else { Ok(handle) }
-    }
-
-    /// Opens it once more. A handle for a drive that went stays dead, though the drive is back and has the same letter. (Others may be reading with the
-    /// old one just now: it stays open. That is seldom.)
+    /// A disconnected drive can come back with the same letter. In-flight
+    /// readers own their old handles until they finish.
     fn anew(&self) {
         match File::open(&self.path, &self.name) {
             Ok(same) if (same.bytes, same.time) == (self.bytes, self.time) => {
-                self.handle.store(same.handle.swap(INVALID_HANDLE_VALUE, Relaxed), Relaxed);
+                let next = same.readers.into_inner().unwrap_or_else(|e| e.into_inner());
+                let old = std::mem::replace(&mut *self.readers.lock().unwrap_or_else(|e| e.into_inner()), next);
+                drop(old);
                 tracing::info!("files: {} is opened anew", self.name);
             }
             Ok(_) => tracing::warn!("files: {} is another file by now", self.name),
@@ -191,32 +178,61 @@ impl File {
     }
 
     fn some(&self, at: u64, out: &mut [u8]) -> io::Result<usize> {
-        /// (Windows counts them with 32 bits.)
-        const MOST: usize = 1 << 30;
-        let handle = self.handle.load(Relaxed);
-        LANDED.with(|landed| {
-            // SAFETY: a structure of numbers and nothing.
-            let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
-            place.Anonymous.Anonymous.Offset = at as u32;
-            place.Anonymous.Anonymous.OffsetHigh = (at >> 32) as u32;
-            place.hEvent = landed.0;
-            let mut n = 0;
-            // SAFETY: the file's handle; `out` and `place` stay until the read has ended, which is waited for here.
-            let ended = unsafe {
-                ReadFile(handle, out.as_mut_ptr(), out.len().min(MOST) as u32, std::ptr::null_mut(), &mut place) != 0
-                    || GetLastError() == ERROR_IO_PENDING
-            };
-            // SAFETY: as above.
-            if ended && unsafe { GetOverlappedResult(handle, &place, &mut n, 1) } != 0 {
-                return Ok(n as usize);
+        let readers = self.readers.lock().unwrap_or_else(|e| e.into_inner());
+        // Reader clones are issued only under this lock. Use a free handle
+        // without returning to the lock on successful reads.
+        if Arc::strong_count(&readers.source) == 1 {
+            let source = Arc::clone(&readers.source);
+            drop(readers);
+            return read_at(&source, at, out);
+        }
+        if let Some(spare) = readers.spare.iter().find(|h| Arc::strong_count(h) == 1) {
+            let handle = Arc::clone(spare);
+            drop(readers);
+            let result = read_at(&handle, at, out);
+            if result.is_err() {
+                self.readers.lock().unwrap_or_else(|e| e.into_inner()).spare.retain(|h| !Arc::ptr_eq(h, &handle));
             }
-            // SAFETY: a plain question.
-            match unsafe { GetLastError() } {
-                ERROR_HANDLE_EOF => Ok(0),
-                error => Err(io::Error::from_raw_os_error(error as i32)),
-            }
-        })
+            return result;
+        }
+        let source = Arc::clone(&readers.source);
+        drop(readers);
+
+        // Concurrent synchronous reads on one handle serialize. Reopen
+        // the original file even if it has since been renamed.
+        let Some(handle) = another(&source) else {
+            // A filesystem may refuse a second handle. Each read still supplies its own offset.
+            return read_at(&source, at, out);
+        };
+        let n = read_at(&handle, at, out)?;
+        let mut readers = self.readers.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::ptr_eq(&source, &readers.source) && readers.spare.len() < SPARES {
+            readers.spare.push(Arc::new(handle));
+        }
+        Ok(n)
     }
+}
+
+fn another(source: &OwnedHandle) -> Option<OwnedHandle> {
+    // SAFETY: the source is a live CreateFileW handle with the same access and sharing mode.
+    let raw = unsafe { ReOpenFile(source.as_raw_handle(), GENERIC_READ, SHARE, 0) };
+    // SAFETY: only a new, successful handle is adopted.
+    (raw != INVALID_HANDLE_VALUE).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn read_at(handle: &OwnedHandle, at: u64, out: &mut [u8]) -> io::Result<usize> {
+    const MOST: usize = 1 << 30;
+    // SAFETY: a structure of numbers and a null event.
+    let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
+    place.Anonymous.Anonymous.Offset = at as u32;
+    place.Anonymous.Anonymous.OffsetHigh = (at >> 32) as u32;
+    let mut n = 0;
+    // SAFETY: the handle is synchronous. The offset and output remain valid until ReadFile returns.
+    if unsafe { ReadFile(handle.as_raw_handle(), out.as_mut_ptr(), out.len().min(MOST) as u32, &mut n, &mut place) } != 0 {
+        return Ok(n as usize);
+    }
+    let why = io::Error::last_os_error();
+    if why.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { Ok(0) } else { Err(why) }
 }
 
 /// How long it waits before it reads again what could not be read, in milliseconds, each time: a drive wakes up, a cable was touched, or Windows had

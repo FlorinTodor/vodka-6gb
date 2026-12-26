@@ -339,7 +339,9 @@ never asked for.
 - **Paths** all go through one function of the engine's. The game knows two drives: `g:` is its folder, `t:` the folder for what it needs for a while.
   A machine may have drives G: and T: of its own: a path that already begins with one of these two folders, or with the one for what the game keeps
   besides its saves (which it is told by its real path), stays as it is.
-- **Files** stay open once opened. They are opened for overlapped reads, so any number of threads read one at once, each at its own place.
+- **Files** stay open once opened. Each reader waits directly for its bytes. Concurrent readers reuse synchronous handles to the same file,
+  with at most six spare handles retained per file. When Windows refuses another handle the readers share the original with explicit offsets.
+  VODKA Continued, 2026-12-26. Adapted from [relaymlg's Darner PR #1207](https://git.gtahub.st/TrustNo1/Darner/pulls/1207) at [4fa35c61f298b21fb2f7bee75aee009f78431f94](https://git.gtahub.st/TrustNo1/Darner/src/commit/4fa35c61f298b21fb2f7bee75aee009f78431f94).
 - **A packed file** (`RDS5`) is a table and blocks. A word of the table says where a block lies, how it is packed, and which bytes of the
   whole it has: not at all, as zlib, or as a texture packed the console's own way, by format. A packed block can only be had whole, and
   the engine never asks for less.

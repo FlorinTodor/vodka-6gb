@@ -1,5 +1,6 @@
 //! A local, opt-in report. Never send logs, paths or settings in the issue URL.
 mod evidence;
+mod frames;
 mod redact;
 #[cfg(test)]
 mod tests;
@@ -160,6 +161,7 @@ pub(crate) struct History {
     latest: Option<Attempt>,
     failed: Option<Attempt>,
     evidence: evidence::Evidence,
+    frames: frames::Frames,
 }
 
 impl History {
@@ -240,6 +242,7 @@ impl History {
             }
             if event.line.source == "stderr" {
                 self.evidence.record(attempt, &event.line.text);
+                self.frames.record(attempt, &event.line.text);
             }
             let lines = &mut self.lines[event.category as usize];
             if lines.len() == MAX_LINES {
@@ -702,6 +705,7 @@ fn report(
             .unwrap_or("none")
     );
     history.append_attempts(&mut text, &scrub, &current);
+    history.frames.append(&mut text);
     if count > 0 {
         history.evidence.append(&mut text, |line| scrub.line(line));
     }

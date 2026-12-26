@@ -6,6 +6,7 @@
 - **NVIDIA cards with DLSS frame generation** should crash less often. The switch from Beta 2 (`LARP_D3D12_BG_MODE=commit`) is on by default now. With it, **DistaNn** played 46 minutes, after three crashes within minutes without it ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_D3D12_BG_MODE=default` turns it off.
 - **Graphics presets no longer turn on frame generation.** They leave it as you set it. It adds delay, and with DLSS it is part of our most reported crash.
 - **F9 counts only generated frames that were really shown**, also right after Alt-Tab.
+- **Reports show how the game ran**: average and lowest FPS of the session, how they changed over time, and the video memory. To report low FPS, use **Settings → Launcher → Send a report**. Suggested by **Masonexe** on Fluxer.
 
 ## 1.1.2 Beta 2 - More FPS when the processor is the limit
 

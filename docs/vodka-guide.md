@@ -163,7 +163,7 @@ To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use 
 
 At the first start, the launcher asks whether it may send a report when the game crashes. **Nothing is sent without a yes**, and closing the question counts as a no. Change the answer at any time under **Settings → Launcher → Send crash reports**. **Send a report** beside it sends one report by hand, with a few words of yours if you like.
 
-A report is the same text as **Copy diagnostics**, and you can read it before you agree: graphics card, processor, memory, Windows version, launcher and game settings, and the last lines of the log. User names, folder paths and network addresses are removed first. Saves, screenshots, mod files and memory dumps are never sent. Closing the game with Alt+F4 or ending it in Task Manager is no crash and sends nothing.
+A report is the same text as **Copy diagnostics**, and you can read it before you agree: graphics card, processor, memory, Windows version, launcher and game settings, a short summary of the frame rate and video memory of the last session, and the last lines of the log. User names, folder paths and network addresses are removed first. Saves, screenshots, mod files and memory dumps are never sent. Closing the game with Alt+F4 or ending it in Task Manager is no crash and sends nothing.
 
 Reports go through a relay at Cloudflare to a private channel of the developers. The [relay](../relay/README.md) keeps nothing and does not pass on your network address. You get a report number; mention it if you want your report deleted. Builds without a relay address do not offer reports.
 

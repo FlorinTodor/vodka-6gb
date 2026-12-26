@@ -2270,7 +2270,7 @@ export default {
   "The game window was closed during the benchmark. The benchmark closes the game by itself when it is done, so leave the PC alone until then and run it again.": "游戏窗口在基准测试期间被关闭。测试完成后会自动关闭游戏，在此之前请不要使用电脑，然后重新运行。",
   "Help fix crashes?": "愿意帮助修复崩溃吗？",
   "When the game crashes, the launcher can send a report to the developers of Vodka Continued. Nothing is sent without your yes.": "游戏崩溃时，启动器可以向 Vodka Continued 的开发者发送报告。未经您同意，不会发送任何内容。",
-  "It contains your graphics card, processor, memory, Windows version, settings and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "报告包含显卡、处理器、内存、Windows 版本、设置以及日志的最后几行。用户名、文件夹路径和网络地址会被删除。存档、截图和模组文件绝不会发送。",
+  "It contains your graphics card, processor, memory, Windows version, settings, frame rate and the last lines of the log. User names, folder paths and network addresses are removed. Saves, screenshots and mod files are never sent.": "报告包含显卡、处理器、内存、Windows 版本、设置、帧率以及日志的最后几行。用户名、文件夹路径和网络地址会被删除。存档、截图和模组文件绝不会发送。",
   "Reports go through a relay at Cloudflare to a private channel of the developers. You can change your answer at any time under Settings → Launcher.": "报告通过 Cloudflare 上的中转服务发送到开发者的私密频道。您可以随时在“设置 → 启动器”中更改选择。",
   "Show an example report": "显示示例报告",
   "No thanks": "不用了",

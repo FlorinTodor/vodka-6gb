@@ -648,7 +648,9 @@ impl Rays {
         }
         t.built = Some(built);
         let place = t.beside.map(|(place, _)| place as u32);
-        self.places.put((at / ALIGN) as u32, place.unwrap_or(UNKEPT));
+        // One of instances (`varies`) is nobody's instance. An old address of a structure that was given back may be its own by now, and
+        // rays into one that holds itself hit nothing at all.
+        self.places.put((at / ALIGN) as u32, if varies { NOWHERE } else { place.unwrap_or(UNKEPT) });
         place.unwrap_or(NOWHERE)
     }
 

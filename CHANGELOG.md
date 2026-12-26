@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 Beta 1 - Mod packages, help for AMD and a Max Quality preset
 
 - **Mods → VISE → Packages** lists mods that come as one folder with a `vise.mod.json`, with their name, version and program files. Each has a switch and belongs to the mod profile. The launcher only knew single plugin and script files. Suggested by **TheNewGuy89** on Fluxer.
 - **AMD cards** keep freed graphics memory until the work that still uses it has run. This should make crashes with `0x887A0006` rarer. Reported by **maurimusic4** ([#137](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/137)) and **some1sm** ([#153](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/153)), ported by **Sanjxz** ([#71](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/71)). `LARP_HOLD_FREED=0` turns it off.
@@ -8,7 +8,7 @@
 - **MFG-Unlocker 1.8.1** replaces 1.7.3 ([#12](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/12)). The launcher swaps the old file by itself. A file you put there yourself stays.
 - **Max Quality** is a new graphics preset for high-end cards: full resolution with DLAA, or its FSR counterpart, and more detail in the distance. Suggested in [#13](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/13).
 - `LARP_STEREO_AUDIO=1` sends the sound through Windows' normal output, so that equalizers such as Realtek, Nahimic or Equalizer APO should work. Surround sound becomes stereo, so it is off by default. By **S3RAPH-1M** for the original VODKA, suggested by **OrionFalls** ([#59](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/59)).
-- **37 small savings** in processor time and memory by **Ibn_razzi** ([#140](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/140) to [#184](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/184)).
+- **37 small savings** in processor time and memory. In our test flights the FPS stayed the same. By **Ibn_razzi** ([#140](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/140) to [#184](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/184)).
 
 ## 1.1.1 - Fewer crashes with NVIDIA frame generation
 

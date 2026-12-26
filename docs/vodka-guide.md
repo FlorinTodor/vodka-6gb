@@ -175,7 +175,7 @@ Use **Mods → New profile** to start with all switches off. Enable the mods you
 
 Close the game before switching mods on or off. The next launch uses the enabled files. Check **System → Logs** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
 
-**Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
+**Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Mods that come as one folder with a `vise.mod.json` belong in the `packages` folder beside the scripts folder. They appear under **Packages** and need a VISE version that loads them. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
 
 For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
 

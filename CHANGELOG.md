@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Mods → VISE → Packages** lists mods that come as one folder with a `vise.mod.json`, with their name, version and program files. Each has a switch and belongs to the mod profile. The launcher only knew single plugin and script files. Suggested by **TheNewGuy89** on Fluxer.
+- **AMD cards** keep freed graphics memory until the work that still uses it has run. This should make crashes with `0x887A0006` rarer. Reported by **maurimusic4** ([#137](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/137)) and **some1sm** ([#153](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/153)), ported by **Sanjxz** ([#71](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/71)). `LARP_HOLD_FREED=0` turns it off.
+- **AMD Anti-Lag 2** can be turned on in the F10 menu. It is off by default and pauses while frame generation runs. By **Selene0623** ([#182](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/182)), suggested in [#104](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/104).
+- **37 small savings** in processor time and memory by **Ibn_razzi** ([#140](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/140) to [#184](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/184)).
+
 ## 1.1.1 - Fewer crashes with NVIDIA frame generation
 
 - **NVIDIA cards with DLSS frame generation** may crash less often. The driver could stop when two threads used the same new shader for the first time at the same moment. Now they take turns. We could not reproduce the crash ourselves, so please tell us if it helps. Reported with careful tests by **DistaNn** ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_PSO_FIRST_BIND_LOCK=pso` brings back the earlier way.

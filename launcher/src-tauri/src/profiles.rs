@@ -157,6 +157,7 @@ fn portable_launch(json: &str) -> Result<LaunchOptions> {
         "gameDisplayName",
         "customEnv",
         "renderer",
+        "resizableBar",
     ] {
         fields.remove(local_key);
     }

@@ -24772,7 +24772,10 @@ impl Host {
                     size_of_val(&options) as u32,
                 )
             };
-            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+            // The player can turn it off (`LARP_RESIZABLE_BAR=off`).
+            let wanted = !std::env::var("LARP_RESIZABLE_BAR")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
+            wanted && asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
         })
     }
 

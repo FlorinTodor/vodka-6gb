@@ -4,7 +4,7 @@ This path runs the title's x86-64 program with Hustler's Windows services, input
 
 ## Build and install
 
-Use a separate test installation. Windows 11 24H2, a supported copy of the title (build 1.0.2.1), current drivers, Resizable BAR, shader model 6.6, binding tier 3, tiled resources tier 2, mesh shaders, enhanced barriers and DXR 1.1 are required. Hustler targets RTX 30 or RX 7000 and newer. The default renderer remains available for other configurations. HDR, ray reconstruction and AMD/Intel upscaling and generation need further work. No performance gain or visual parity has been established.
+Use a separate test installation. Windows 11 24H2, a supported copy of the title (build 1.0.2.1), current drivers, shader model 6.6, binding tier 3, tiled resources tier 2, mesh shaders, enhanced barriers and DXR 1.1 are required. Hustler targets RTX 30 or RX 7000 and newer. The default renderer remains available for other configurations. HDR, ray reconstruction and AMD/Intel upscaling and generation need further work. No performance gain or visual parity has been established.
 
 Use an x64 Visual Studio C++ developer shell with the Windows SDK, Rust 1.98.1, Python 3 and a current DirectX Shader Compiler. Put dxc.exe on PATH or set DXC to its absolute path. In the native source directory, run the following commands. The first command populates the local Cargo cache if needed.
 

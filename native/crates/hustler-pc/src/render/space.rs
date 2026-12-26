@@ -97,14 +97,38 @@ const MEM_TOP_DOWN: u32 = 0x10_0000;
 /// How much of them we ask for, the first that is to be had.
 const SECOND: [u64; 5] = [1 << 30, 768 << 20, 512 << 20, 256 << 20, 128 << 20];
 
-/// Memory of the card that the processor writes in place.
-const UPLOAD: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES {
-    Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
-    CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-    MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
-    CreationNodeMask: 0,
-    VisibleNodeMask: 0,
-};
+/// Whether the processor writes the card's memory in place: where the card can (with Resizable BAR on in the computer's firmware), unless the
+/// player turned it off (`LARP_RESIZABLE_BAR=off`). Else the card reads what the processor writes over the bus.
+pub(crate) fn in_place(device: &ID3D12Device) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        // SAFETY: a plain query into our own structure.
+        let asked = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut o16).cast(), size_of_val(&o16) as u32) };
+        let can = asked.is_ok() && o16.GPUUploadHeapSupported.as_bool();
+        let wanted = !std::env::var("LARP_RESIZABLE_BAR").is_ok_and(|v| turned_off(&v));
+        tracing::info!(can, wanted, "PC renderer: Resizable BAR is {}", if can && wanted { "used" } else { "not used" });
+        can && wanted
+    })
+}
+
+fn turned_off(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")
+}
+
+/// Memory of the card that the processor writes in place, or ordinary memory it writes combined where it cannot.
+pub(crate) fn upload(device: &ID3D12Device) -> D3D12_HEAP_PROPERTIES {
+    if in_place(device) {
+        D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() }
+    } else {
+        D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        }
+    }
+}
 
 struct Heap {
     heap: ID3D12Heap,
@@ -558,13 +582,6 @@ impl Second {
 
 impl Space {
     pub(crate) fn new(device: &ID3D12Device) -> Result<Space, String> {
-        let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
-        // SAFETY: a plain query into our own structure.
-        unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut o16).cast(), size_of_val(&o16) as u32) }
-            .map_err(err("options 16"))?;
-        if !o16.GPUUploadHeapSupported.as_bool() {
-            return Err("the processor cannot write this card's memory in place (resizable BAR is off)".into());
-        }
         let second = second();
         Ok(Space {
             second_from: second.as_ref().map_or(0, |s| s.from),
@@ -1272,7 +1289,7 @@ impl Space {
         };
         self.let_heaps_go(gone);
         if more {
-            let heap = self.heap_of(HEAP, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)?;
+            let heap = self.heap_of(HEAP, upload(&self.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)?;
             self.counts.ahead.fetch_add(1, Relaxed);
             Self::deal(&mut self.lock(), heap);
         }
@@ -1377,7 +1394,7 @@ impl Space {
                 if !b.places.contains_key(&g) {
                     if b.free.is_empty() {
                         let hurry = std::time::Instant::now();
-                        Self::deal(b, self.heap_of(HEAP, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)?);
+                        Self::deal(b, self.heap_of(HEAP, upload(&self.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)?);
                         self.counts.at_once.fetch_add(1, Relaxed);
                         slow::spent(On::Heaps, hurry.elapsed());
                     }
@@ -1649,7 +1666,7 @@ impl Space {
     }
 
     fn heap(&self, bytes: u64) -> Result<Heap, String> {
-        self.heap_of(bytes, UPLOAD, D3D12_HEAP_FLAG_NONE)
+        self.heap_of(bytes, upload(&self.device), D3D12_HEAP_FLAG_NONE)
     }
 
     fn heap_of(&self, bytes: u64, properties: D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS) -> Result<Heap, String> {
@@ -1805,6 +1822,27 @@ mod tests {
     /// Different bytes for every place: a command that takes a wrong one must not find the same.
     fn bytes_of(n: usize, len: u32) -> Vec<u8> {
         (0..len).map(|i| (i.wrapping_mul(31).wrapping_add(n as u32 * 0x9e37) >> 3) as u8 ^ n as u8).collect()
+    }
+
+    #[test]
+    fn the_player_can_turn_writing_in_place_off() {
+        assert!(["off", "0", " OFF ", "false", "no"].into_iter().all(turned_off));
+        assert!(["on", "1", "auto", ""].into_iter().all(|v| !turned_off(v)));
+    }
+
+    /// Run the tests with `LARP_RESIZABLE_BAR=off` as well: then this says that they had the other memory.
+    #[test]
+    fn what_the_processor_writes_lies_where_it_was_wanted() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        let mapped = Mapped::new(&gpu.device, GRANULE).expect("memory");
+        let mut heap = D3D12_HEAP_PROPERTIES::default();
+        // SAFETY: a plain question about a live buffer.
+        unsafe { mapped.resource.GetHeapProperties(Some(&mut heap), None) }.expect("its memory");
+        assert_eq!(heap.Type == D3D12_HEAP_TYPE_GPU_UPLOAD, in_place(&gpu.device));
+        if std::env::var("LARP_RESIZABLE_BAR").is_ok_and(|v| turned_off(&v)) {
+            assert!(!in_place(&gpu.device));
+        }
     }
 
     #[test]
@@ -1991,7 +2029,7 @@ mod tests {
         for mib in [1u64, 2, 4, 8, 16, 64] {
             let (bytes, count) = (mib << 20, (512 / mib).min(128));
             let began = std::time::Instant::now();
-            let heaps: Vec<Heap> = (0..count).map(|_| space.heap_of(bytes, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap")).collect();
+            let heaps: Vec<Heap> = (0..count).map(|_| space.heap_of(bytes, upload(&space.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap")).collect();
             let made = began.elapsed();
             let mut b = space.lock();
             let first = b.heaps.len() as u32;
@@ -2014,7 +2052,7 @@ mod tests {
         }
         // Scattered tiles one by one, and all at once.
         {
-            let heap = space.heap_of(HEAP, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap");
+            let heap = space.heap_of(HEAP, upload(&space.device), D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap");
             let rows: Vec<Row> = (0..32).map(|n| Row { to: 2 * n, from: 2 * n, tiles: 1 }).collect();
             let took = |rows: &[Row]| {
                 let began = std::time::Instant::now();

@@ -243,6 +243,8 @@ impl Session {
                 cmd.env(name, value);
             }
         }
+        // Should the card stop: what address it could not read. The full record costs speed, this next to nothing.
+        cmd.env("LARP_D3D12_DRED", "faults");
         if self.nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
         }

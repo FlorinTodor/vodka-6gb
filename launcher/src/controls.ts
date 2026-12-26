@@ -95,7 +95,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'renderer',
     label: 'Renderer',
-    description: 'Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.',
+    description: 'Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.',
     control: 'segmented',
     choices: [['normal', 'Normal'], ['native', 'Native']],
   },
@@ -103,6 +103,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'useMfgUnlocker',
     label: 'Frame generation unlocker',
     description: 'Enables DLSS Frame Generation on RTX 20/30 when DLSS INT8 is off and unlocks 3×/4× Multi Frame Generation on RTX 40. RTX 40 at 2× and all RTX 50 modes work without it.',
+    control: 'toggle',
+  },
+  {
+    key: 'resizableBar',
+    label: 'Resizable BAR',
+    description: 'Lets the processor write straight into the graphics card’s memory. Turn it off if the game crashes or stutters with it.',
     control: 'toggle',
   },
   {
@@ -558,6 +564,7 @@ export const keybindGroups: KeybindGroupMeta[] = [
 export const graphicsTabFields: string[] = [
   'console',
   'renderer',
+  'resizableBar',
   'display_mode',
   'gameDisplay',
   'hdr',

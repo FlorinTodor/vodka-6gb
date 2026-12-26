@@ -122,7 +122,7 @@ impl Mapped {
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
-        let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
+        let props = super::space::upload(device);
         let mut r: Option<ID3D12Resource> = None;
         // SAFETY: a plain creation, mapped for good.
         unsafe {

@@ -323,6 +323,10 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'allowTearing' && state.config.launch.vsync) {
     return { disabled: true, offHint: t('No effect while VSync is on. Turn off VSync to use it.') }
   }
+  // What the firmware has off no program can turn on. The saved choice stays.
+  if (key === 'resizableBar' && state.hardware?.resizableBar === false) {
+    return { disabled: true, offHint: t('Off in your BIOS, or your card, driver or Windows does not support it. Look for Resizable BAR or Smart Access Memory in the BIOS.') }
+  }
   if (key === 'shadow_smoothing' && ['default', 'low'].includes(settingValue('rt_local_shadows'))) {
     return { disabled: true, offHint: t('Needs {0} on {1} or higher.', t('Ray-traced local shadows'), t('Medium')) }
   }
@@ -793,7 +797,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta, customControl?: string): s
         <span class="select-chevron">${icons.chevron}</span>
       </div>`
   } else if (field.control === 'toggle') {
-    const checked = Boolean(val) && !(field.key === 'useMfgUnlocker' && dim.disabled)
+    const checked = Boolean(val) && !(['useMfgUnlocker', 'resizableBar'].includes(field.key) && dim.disabled)
     controlHtml = renderSwitch('option', field.key, field.label, checked, dim.disabled)
   } else if (field.control === 'text') {
     cellClass += ' wide'

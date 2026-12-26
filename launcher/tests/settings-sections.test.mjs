@@ -1020,3 +1020,13 @@ test('only zero keyboard gas rise displays Off', () => {
   assert.equal(nearestGasRamp(401), '500')
   assert.equal(nearestGasRamp(5000), '1500')
 })
+
+test('Resizable BAR follows the firmware and keeps the saved choice', () => {
+  const field = launchFields.find(field => field.key === 'resizableBar')
+  assert.equal(field.control, 'toggle')
+  assert.ok(settingsSections([]).find(section => section.id === 'advanced').keys.includes('resizableBar'))
+  const render = readFileSync(new URL('../src/render.ts', import.meta.url), 'utf8')
+  // Only a known "off" dims the row: older Windows versions cannot say.
+  assert.match(render, /key === 'resizableBar' && state\.hardware\?\.resizableBar === false/)
+  assert.match(render, /\['useMfgUnlocker', 'resizableBar'\]\.includes\(field\.key\) && dim\.disabled/)
+})

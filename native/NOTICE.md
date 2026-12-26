@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* The native texture tracker restores per-subresource layouts directly from the engine requests. A regression test covers target changes, copies and list boundaries.
 * The native recorder stages short descriptor tables in local storage before upload. The accompanying test covers the inline limit and longer tables.
 * The isolated Cargo workspace retains Hustler's game program builder, startup library, native runtime, graphics, sound, input and offline tools. Text files use LF and have trailing whitespace removed. Shared libdeflate, Opus and BCPack inputs resolve to the parent source tree. D3D12 Memory Allocator and its notices stay with the offline GPU crate.
 * The PC build compiles 17 helper shaders from seven original HLSL files. The runtime can check device capabilities and decode every normal program's bindings before activation. The writer and reader expose their existing index logic to portable tests. The pack tool uses positional reads on Windows and Unix, checks ranges, duplicate keys, code integrity and required programs. The offline maker reports skipped candidates, checks required programs and joins, and stages pinned runtime files. Offline and runtime device selection share capability requirements and adapter identity. Driver profile changes require explicit consent. Failed pipeline collection stops startup. On non-Windows systems the validator reports that DXIL validation is unavailable.

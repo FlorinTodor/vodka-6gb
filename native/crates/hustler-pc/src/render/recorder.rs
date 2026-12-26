@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1188
+// hungryshark (HungrySharkNet) 47b2e34edfa63db19ad2d10a516eccb32961d7ed
+// TrustNo1 (trustno1-coder) 0bc3f78194ff806a39b7c185f2bb3c782e273c74
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1191, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1191 at dfbda9677450976d766a3a41e59728d37e3bfb73
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
@@ -602,6 +606,67 @@ struct Fixed {
     index: Option<(u64, u32, bool)>,
 }
 
+/// A table's stamp identifies its contents. Its root slot can change independently.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RunKey {
+    run: usize,
+    stamps: [u64; 4],
+    slots: u64,
+}
+
+impl RunKey {
+    fn new(run: &Run, stamps: [u64; 4], roots: &Roots) -> Self {
+        // Four disjoint lanes. Keep an absent table distinct from every u8 slot.
+        let slots = roots.tables.iter().enumerate().fold(0, |all, (i, &(layout, slot))| {
+            all | (if layout == 0 { 256 } else { u64::from(slot) }) << (16 * i)
+        });
+        Self { run: std::ptr::from_ref(run) as usize, stamps, slots }
+    }
+
+    /// Recorder::table gives each rebuilt table a new serial. Ready tables can return.
+    fn expired(&self, next: &Self) -> bool {
+        self.run == next.run && self.stamps.iter().zip(next.stamps).any(|(&a, b)| a != b && a & BUILT_TABLE != 0)
+    }
+}
+
+const BUILT_TABLE: u64 = 2 << 40;
+
+/// Index the first run at each of the first 32 parameters directly. Higher parameters,
+/// other runs and returning bindings share the list map so they can reuse copies.
+#[derive(Default)]
+struct Runs {
+    direct: [Option<(RunKey, (u32, u32))>; 32],
+    other: Map<RunKey, (u32, u32)>,
+}
+
+impl Runs {
+    #[inline]
+    fn get(&self, param: u32, key: &RunKey) -> Option<&(u32, u32)> {
+        if let Some(Some((prev, value))) = self.direct.get(param as usize)
+            && prev == key
+        {
+            return Some(value);
+        }
+        self.other.get(key)
+    }
+
+    #[inline]
+    fn remember(&mut self, param: u32, key: RunKey, value: (u32, u32)) {
+        if let Some(entry) = self.direct.get_mut(param as usize)
+            && entry.as_ref().is_none_or(|(prev, _)| prev.expired(&key))
+        {
+            *entry = Some((key, value));
+        } else {
+            self.other.insert(key, value);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.direct.fill(None);
+        self.other.clear();
+    }
+}
+
 /// See the module.
 pub(crate) struct Recorder {
     r: Arc<Renderer>,
@@ -635,8 +700,7 @@ pub(crate) struct Recorder {
     /// The engine's pipeline record of the last draw, and the program of the API object in use.
     object: usize,
     program: Option<(usize, Arc<Program>)>,
-    /// Runs of views put together in this list, with their raw views' shifts: by run and the tables' stamps.
-    runs: Map<(usize, [u64; 4]), (u32, u32)>,
+    runs: Runs,
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
     copies: Map<Box<[u32]>, u32>,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
@@ -705,7 +769,7 @@ impl Recorder {
             bound: Vec::new(),
             object: 0,
             program: None,
-            runs: Map::default(),
+            runs: Runs::default(),
             copies: Map::default(),
             went: 0,
             frame: 0,
@@ -1705,7 +1769,7 @@ impl Recorder {
             r.why("a ready table outside the engine's heap");
         }
         self.stamps += 1;
-        (t.run, t.stamp) = (NONE, 2 << 40 | self.stamps);
+        (t.run, t.stamp) = (NONE, BUILT_TABLE | self.stamps);
         // SAFETY: the caller's; a layout of the engine's.
         unsafe {
             let size = layout.size();
@@ -2127,14 +2191,12 @@ impl Recorder {
                     None => (NULL, 0),
                 };
             }
-            let stamps = [0, 1, 2, 3].map(|i| self.tables[n][i].stamp);
-            let key = (std::ptr::from_ref(run) as usize, stamps);
-            if let Some(&known) = self.runs.get(&key) {
+            const SHORT: usize = 64;
+            let key = RunKey::new(run, self.tables[n].each_ref().map(|t| t.stamp), roots);
+            if let Some(&known) = self.runs.get(run.param, &key) {
                 self.tally.runs_kept += 1;
                 return known;
             }
-            /// Nearly all runs are shorter: those take no memory of the heap's.
-            const SHORT: usize = 64;
             let (mut few, mut many);
             let from: &mut [u32] = if run.count as usize <= SHORT {
                 few = [NULL; SHORT];
@@ -2159,27 +2221,26 @@ impl Recorder {
                 }
                 shifts |= shift(v, slot);
             }
-            if from.windows(2).all(|w| w[1] == w[0] + 1) {
+            let first = if from.windows(2).all(|w| w[1] == w[0] + 1) {
                 self.tally.runs_in_place += 1;
-                self.runs.insert(key, (from[0], shifts));
-                return (from[0], shifts);
-            }
-            if let Some(&first) = self.copies.get(&*from) {
+                from[0]
+            } else if let Some(&first) = self.copies.get(&*from) {
                 self.tally.runs_again += 1;
-                self.runs.insert(key, (first, shifts));
-                return (first, shifts);
-            }
-            let first = self.ring_slots(run.count);
-            // Views that follow each other there too are copied in one go.
-            let mut at = 0;
-            while at < from.len() {
-                let same = (1..from.len() - at).take_while(|&k| from[at + k] == from[at] + k as u32).count() + 1;
-                r.views.copy(first + at as u32, from[at], same as u32);
-                at += same;
-            }
-            self.tally.runs += 1;
-            self.copies.insert((&*from).into(), first);
-            self.runs.insert(key, (first, shifts));
+                first
+            } else {
+                let first = self.ring_slots(run.count);
+                // Views that follow each other there too are copied in one go.
+                let mut at = 0;
+                while at < from.len() {
+                    let same = (1..from.len() - at).take_while(|&k| from[at + k] == from[at] + k as u32).count() + 1;
+                    r.views.copy(first + at as u32, from[at], same as u32);
+                    at += same;
+                }
+                self.tally.runs += 1;
+                self.copies.insert((&*from).into(), first);
+                first
+            };
+            self.runs.remember(run.param, key, (first, shifts));
             (first, shifts)
         }
     }

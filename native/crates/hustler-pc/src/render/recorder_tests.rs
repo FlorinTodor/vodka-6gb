@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1188
+// hungryshark (HungrySharkNet) 47b2e34edfa63db19ad2d10a516eccb32961d7ed
+// TrustNo1 (trustno1-coder) 0bc3f78194ff806a39b7c185f2bb3c782e273c74
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1191, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1191 at dfbda9677450976d766a3a41e59728d37e3bfb73
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
@@ -497,6 +501,107 @@ fn persistent(d: &Desk) {
         assert!(d.r.views.is_short(slot), "constants of the card's memory have a short address");
     }
     assert!(d.r.views.buffer(21, &bytes(HIGH + 0x500, 12)));
+}
+
+#[test]
+fn view_runs_follow_root_slots_and_expire_with_the_list() {
+    let mut roots = Roots { tables: [(1, 0), (2, 1), (3, 255), (0, 0)], ..Roots::default() };
+    let mut runs = Runs::default();
+    let run = Run { param: 0, count: 2, views: Vec::new() };
+    let other = run.clone();
+    let stamps = [BUILT_TABLE | 1, 1 << 40, 1 << 40 | 1, 0];
+    let first = RunKey::new(&run, stamps, &roots);
+    runs.remember(0, first, (40, 1));
+    assert!(runs.other.is_empty());
+    let collision = RunKey::new(&other, stamps, &roots);
+    assert_eq!(runs.get(0, &collision), None);
+    runs.remember(0, collision, (50, 2));
+    roots.tables[0].1 = 1;
+    roots.tables[1].1 = 0;
+    let swapped = RunKey::new(&run, stamps, &roots);
+    assert_eq!(runs.get(0, &swapped), None);
+    runs.remember(0, swapped, (60, 3));
+    roots.tables[2].0 = 0;
+    assert_eq!(runs.get(0, &RunKey::new(&run, stamps, &roots)), None);
+    assert_eq!(runs.get(0, &first), Some(&(40, 1)));
+    assert_eq!(runs.get(0, &collision), Some(&(50, 2)));
+    assert_eq!(runs.get(0, &swapped), Some(&(60, 3)));
+
+    let mut changed = first;
+    changed.stamps[1] += 1;
+    assert_eq!(runs.get(0, &changed), None);
+    runs.remember(0, changed, (70, 0));
+    assert_eq!(runs.get(0, &first), Some(&(40, 1)), "a ready table can return");
+    changed.stamps[0] += 1;
+    runs.remember(0, changed, (80, 0));
+    assert_eq!(runs.get(0, &first), None, "a rebuilt table supersedes its previous serial");
+    assert_eq!(runs.get(0, &changed), Some(&(80, 0)));
+    let high = Run { param: 63, ..run.clone() };
+    let last = RunKey::new(&high, stamps, &roots);
+    runs.remember(63, last, (90, 0));
+    assert_eq!(runs.get(63, &last), Some(&(90, 0)));
+    runs.clear();
+    assert_eq!(runs.get(0, &changed), None);
+    assert_eq!(runs.get(0, &swapped), None);
+    assert_eq!(runs.get(63, &last), None);
+}
+
+#[test]
+fn tables_that_change_places_show_what_they_hold_now() {
+    let source = "
+        Buffer<float4> a : register(t0, space2);
+        Buffer<float4> b : register(t1, space2);
+        RWByteAddressBuffer o : register(u4, space1);
+        [numthreads(1, 1, 1)] void main() {
+            o.Store2(0, asuint(float2(a[0].x, b[0].x)));
+        }";
+    let Some(code) = compiled("cs_6_6", source) else { return };
+    let data = Data {
+        stage: COMPUTE,
+        roots: [vec![], vec![], vec![ROOT_UAV]],
+        srvs: vec![[0, u32::from(TABLE_A), 0, 10], [1, u32::from(TABLE_A), 1, 10]],
+        bundle: 2,
+        ..Data::default()
+    };
+    let object = Object { programs: vec![(5, 0xc0de)], parts: vec![] };
+    let Some(mut d) = Desk::new("tables-change-places", &[(0xc0de, 3, 0, data.written(), code)], &[object]) else { return };
+    persistent(&d);
+    let (x, y) = (9.25f32.to_bits(), 10.5f32.to_bits());
+    d.write(HIGH + 0x300, &[x, 0, 0, 0]);
+    d.write(HIGH + 0x400, &[y, 0, 0, 0]);
+    d.write(RESULTS, &[0; 10]);
+    d.bind(0, 4, d.record(9));
+    d.bind(0, 6, d.record(10));
+    // Both tables contain the same two typed views, in opposite order.
+    let program = d.m.take(0x130);
+    put(program + 0xe8, d.layout(2, &[(4, 0), (6, 1)], &[], &[]));
+    put(program + 0xf0, d.layout(2, &[(6, 0), (4, 1)], &[], &[]));
+    put(program + 0x108, [TABLE_A, TABLE_B, 0xff, 0xff]);
+    put(program + 0x112, [ROOT_UAV, 1]);
+    put(program + 0x120, 1usize);
+    d.set(at::PROGRAM, program);
+    let output = Pipe::Compute.values().3;
+    d.set(output, RESULTS);
+    // SAFETY: the context and records belong to this test and remain live through readback.
+    unsafe {
+        d.rec.dispatch([1, 1, 1], None);
+        put(program + 0x108, [TABLE_B, TABLE_A]);
+        d.set(output, RESULTS + 16);
+        d.rec.tracker.memory();
+        d.rec.dispatch([1, 1, 1], None);
+    }
+    let words = d.results(6);
+    assert_eq!(&words[..2], &[x, y]);
+    assert_eq!(&words[4..], &[y, x]);
+    assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.dispatches)), (1, 2));
+    d.set(output, RESULTS + 32);
+    // SAFETY: as above, with the swapped mapping on a fresh list.
+    unsafe { d.rec.dispatch([1, 1, 1], None) };
+    assert_eq!(&d.results(10)[8..], &[y, x]);
+    assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.dispatches)), (2, 3));
+    d.rec.segment();
+    d.r.frame();
+    d.quiet();
 }
 
 /// Every way a program gets at something, in a dispatch between draws; then what a change costs. Both kinds of programs: those that find

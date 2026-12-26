@@ -77,6 +77,8 @@ if ($PSBoundParameters.ContainsKey('Toolchain') -and $Toolchain -cnotmatch '\A[A
 }
 
 function Find-LlvmProfdata([string]$Sysroot) {
+    # A copy kept outside the toolchain, of the same LLVM version.
+    if ($env:LLVM_PROFDATA -and [IO.File]::Exists($env:LLVM_PROFDATA)) { return $env:LLVM_PROFDATA }
     $rustlib = Join-Path $Sysroot 'lib\rustlib'
     foreach ($dir in (Get-ChildItem -LiteralPath $rustlib -Directory -ErrorAction SilentlyContinue)) {
         $tool = Join-Path $dir.FullName 'bin\llvm-profdata.exe'

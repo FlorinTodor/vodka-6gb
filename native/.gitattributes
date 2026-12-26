@@ -2,3 +2,4 @@
 *.toml text eol=lf
 *.rs text eol=lf
 *.txt text eol=lf
+test-package/*.cmd text eol=crlf

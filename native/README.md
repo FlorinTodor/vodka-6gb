@@ -18,6 +18,10 @@ python package.py
 
 Copy the resulting dist/native directory beside the launcher and command line binaries from the same checkout. The normal release remains unchanged. Only the five built binaries and their documentation and notices go into the optional folder. Do not copy player files or the local SDK cache into a package. Keep the corresponding source as described in [NOTICE.md](NOTICE.md).
 
+## Test package
+
+`test-package` has two command files for a standalone test folder: the programs and notices from `dist/native` with `1 Prepare.cmd` and `2 Play.cmd` beside them. They ask for the game folder once, say what is downloaded before it happens and start `vodka-native.exe` with the options below.
+
 ## Prepare and play
 
 Run these commands from the test installation. Replace the example directory with your own game folder. The launcher accepts the same explicit --native arguments. The standalone native/vodka-native.exe accepts them without --native. All normal launch, preparation and F10 settings remain independent.

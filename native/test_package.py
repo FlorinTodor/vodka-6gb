@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-26. Verify NVIDIA selection through the launcher.
 """Portable package checks and an optional Unix process fixture for the real native launcher."""
 import os
 from pathlib import Path
@@ -46,6 +47,8 @@ with open("actions", "a") as log:
     print(me.name, action, file=log)
 assert "LARP_PC_RENDER_SWAP" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
+if action == "has" and args[-1] == "nvidia" and os.environ.get("FAIL") == "nvidia":
+    sys.exit(9)
 if os.environ.get("FAIL") == action:
     sys.exit(9)
 if action == "settings":
@@ -61,6 +64,9 @@ elif action == "check":
 elif action == "-skipToIIS":
     assert os.environ["VODKA_NATIVE_ADAPTER"] == os.environ.get("ADAPTER", "000000000000003b")
     assert os.environ["LARP_NO_MODS"] == "1"
+    assert "VODKA_NATIVE_ALLOW_PROFILE" not in os.environ
+    for name in ("LARP_PC_DLSS", "LARP_PC_STREAMLINE"):
+        assert os.environ.get(name) == os.environ.get("EXPECT_NVIDIA")
     assert Path(os.environ["LARP_GAME_DIR"]).name == "game & fixtures"
     assert Path(os.environ["LARP_DATA_DIR"]) == Path.cwd() / "data"
     assert Path(os.environ["LARP_CACHE_DIR"]) == Path.cwd() / "cache"
@@ -96,10 +102,12 @@ class Launch(unittest.TestCase):
                 result = subprocess.run(
                     [exe, action, game, *flags],
                     env=dict(os.environ, LOCALAPPDATA=str(base), LARP_PC_RENDER_SWAP="leak",
-                             HUSTLER_AFTER="leak", **env),
+                             HUSTLER_AFTER="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
+                             VODKA_NATIVE_ALLOW_PROFILE="1", **env),
                     capture_output=True, text=True, timeout=20,
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
+                return result.stdout
 
             run("plan")
             self.assertFalse(root.exists())
@@ -123,6 +131,31 @@ class Launch(unittest.TestCase):
             run("prepare")
             run("play", ADAPTER="000000000000003c")
             self.assertEqual((root / "played").read_text(), "1920x1080\nauto\n")
+            self.assertEqual((root / "actions").read_text().count(" fetch\n"), 1)
+            run("prepare", "--nvidia", EXPECT_NVIDIA="1")
+            current = root / "current"
+            saved = current.read_text()
+            run("play", EXPECT_NVIDIA="1")
+            self.assertIn("NVIDIA features requested: true", run("plan"))
+            self.assertIn("NVIDIA features requested: false", run("plan", "--no-nvidia"))
+            run("play", "--no-nvidia")
+            run("play", "--allow-nvidia-profile", success=False)
+            run("play", "--no-nvidia", success=False, FAIL="nvidia")
+            run("play", success=False, FAIL="nvidia", EXPECT_NVIDIA="1")
+            run("prepare", success=False, FAIL="check")
+            self.assertEqual(current.read_text(), saved)
+            run("play", EXPECT_NVIDIA="1")
+            # An earlier generation has no saved choice but still has a keyed package set.
+            current.write_text("\n".join(saved.splitlines()[:3]) + "\n")
+            run("play", success=False)
+            run("play", "--nvidia", EXPECT_NVIDIA="1")
+            run("prepare")
+            run("play")
+            run("play", "--nvidia", success=False)
+            # The package key must reject an extra marker on a plain generation.
+            current.write_text(current.read_text() + "nvidia\n")
+            run("play", success=False, EXPECT_NVIDIA="1")
+            self.assertEqual((root / "played").read_text(), "1920x1080\n" + "auto\n" * 6)
             self.assertEqual((root / "actions").read_text().count(" fetch\n"), 1)
             self.assertEqual(len(list(game.iterdir())), 2)
 

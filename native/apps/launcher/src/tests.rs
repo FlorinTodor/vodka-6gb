@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
+// VODKA Continued, 2026-12-26. Test per-generation NVIDIA selection.
 use super::*;
 
 struct Folder(PathBuf);
@@ -76,12 +77,12 @@ fn warmup_learned_is_explicit_and_only_for_play() {
 fn preview_does_not_write_and_uses_the_same_play_arguments() {
     let dir = Folder::new("preview");
     let args = ["--resolution", "1920x1080", "--nvidia"];
-    let plan = dir.session("plan", &args).unwrap();
-    assert!(plan.execute().is_err());
+    assert!(dir.session("plan", &args).unwrap().execute().is_err());
     for file in TOOLS.into_iter().chain([PROGRAM, "shaders.rpf"]) {
         fs::write(dir.0.join(file), b"fixture").unwrap();
     }
-    plan.execute().unwrap();
+    dir.session("plan", &args).unwrap().execute().unwrap();
+    let plan = dir.session("plan", &args).unwrap();
     assert!(!plan.root.exists());
     let play = dir.session("play", &args).unwrap();
     let a = plan.runtime(&dir.0, false);
@@ -125,17 +126,20 @@ fn interrupted_update_and_stale_or_partial_generations() {
         fs::write(generation.join(name), b"test").unwrap();
     }
     let digest = output_hash(&generation).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
-    publish(&dir.0, id, "a", &digest).unwrap();
+    let selected = |key: &str| -> Result<PathBuf> {
+        Generation::read(&dir.0)?.ok_or("missing")?.selected(key)
+    };
+    assert!(selected("a").is_err());
+    publish(&dir.0, id, "a", &digest, false).unwrap();
     fs::write(dir.0.join("current.new"), "interrupted").unwrap();
-    assert_eq!(selected(&dir.0, "a").unwrap(), generation);
-    assert!(selected(&dir.0, "b").is_err());
+    assert_eq!(selected("a").unwrap(), generation);
+    assert!(selected("b").is_err());
     fs::write(generation.join("render.pack"), b"same").unwrap();
-    assert!(selected(&dir.0, "a").is_err());
+    assert!(selected("a").is_err());
     fs::remove_file(generation.join("render.pack")).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
-    publish(&dir.0, "../../outside", "a", &digest).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
+    assert!(selected("a").is_err());
+    publish(&dir.0, "../../outside", "a", &digest, false).unwrap();
+    assert!(selected("a").is_err());
 }
 
 #[test]
@@ -164,4 +168,38 @@ fn persistent_driver_changes_need_separate_play_consent() {
     assert!(!enabled(&["--nvidia"], false));
     assert!(!enabled(&["--nvidia", flag], true));
     assert!(enabled(&["--nvidia", flag], false));
+}
+
+#[test]
+fn nvidia_choice_belongs_to_a_successful_preparation() {
+    let dir = Folder::new("nvidia");
+    let id = "0123456789abcdef0123456789abcdef";
+    let read = || Generation::read(&dir.0);
+    assert!(read().unwrap().is_none());
+    for enabled in [false, true, false] {
+        publish(&dir.0, id, "key", "output", enabled).unwrap();
+        assert_eq!(read().unwrap().unwrap().nvidia, enabled);
+    }
+    for extra in ["unknown", "nvidia\nextra", "nvidia\n\n", "nvidia ", ""] {
+        fs::write(
+            dir.0.join("current"),
+            format!("{id}\nkey\noutput\n{extra}\n"),
+        )
+        .unwrap();
+        assert!(read().is_err());
+    }
+}
+
+#[test]
+fn skipping_nvidia_cannot_enable_driver_changes() {
+    let dir = Folder::new("skip");
+    let skip = "--no-nvidia";
+    assert!(dir.session("prepare", &[skip]).is_err());
+    for action in ["plan", "play"] {
+        assert!(dir.session(action, &[skip]).is_ok());
+        for other in [skip, "--nvidia", "--allow-nvidia-profile"] {
+            assert!(dir.session(action, &[skip, other]).is_err());
+            assert!(dir.session(action, &[other, skip]).is_err());
+        }
+    }
 }

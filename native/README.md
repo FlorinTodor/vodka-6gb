@@ -28,7 +28,11 @@ Run these commands from the test installation. Replace the example directory wit
 .\vodka-continued.exe --native play "D:\My game" --resolution auto
 ```
 
-Plan prints a preview and writes nothing. Only prepare with --fetch requests external files. It downloads the pinned Direct3D runtime from Microsoft. Add --nvidia to both prepare and play for the optional NVIDIA files and features. Review the vendors' terms before downloading. To work offline, put the exact files listed in apps/shadermaker/src/fetch.rs under the native sdk folder with their licenses and omit --fetch. No network access is needed for ordinary launches.
+Plan prints a preview and writes nothing. Only prepare with --fetch requests external files. It downloads the pinned Direct3D runtime from Microsoft. Review the vendors' terms before downloading. To work offline, put the exact files listed in apps/shadermaker/src/fetch.rs under the native sdk folder with their licenses and omit --fetch. No network access is needed for ordinary launches.
+
+For optional NVIDIA support, add --nvidia to prepare. A successful preparation remembers the choice for plan and play. To skip NVIDIA features for one launch use play --no-nvidia. This still checks the prepared files. To clear the choice, prepare again without --nvidia. An older NVIDIA preparation still needs play --nvidia until you prepare again. No driver profile permission is saved.
+
+Use plan to preview the requested features. The game checks the device and driver at startup. Look in F10 under Picture for the upscaler and mode when DLSS is available. Frame generation defaults to off and also requires working Streamline support.
 
 Shader preparation and play check the same GPU capabilities and use the same adapter for the session. A different GPU or a changed shader configuration may require a fresh preparation. The maker logs unsupported scan candidates in render.pack.log. A failed worker, malformed pack, or missing program required by a recorded draw stops the launch. After a missing program, prepare again to include the newly recorded data. The drawn list uses complete records, including the quad variant. The larger list of all created pipelines is discovery data only.
 

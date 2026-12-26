@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
+// VODKA Continued, 2026-12-26. Remember the NVIDIA choice per prepared generation.
 //! Opt-in Windows launcher. It never starts the default renderer or writes into the installation.
 use std::env;
 use std::ffi::OsStr;
@@ -12,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -33,7 +34,10 @@ struct Session {
     game: PathBuf,
     root: PathBuf,
     resolution: String,
+    // Package selection is part of the preparation key. A one-run opt-out
+    // must still validate every file in the prepared generation.
     nvidia: bool,
+    skip_nvidia: bool,
     fetch: bool,
     profile: bool,
     warmup: bool,
@@ -104,26 +108,61 @@ fn output_hash(dir: &Path) -> Result<String> {
 }
 
 // Each preparation writes a new generation. This file is the only publication point.
-fn publish(root: &Path, id: &str, key: &str, output: &str) -> Result<()> {
+fn publish(root: &Path, id: &str, key: &str, output: &str, nvidia: bool) -> Result<()> {
     let path = root.join("current.new");
-    fs::write(&path, format!("{id}\n{key}\n{output}\n"))?;
+    let choice = if nvidia { "nvidia\n" } else { "" };
+    fs::write(&path, format!("{id}\n{key}\n{output}\n{choice}"))?;
     File::options().write(true).open(&path)?.sync_all()?;
     fs::rename(path, root.join("current"))?;
     Ok(())
 }
 
-fn selected(root: &Path, key: &str) -> Result<PathBuf> {
-    let note = fs::read_to_string(root.join("current")).map_err(|_| "Run native prepare first")?;
-    let mut lines = note.lines();
-    let id = lines.next().ok_or("Missing generation")?;
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || lines.next() != Some(key) {
-        return Err("Native inputs or settings changed. Run prepare again.".into());
+struct Generation {
+    dir: PathBuf,
+    key: String,
+    output: String,
+    nvidia: bool,
+}
+
+impl Generation {
+    // Read the choice and the hashes from the same atomic publication.
+    // Earlier three-line records still require an explicit --nvidia.
+    fn read(root: &Path) -> Result<Option<Self>> {
+        let note = match fs::read_to_string(root.join("current")) {
+            Ok(note) => note,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let invalid = "Invalid native generation. Run prepare again.";
+        let mut lines = note.lines();
+        let id = lines.next().ok_or(invalid)?;
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid.into());
+        }
+        let key = lines.next().ok_or(invalid)?.to_owned();
+        let output = lines.next().ok_or(invalid)?.to_owned();
+        let nvidia = match (lines.next(), lines.next()) {
+            (None, None) => false,
+            (Some("nvidia"), None) => true,
+            _ => return Err(invalid.into()),
+        };
+        Ok(Some(Self {
+            dir: root.join(id),
+            key,
+            output,
+            nvidia,
+        }))
     }
-    let dir = root.join(id);
-    if lines.next() != Some(output_hash(&dir)?.as_str()) || lines.next().is_some() {
-        return Err("Native files are incomplete or damaged. Run prepare again.".into());
+
+    fn selected(self, key: &str) -> Result<PathBuf> {
+        if self.key != key {
+            return Err("Native inputs or settings changed. Run prepare again. For NVIDIA support, use prepare --nvidia.".into());
+        }
+        if self.output != output_hash(&self.dir)? {
+            return Err("Native files are incomplete or damaged. Run prepare again.".into());
+        }
+        Ok(self.dir)
     }
-    Ok(dir)
 }
 
 impl Session {
@@ -139,6 +178,7 @@ impl Session {
         };
         let mut resolution = None;
         let mut profile = false;
+        let mut skip_nvidia = false;
         let mut warmup = false;
         let (mut nvidia, mut fetch) = (false, false);
         let mut args = options.iter().map(String::as_str);
@@ -146,7 +186,10 @@ impl Session {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
-                "--nvidia" if !nvidia => nvidia = true,
+                "--nvidia" if !nvidia && !skip_nvidia => nvidia = true,
+                "--no-nvidia" if !nvidia && !skip_nvidia && action != Action::Prepare => {
+                    skip_nvidia = true
+                }
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--resolution" if resolution.is_none() => match args.next() {
                     Some(
@@ -169,6 +212,7 @@ impl Session {
             game,
             resolution: resolution.unwrap_or("auto").into(),
             nvidia,
+            skip_nvidia,
             profile,
             warmup,
             fetch,
@@ -196,7 +240,7 @@ impl Session {
             .env("LARP_DSTORAGE_CACHE_GB", "15")
             .env("LARP_RESOLUTION", &self.resolution)
             .arg("-skipToIIS");
-        if self.nvidia {
+        if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
         }
         if self.warmup && !check {
@@ -294,10 +338,10 @@ impl Session {
         if key != new_key || adapter != new_adapter {
             return Err("Inputs changed during preparation. Retry prepare.".into());
         }
-        publish(&self.root, &id, key, &output_hash(&dir)?)
+        publish(&self.root, &id, key, &output_hash(&dir)?, self.nvidia)
     }
 
-    fn execute(&self) -> Result<()> {
+    fn execute(mut self) -> Result<()> {
         for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")]
             .into_iter()
             .chain(TOOLS.map(|f| self.bin.join(f)))
@@ -306,23 +350,32 @@ impl Session {
                 return Err(format!("Missing {}", path.display()).into());
             }
         }
+        let _held = if self.action == Action::Plan {
+            None
+        } else {
+            fs::create_dir_all(&self.root)?;
+            Some(lock(&self.root)?)
+        };
+        if self.action == Action::Prepare {
+            let (key, adapter) = self.key()?;
+            return self.prepare(&key, &adapter);
+        }
+        let current = Generation::read(&self.root)?;
+        self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
         if self.action == Action::Plan {
             println!(
-                "Game folder: {}\nIsolated files: {}\nPackages: {:?}\nPlay: {:?}",
+                "Game folder: {}\nIsolated files: {}\nPackages: {:?}\nNVIDIA features requested: {}\nPlay: {:?}",
                 self.game.display(),
                 self.root.display(),
                 self.packages(),
+                self.nvidia && !self.skip_nvidia,
                 self.runtime(&self.root.join("<generation>"), false)
             );
             return Ok(());
         }
-        fs::create_dir_all(&self.root)?;
-        let _held = lock(&self.root)?;
+        let generation = current.ok_or("Run native prepare first")?;
         let (key, adapter) = self.key()?;
-        if self.action == Action::Prepare {
-            return self.prepare(&key, &adapter);
-        }
-        let dir = selected(&self.root, &key)?;
+        let dir = generation.selected(&key)?;
         for package in self.packages() {
             run(self
                 .tool("shadermaker.exe")

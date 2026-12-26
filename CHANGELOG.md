@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **AMD cards no longer fill their video memory within a minute.** The crash protection from Beta 1 kept freed memory for good, up to 20 GB. It is off now, `LARP_HOLD_FREED=1` turns it on. Reported by **RandonBLu** ([#298](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/298)) and **branson** ([#370](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/370)), cause found by **some1sm**.
+
 ## 1.1.2 Beta 2 - More FPS when the processor is the limit
 
 - **About 7% more FPS on 6 cores, with the same picture.** The game program is built with training data from recorded play, as the original's releases were. Three flights each, limited to 6 cores (1080p, DLSS Performance, Series S): 69.6 instead of 64.8 FPS. On 12 cores we measured 2 to 3%.

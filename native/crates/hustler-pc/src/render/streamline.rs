@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Track the frame count accepted by Streamline.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Keep accepted frame generation options on resize failure.
 //! NVIDIA Streamline: DLSS frame generation and Reflex, as larp-dilih 1.2.2 drives them (GPL-3.0; its way is Darner's).
@@ -158,34 +159,38 @@ static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// last said (1 until it says).
 static MOST: AtomicU32 = AtomicU32::new(1);
 
-/// What the options last given say: on, and frames generated to each of the
-/// title's (0 off). One caller at a time.
+/// Last accepted request and its driver-limited extra frames (0 off).
+/// A later capability report does not change the options already given.
 struct Given {
-    on: bool,
-    count: u32,
+    requested: u32,
+    applied: u32,
     // A rejected resize request leaves the old count active for the old buffers.
     refresh: bool,
 }
 
 impl Given {
-    const OFF: Self = Self { on: false, count: 0, refresh: false };
+    const OFF: Self = Self { requested: 0, applied: 0, refresh: false };
+
+    fn on(&self) -> bool {
+        self.applied != 0
+    }
 
     fn needs(&self, count: u32) -> bool {
-        self.refresh || self.count != count
+        self.refresh || self.requested != count
     }
 
     fn resized(&mut self, code: i32) -> bool {
-        let accepted = self.accepted(0, code);
+        let accepted = self.accepted(0, 0, code);
         self.refresh = !accepted;
         accepted
     }
 
     // Keep the previous options until Streamline accepts their replacement.
-    fn accepted(&mut self, count: u32, code: i32) -> bool {
+    fn accepted(&mut self, requested: u32, applied: u32, code: i32) -> bool {
         if !matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM) {
             return false;
         }
-        *self = Self { on: count > 0, count, refresh: false };
+        *self = Self { requested, applied, refresh: false };
         true
     }
 }
@@ -915,7 +920,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             done
         }
         _ => {
-            if given.on {
+            if given.on() {
                 // What was tagged may no longer hold what it did.
                 let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
                     .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
@@ -946,21 +951,23 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
         let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
+        let applied = if on { options.num_frames_to_generate } else { 0 };
         tracing::info!(
             on,
-            generated_each = if on { options.num_frames_to_generate } else { 0 },
+            requested = wanted,
+            generated_each = applied,
             code,
             result = abi::result_name(code),
-            "Streamline frame generation switched"
+            "Streamline frame generation options submitted"
         );
-        if given.accepted(wanted, code) && !on {
+        if given.accepted(wanted, applied, code) && !on {
             SHOWN.store(0, Relaxed);
         }
     }
-    if given.on {
+    if given.on() {
         PRESENTS_ON.fetch_add(1, Relaxed);
     }
-    given.on
+    given.on()
 }
 
 unsafe extern "C" fn present_error(error: *const i32) {
@@ -972,7 +979,7 @@ unsafe extern "C" fn present_error(error: *const i32) {
 /// After the host's present through Streamline's swap chain: what the
 /// driver showed for it, and a change of its status, for the log.
 pub(crate) fn presented() {
-    if !ready() || !given().on {
+    if !ready() || !given().on() {
         return;
     }
     let Some(functions) = FUNCTIONS.get() else { return };
@@ -1009,7 +1016,7 @@ pub(crate) fn resizing() {
     }
     let Some(functions) = FUNCTIONS.get() else { return };
     let mut given = given();
-    if given.on {
+    if given.on() {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
         // SAFETY: filled options.
@@ -1047,10 +1054,9 @@ pub(crate) fn shown_for_one() -> Option<f32> {
     Some(now.2.saturating_sub(all) as f32 / of as f32)
 }
 
-/// Frames generated to each of the title's as last given (0 off).
+/// Extra frames in the last accepted options (0 off). See [`shown_each`] for actual output.
 pub(crate) fn generating() -> u32 {
-    let given = given();
-    if given.on { given.count.min(MOST.load(Relaxed)) } else { 0 }
+    given().applied
 }
 
 /// `Ok`: the file has a valid signature.
@@ -1122,7 +1128,7 @@ pub(crate) fn line() -> Option<String> {
     FUNCTIONS.get()?;
     let (ours, all) = (PRESENTS_ON.load(Relaxed), SHOWN_ALL.load(Relaxed));
     Some(format!(
-        "frame generation: {ours} of the engine's frames became {all} shown ({:.2} for one); the driver's status {:#x}; {} generated to each now",
+        "frame generation: {ours} of the engine's frames became {all} shown ({:.2} for one); the driver's status {:#x}; {} extra per frame in the last accepted options",
         all as f64 / ours.max(1) as f64,
         STATUS.load(Relaxed),
         generating(),
@@ -1143,23 +1149,43 @@ mod tests {
     }
 
     #[test]
+    fn applied_count_survives_rejection_and_cap_changes() {
+        let mut given = Given::OFF;
+        assert!(given.accepted(3, 1, abi::RESULT_OK));
+        assert_eq!(given.applied, 1);
+        assert!(!given.needs(3));
+        assert!(given.needs(2));
+        assert!(!given.accepted(2, 2, -1));
+        assert_eq!(given.applied, 1);
+        assert!(!given.needs(3));
+        assert!(!given.resized(-1));
+        assert!(given.needs(3));
+        assert_eq!(given.applied, 1);
+        assert!(given.accepted(3, 2, abi::RESULT_WARN_OUT_OF_VRAM));
+        assert_eq!(given.applied, 2);
+        assert!(!given.needs(3));
+        assert!(given.resized(abi::RESULT_OK));
+        assert_eq!(given.applied, 0);
+    }
+
+    #[test]
     fn rejected_resize_preserves_the_last_accepted_options_until_present() {
         for count in 1..=3 {
             for next in 0..=3 {
                 let mut given = Given::OFF;
-                assert!(given.accepted(count, abi::RESULT_OK));
+                assert!(given.accepted(count, count, abi::RESULT_OK));
                 assert!(!given.needs(count));
                 assert!(!given.resized(-1));
-                assert!(given.on && given.count == count);
+                assert!(given.on() && given.applied == count);
                 assert!(given.needs(next));
-                assert!(!given.accepted(next, -1));
+                assert!(!given.accepted(next, next, -1));
                 assert!(given.needs(next));
-                assert!(given.on && given.count == count);
-                assert!(given.accepted(next, abi::RESULT_OK));
+                assert!(given.on() && given.applied == count);
+                assert!(given.accepted(next, next, abi::RESULT_OK));
                 assert!(!given.needs(next));
-                assert_eq!((given.on, given.count), (next != 0, next));
+                assert_eq!((given.on(), given.applied), (next != 0, next));
                 assert!(given.resized(abi::RESULT_WARN_OUT_OF_VRAM));
-                assert!(!given.needs(0) && !given.on);
+                assert!(!given.needs(0) && !given.on());
             }
         }
     }

@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* In hustler-pc's render/kept.rs, VODKA counts requests in each partition of the constant buffer cache and totals them when reporting.
 * In hustler-pc's render/space.rs, VODKA checks the backing of a buffer range in one part when it stays within a window step. It still checks each granule and the mappings across a seam.
 * Adapted [NotGomenesai's Darner PR #1196](https://git.gtahub.st/TrustNo1/Darner/pulls/1196) at [b11a3e68c25ef8ceb6cbe37df9f659be6d44079a](https://git.gtahub.st/TrustNo1/Darner/src/commit/b11a3e68c25ef8ceb6cbe37df9f659be6d44079a) under GPL-3.0-or-later. In hustler-pc's render/decode.rs, VODKA limits padding to read-only typed views. The clear test in render/views.rs checks both sides of the writable range.
 * Following [lixonik's command-line report](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340#issuecomment-1215771), VODKA moved the optional native startup dialog from bridge.rs to the graphical launcher's Windows platform code.

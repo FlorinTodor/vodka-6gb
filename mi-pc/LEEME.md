@@ -26,13 +26,13 @@ Cada una por zonas distintas, así que la comparación es orientativa. Todas con
 
 ## Qué se sabe de los tirones
 
-Las rachas coinciden con que el juego pida más memoria gráfica de la que Windows le deja, unos 5,05 GB de los 6. En las partidas largas pasa al cabo de un rato: en la última, 2 por minuto durante 80 minutos y 13 después. Llenando la gráfica a propósito salen igual en producción y en DEV.
+Las rachas coinciden con que el juego pida más memoria gráfica de la que Windows le deja, unos 5,05 GB de los 6. En las partidas largas pasa al cabo de un rato: en la última, 2 por minuto durante 80 minutos y 13 después. Llenando la gráfica a propósito salen igual en producción, en DEV y en la Continued oficial 1.1.2 Beta 2.
 
 ## Descartado, para no repetirlo
 
 - **DLSS INT8:** de 2 a 6 % más lento.
 - **DLSS Equilibrado:** 6 % más lento y apenas se nota.
-- **PGO:** la compilación se atasca al enlazar.
+- **PGO:** la compilación propia se atasca al enlazar. La oficial, que sí lo lleva, da un 2 % más en el centro y nada en carretera.
 - **`LARP_COPY_SLAB_BUDGET`:** sin efecto.
 - **Cerrar programas de fondo:** no da más FPS en este PC.
 
@@ -45,6 +45,7 @@ Las rachas coinciden con que el juego pida más memoria gráfica de la que Windo
 | `herramientas/analizar.py` | Resume FPS, tirones y memoria de una grabación |
 | `herramientas/banco2.py` | Prueba automática en una ruta fija, sin usar partidas |
 | `herramientas/resultados.py` | Tabla con los resultados de esas pruebas |
+| `herramientas/comparar-versiones.sh` | Una pasada de producción, DEV o la oficial, normal o con la gráfica llena |
 | `launcher/enlazar-launcher.ps1` | Enlaza la entrada de Americas Launcher con este repositorio |
 | `launcher/anadir-desarrollo.ps1` | Añade la entrada «Vodka 6GB DEV» |
 

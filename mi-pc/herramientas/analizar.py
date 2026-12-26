@@ -5,12 +5,12 @@ for path in sys.argv[1:]:
     f, h, vr, err = [], [], [], []
     for l in open(path, encoding='utf-8', errors='replace'):
         l = re.sub(r'\x1b?\[[0-9;]*m', '', l)
-        if m := re.search(r'host: ([\d.]+) fps.*?, (\d+) draws', l): f.append((l[11:19], float(m[1]), int(m[2])))
-        if m := re.search(r'hitch: .*?dt_ms=([\d.]+)', l): h.append((l[11:19], float(m[1])))
+        if m := re.search(r'host: ([\d.]+) fps.*?, (\d+) draws', l): f.append((l[:19], float(m[1]), int(m[2])))
+        if m := re.search(r'hitch: .*?dt_ms=([\d.]+)', l): h.append((l[:19], float(m[1])))
         if m := re.search(r'\blocal_mb=Some\((\d+)\)', l): vr.append(int(m[1]))
         if 'ERROR' in l[:60] or 'panicked' in l or 'device removed' in l: err.append(l.strip()[:200])
     g = [x for x in f if x[2] > 1500]; v = [x[1] for x in g]
-    print(f'\n## {os.path.basename(path)}: {len(g) * 5 / 60:.0f} min de juego ({f[0][0] if f else "-"} a {f[-1][0] if f else "-"} UTC)')
+    print(f'\n## {os.path.basename(path)}: {len(g) * 5 / 60:.0f} min de juego ({f[0][0][11:] if f else "-"} a {f[-1][0][11:] if f else "-"} UTC)')
     if not v: continue
     print(f'FPS reales: media {sum(v)/len(v):.1f}  mediana {q(v,.5)}  peor 5% {q(v,.05)}  peor 1% {q(v,.01)}  | <27: {100*sum(x<27 for x in v)/len(v):.0f}%  <24: {100*sum(x<24 for x in v)/len(v):.0f}%')
     for a, b in ((1500, 3000), (3000, 4500), (4500, 6000), (6000, 10**9)):

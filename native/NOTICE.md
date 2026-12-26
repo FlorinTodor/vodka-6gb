@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* Adapted [tikD1337's Darner PR #1237](https://git.gtahub.st/TrustNo1/Darner/pulls/1237) at [e3c3a52c8ab0b47fc9d4be765072500416adc971](https://git.gtahub.st/TrustNo1/Darner/src/commit/e3c3a52c8ab0b47fc9d4be765072500416adc971) under GPL-3.0-or-later. In hustler-pc's render/space.rs, VODKA indexes free ranges by size, reuses adjacent retired short addresses for aliases and kept copies, reserves space before heap creation and tests reuse. VODKA keeps its last-release check and now samples the release frame under the backing lock.
 * In hustler-pc's render/views.rs, VODKA checks persistent ray structure views in one pass. A test covers slot replacement, builds and returns before descriptor writes.
 * In hustler-pc's render/space.rs, VODKA tracks queued returns per heap and counts idle heaps once per retirement batch. A test covers repeated returns, spare heaps and reused heap numbers.
 * In hustler-pc's system/streamed.rs, VODKA processes retained page flags one word at a time. Tests in system/streamed_tests.rs cover partial reuse, word boundaries and stale returns.

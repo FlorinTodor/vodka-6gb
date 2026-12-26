@@ -12,21 +12,22 @@ Los mismos en producción y en DEV. Están en `ajustes/`: `settings.ini` va en l
 | Límite | 30 FPS reales |
 | Distancia de dibujado | 80 % |
 | Texturas | Un nivel por debajo del máximo |
-| Reserva de memoria del juego | 3000 MB, sin comprobar aún en una partida larga |
+| Reserva de memoria del juego | 3000 MB; en la primera partida no evitó los tirones |
 
 ## Partidas reales
 
-Cada una por zonas distintas, así que la comparación es orientativa. Todas con producción y 3400 MB de reserva.
+Cada una por zonas distintas, así que la comparación es orientativa. Todas con producción; las tres primeras con 3400 MB de reserva y la última con 3000.
 
 | Partida | Juego | FPS reales | Tirones por hora |
 |---|---|---|---|
 | 25-12, tarde: primeros ajustes | 48 min | 25,3 | 1499 |
 | 25-12, noche: ajustes actuales | 34 min | 26,3 | 582 |
 | 26-12, madrugada: ajustes actuales, sin programas de fondo | 91 min | 25,3 | 374 |
+| 26-12, tarde: reserva de 3000 MB | 52 min | 25,1 | 650 |
 
 ## Qué se sabe de los tirones
 
-Las rachas coinciden con que el juego pida más memoria gráfica de la que Windows le deja, unos 5,05 GB de los 6. En las partidas largas pasa al cabo de un rato: en la última, 2 por minuto durante 80 minutos y 13 después. Llenando la gráfica a propósito salen igual en producción, en DEV y en la Continued oficial 1.1.2 Beta 2.
+Las rachas coinciden con que el juego pida más memoria gráfica de la que Windows le deja, unos 5,05 GB de los 6. En las partidas largas pasa al cabo de un rato: en la de madrugada, 2 por minuto durante 80 minutos y 13 después. En la de 3000 MB, 174 tirones en los primeros 50 minutos y 389 en los 10 últimos. Llenando la gráfica a propósito salen igual en producción, en DEV y en la Continued oficial 1.1.2 Beta 2.
 
 ## Descartado, para no repetirlo
 

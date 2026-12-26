@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* In hustler-pc's render/files.rs, VODKA batches released file texture slots by frame. The tests in render/files_tests.rs check timing, release order and storage reuse.
 * In hustler-pc's render/views.rs, VODKA counts reused draw buffers by ring block and adds them to both diagnostic totals when reporting. The recorder tests read the combined count.
 * In hustler-pc's render/kept.rs, VODKA counts requests in each partition of the constant buffer cache and totals them when reporting.
 * In hustler-pc's render/space.rs, VODKA checks the backing of a buffer range in one part when it stays within a window step. It still checks each granule and the mappings across a seam.

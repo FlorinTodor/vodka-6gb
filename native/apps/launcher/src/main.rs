@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
+//! Opt-in Windows launcher. It never starts the default renderer or writes into the installation.
+use std::env;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const PROGRAM: &str = "game_scarlett_master.exe";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const TOOLS: [&str; 4] = [
+    "hustler.exe",
+    "hustler_game.dll",
+    "shadermaker.exe",
+    "packtool.exe",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Plan,
+    Prepare,
+    Play,
+}
+
+struct Session {
+    action: Action,
+    bin: PathBuf,
+    game: PathBuf,
+    root: PathBuf,
+    resolution: String,
+    nvidia: bool,
+    fetch: bool,
+    profile: bool,
+    warmup: bool,
+}
+
+fn child(exe: &Path, cwd: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(cwd);
+    for (key, _) in env::vars_os() {
+        if isolated(&key) {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
+
+fn isolated(key: &OsStr) -> bool {
+    let key = key.to_string_lossy().to_ascii_uppercase();
+    ["LARP_", "HUSTLER_", "VODKA_NATIVE_"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
+    let status = cmd
+        .status()
+        .map_err(|err| format!("Cannot start {:?}: {err}", cmd.get_program()))?;
+    if !status.success() {
+        return Err(format!("{:?} exited with {status}", cmd.get_program()).into());
+    }
+    Ok(())
+}
+
+fn digest(paths: &[PathBuf], extra: &[u8]) -> Result<String> {
+    let mut sum = blake3::Hasher::new();
+    sum.update(extra);
+    for path in paths {
+        let mut file = File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let size = file.metadata()?.len();
+        if size == 0 {
+            return Err(format!("{} is empty", path.display()).into());
+        }
+        sum.update(&size.to_le_bytes());
+        if io::copy(&mut file, &mut sum)? != size {
+            return Err("File changed during validation".into());
+        }
+    }
+    Ok(sum.finalize().to_hex().to_string())
+}
+
+fn lock(root: &Path) -> Result<File> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("session.lock"))?;
+    file.try_lock()
+        .map_err(|e| format!("Another native session may be running ({e})"))?;
+    Ok(file)
+}
+
+fn output_hash(dir: &Path) -> Result<String> {
+    digest(
+        &["larp.exe", "hustler_game.dll", "render.pack"].map(|f| dir.join(f)),
+        b"vodka-native-v1",
+    )
+}
+
+// Each preparation writes a new generation. This file is the only publication point.
+fn publish(root: &Path, id: &str, key: &str, output: &str) -> Result<()> {
+    let path = root.join("current.new");
+    fs::write(&path, format!("{id}\n{key}\n{output}\n"))?;
+    File::options().write(true).open(&path)?.sync_all()?;
+    fs::rename(path, root.join("current"))?;
+    Ok(())
+}
+
+fn selected(root: &Path, key: &str) -> Result<PathBuf> {
+    let note = fs::read_to_string(root.join("current")).map_err(|_| "Run native prepare first")?;
+    let mut lines = note.lines();
+    let id = lines.next().ok_or("Missing generation")?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || lines.next() != Some(key) {
+        return Err("Native inputs or settings changed. Run prepare again.".into());
+    }
+    let dir = root.join(id);
+    if lines.next() != Some(output_hash(&dir)?.as_str()) || lines.next().is_some() {
+        return Err("Native files are incomplete or damaged. Run prepare again.".into());
+    }
+    Ok(dir)
+}
+
+impl Session {
+    fn parse(args: &[String], bin: PathBuf, root: PathBuf) -> Result<Self> {
+        let [action, game, options @ ..] = args else {
+            return Err(USAGE.into());
+        };
+        let action = match action.as_str() {
+            "plan" => Action::Plan,
+            "prepare" => Action::Prepare,
+            "play" => Action::Play,
+            _ => return Err(USAGE.into()),
+        };
+        let mut resolution = None;
+        let mut profile = false;
+        let mut warmup = false;
+        let (mut nvidia, mut fetch) = (false, false);
+        let mut args = options.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            match arg {
+                "--fetch" if !fetch && action == Action::Prepare => fetch = true,
+                "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
+                "--nvidia" if !nvidia => nvidia = true,
+                "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
+                "--resolution" if resolution.is_none() => match args.next() {
+                    Some(
+                        value @ ("auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440"
+                        | "3840x2160"),
+                    ) => resolution = Some(value),
+                    _ => return Err(USAGE.into()),
+                },
+                _ => return Err(USAGE.into()),
+            }
+        }
+        if (profile && !nvidia) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
+            return Err(USAGE.into());
+        }
+        let game = fs::canonicalize(game)?;
+        Ok(Self {
+            action,
+            bin,
+            root,
+            game,
+            resolution: resolution.unwrap_or("auto").into(),
+            nvidia,
+            profile,
+            warmup,
+            fetch,
+        })
+    }
+
+    fn packages(&self) -> &'static [&'static str] {
+        if self.nvidia {
+            &["direct3d", "nvidia"]
+        } else {
+            &["direct3d"]
+        }
+    }
+
+    fn tool(&self, name: &str) -> Command {
+        child(&self.bin.join(name), &self.root)
+    }
+
+    fn runtime(&self, dir: &Path, check: bool) -> Command {
+        let mut cmd = child(&dir.join("larp.exe"), &self.root);
+        cmd.env("LARP_GAME_DIR", &self.game)
+            .env("LARP_DATA_DIR", self.root.join("data"))
+            .env("LARP_CACHE_DIR", self.root.join("cache"))
+            .env("LARP_NO_MODS", "1")
+            .env("LARP_DSTORAGE_CACHE_GB", "15")
+            .env("LARP_RESOLUTION", &self.resolution)
+            .arg("-skipToIIS");
+        if self.nvidia {
+            cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+        }
+        if self.warmup && !check {
+            cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
+        }
+        if check {
+            cmd.env("VODKA_NATIVE_VALIDATE", "1");
+        } else if self.profile {
+            cmd.env("VODKA_NATIVE_ALLOW_PROFILE", "1");
+        }
+        cmd
+    }
+
+    fn key(&self) -> Result<(String, String)> {
+        let settings = self
+            .tool("shadermaker.exe")
+            .arg("settings")
+            .arg(&self.game)
+            .arg("render.pack")
+            .output()?;
+        if !settings.status.success() || settings.stdout.is_empty() {
+            return Err(format!(
+                "Cannot query graphics settings. {}",
+                String::from_utf8_lossy(&settings.stderr)
+            )
+            .into());
+        }
+        let mut inputs = vec![self.game.join(PROGRAM), self.game.join("shaders.rpf")];
+        inputs.extend(TOOLS.map(|name| self.bin.join(name)));
+        // The adapter LUID identifies one device on this boot. Pass it to
+        // every worker and game process, but key persistent files by settings.
+        let text = std::str::from_utf8(&settings.stdout)?.trim();
+        let (adapter, options) = text.split_once(' ').ok_or("Missing graphics adapter")?;
+        if adapter.len() != 16
+            || !adapter.bytes().all(|b| b.is_ascii_hexdigit())
+            || options.is_empty()
+        {
+            return Err("Invalid graphics adapter or shader settings".into());
+        }
+        let mut extra = options.as_bytes().to_vec();
+        extra.push(self.nvidia.into());
+        Ok((digest(&inputs, &extra)?, adapter.to_owned()))
+    }
+
+    fn prepare(&self, key: &str, adapter: &str) -> Result<()> {
+        let id = format!(
+            "{:032x}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
+        let dir = self.root.join(&id);
+        fs::create_dir(&dir)?;
+        let sdk = self.root.join("sdk");
+        run(self
+            .tool("hustler.exe")
+            .arg("pc-program")
+            .arg(self.game.join(PROGRAM))
+            .arg(dir.join("larp.exe"))
+            .arg("d137"))?;
+        fs::copy(
+            self.bin.join("hustler_game.dll"),
+            dir.join("hustler_game.dll"),
+        )?;
+        for package in self.packages() {
+            if self.fetch {
+                run(self
+                    .tool("shadermaker.exe")
+                    .arg("fetch")
+                    .arg(&sdk)
+                    .arg(package))?;
+            }
+            run(self
+                .tool("shadermaker.exe")
+                .arg("stage")
+                .arg(&sdk)
+                .arg(&dir)
+                .arg(package))
+            .map_err(|e| format!("{e}. Install the pinned SDK files or use prepare --fetch."))?;
+        }
+        let pack = dir.join("render.pack");
+        run(self
+            .tool("shadermaker.exe")
+            .env("VODKA_NATIVE_ADAPTER", adapter)
+            .arg("make")
+            .arg(&self.game)
+            .arg(&pack)
+            .arg("--cache")
+            .arg(self.root.join("cache")))?;
+        // created.bin includes speculative pipelines with no usable plain shader.
+        // The native validator checks actual drawn.bin dependencies.
+        run(self.tool("packtool.exe").arg("check").arg(&pack))?;
+        run(self
+            .runtime(&dir, true)
+            .env("VODKA_NATIVE_ADAPTER", adapter))?;
+        let (new_key, new_adapter) = self.key()?;
+        if key != new_key || adapter != new_adapter {
+            return Err("Inputs changed during preparation. Retry prepare.".into());
+        }
+        publish(&self.root, &id, key, &output_hash(&dir)?)
+    }
+
+    fn execute(&self) -> Result<()> {
+        for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")]
+            .into_iter()
+            .chain(TOOLS.map(|f| self.bin.join(f)))
+        {
+            if !path.is_file() {
+                return Err(format!("Missing {}", path.display()).into());
+            }
+        }
+        if self.action == Action::Plan {
+            println!(
+                "Game folder: {}\nIsolated files: {}\nPackages: {:?}\nPlay: {:?}",
+                self.game.display(),
+                self.root.display(),
+                self.packages(),
+                self.runtime(&self.root.join("<generation>"), false)
+            );
+            return Ok(());
+        }
+        fs::create_dir_all(&self.root)?;
+        let _held = lock(&self.root)?;
+        let (key, adapter) = self.key()?;
+        if self.action == Action::Prepare {
+            return self.prepare(&key, &adapter);
+        }
+        let dir = selected(&self.root, &key)?;
+        for package in self.packages() {
+            run(self
+                .tool("shadermaker.exe")
+                .arg("has")
+                .arg(&dir)
+                .arg(package))
+            .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
+        }
+        let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
+        run(self
+            .runtime(&dir, false)
+            .env("VODKA_NATIVE_ADAPTER", adapter)
+            .stdout(log.try_clone()?)
+            .stderr(log))
+    }
+}
+
+fn start() -> Result<()> {
+    let bin = env::current_exe()?
+        .parent()
+        .ok_or("Missing executable directory")?
+        .to_path_buf();
+    let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?)
+        .join("VodkaContinued")
+        .join("Native");
+    let session = Session::parse(&env::args().skip(1).collect::<Vec<_>>(), bin, root)?;
+    session.execute()
+}
+
+fn main() -> ExitCode {
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!(
+                "{e}\nNative launch stopped. Start VODKA normally to use the default renderer."
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

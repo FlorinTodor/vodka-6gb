@@ -277,6 +277,7 @@ fn tell(o: &Opt) {
         }
         Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(value.map(|v| v.round() as u32)),
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
+        Target::FramePacing => crate::render::frames::evenly(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),

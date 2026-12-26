@@ -64,6 +64,10 @@ mod met;
 mod objects;
 mod on256;
 mod pace;
+// The normal renderer's, so that both show their pictures alike.
+#[path = "../../../../../crates/larp-gpu/src/frame/framepace.rs"]
+#[allow(dead_code)]
+mod framepace;
 pub mod pictures;
 mod present;
 pub(crate) mod dlss;

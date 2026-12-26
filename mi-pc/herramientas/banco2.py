@@ -1,10 +1,10 @@
-"""Banco de pruebas: python -I banco.py ETIQUETA PORT [CLAVE=VALOR ...]   (PORT: vodka | vodka-6gb). No usa partidas guardadas."""
+"""Banco de pruebas: python -I banco.py ETIQUETA PORT [CLAVE=VALOR ...]   (PORT: vodka | vodka-6gb | vodka-6gb-dev; RESERVA=MB cambia --stream-budget). No usa partidas guardadas."""
 import os,sys,subprocess,time,shutil
 la=os.environ['LOCALAPPDATA']; v=os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])),'virage')
 app=os.path.join(v,'app','virage-v0.7.3-win-x64')
 label,port,extra=sys.argv[1],sys.argv[2],[x for x in sys.argv[3:] if x not in('--probar','--captura')]
-if not {'--probar','--captura'}&set(sys.argv) and any(x in subprocess.run(['tasklist'],capture_output=True,text=True,errors='replace').stdout for x in('vodka.exe','vodka-6gb.exe','vodka-continued.exe','vodka-6gb-entreno.exe','vodka-6gb-pgo.exe')): sys.exit('Hay un juego abierto')
-root=os.path.join(la,port); exe=os.path.join(root,next((x[4:] for x in extra if x.startswith('EXE=')),port+'.exe')); extra=[x for x in extra if not x.startswith('EXE=')]
+if not {'--probar','--captura'}&set(sys.argv) and any(l.lower().startswith('vodka') for l in subprocess.run(['tasklist'],capture_output=True,text=True,errors='replace').stdout.splitlines()): sys.exit('Hay un juego abierto')
+root=os.path.join(la,port); exe=os.path.join(root,next((x[4:] for x in extra if x.startswith('EXE=')),port+'.exe')); reserva=next((x[8:] for x in extra if x.startswith('RESERVA=')),'3400'); extra=[x for x in extra if not x.startswith(('EXE=','RESERVA='))]
 env={k:x for k,x in os.environ.items() if not k.upper().startswith(('LARP_','VICTORY_'))}
 env.update(LARP_D3D12_BG_MODE='no-work',LARP_RESOLUTION='1920x1080',LARP_DSTORAGE_CACHE_GB='256',LARP_LAZY_PIPELINES='0',
   LARP_DLSS_PATH=root+r'\dlss',LARP_STREAMLINE_DIR=root+r'\streamline',LARP_FSR_PATH=root+r'\fsr',LARP_XESS_PATH=root+r'\xess',
@@ -68,7 +68,7 @@ if '--captura' in sys.argv: print(captura(os.path.join(v,'capturas',label+'.png'
 runs=os.path.join(v,'runs',label); os.makedirs(runs,exist_ok=True)
 cmd=[os.path.join(app,'virage.exe'),'--track','rtx2060','--executable',exe,'--game',os.environ['VODKA_JUEGO'],
  '--title-settings',ts,'--runs',runs,'--cache',os.path.join(root,'cache'),'--mods-dir',os.path.join(v,'mods'),
- '--env-prefix','LARP_','--startup-timeout','2400','--idle-timeout','600','--arg=--console','--arg=series-s','--arg=--stream-budget','--arg=3400']
+ '--env-prefix','LARP_','--startup-timeout','2400','--idle-timeout','600','--arg=--console','--arg=series-s','--arg=--stream-budget','--arg='+reserva]
 logf=os.path.join(v,'logs',label+'.txt'); fin=threading.Event(); threading.Thread(target=vigilar,args=(logf,os.path.getsize(logf) if os.path.exists(logf) else 0,label,exe,fin),daemon=True).start()
 t=time.time(); r=subprocess.run(cmd,cwd=app,env=env,stdout=open(os.path.join(v,'logs',label+'.txt'),'a',encoding='utf-8'),stderr=subprocess.STDOUT)
 fin.set(); print(label,'exit',r.returncode,'%.0f s'%(time.time()-t))

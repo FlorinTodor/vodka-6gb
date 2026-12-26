@@ -8,6 +8,7 @@ param(
     [string]$Nombre = 'Vodka 6GB',
     [string]$Url = 'https://github.com/FlorinTodor/vodka-6gb',
     [string]$Cpu = 'x86-64-v3',
+    [string]$Notas = 'Vodka 0.9.2 a medida para RTX 2060 de 6 GB. Cambios y pruebas en la carpeta mi-pc de GitHub.',
     [switch]$Esperar,
     [switch]$SinComprobarProcesos
 )
@@ -44,7 +45,7 @@ if ($ficha.Count -ne 1) { throw "No encuentro la ficha $id en runners.json." }
 $ficha[0].gitUrl = $Url
 $ficha[0].buildCommands = @("set `"RUSTFLAGS=-C target-cpu=$Cpu`"", 'cargo build --release --locked -p larp')
 $ficha[0].exe = 'target\release\vodka.exe'
-$ficha[0].notes = 'Vodka 0.9.2 a medida para RTX 2060 de 6 GB. Cambios y pruebas en la carpeta mi-pc de GitHub.'
+$ficha[0].notes = $Notas
 $nuevasFichas = ConvertTo-Json -InputObject $lista -Depth 20
 
 $sello = Get-Date -Format 'yyyyMMdd-HHmmss'

@@ -1,4 +1,17 @@
-> **Versión personal y no oficial** de Vodka 0.9.2 para una RTX 2060 de 6 GB. Cambios y medidas: [mi-pc/LEEME.md](mi-pc/LEEME.md).
+# Vodka 6GB
+
+![Vodka 6GB, producción](mi-pc/imagenes/produccion.png)
+
+Versión **personal y no oficial** de Vodka para una RTX 2060 de 6 GB. Cambios, ajustes y medidas: [mi-pc/LEEME.md](mi-pc/LEEME.md).
+
+| Rama | Para qué | Base |
+|---|---|---|
+| [`produccion`](../../tree/produccion) | Jugar: solo entra lo que ya está probado | Vodka 0.9.2 con 20 arreglos |
+| [`dev`](../../tree/dev) | Probar lo nuevo antes de pasarlo a producción | Vodka Continued 1.1.0 |
+
+---
+
+Lo que sigue es la documentación del proyecto original.
 
 # VODKA
 

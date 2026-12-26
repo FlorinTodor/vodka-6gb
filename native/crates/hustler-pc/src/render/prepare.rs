@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! Everything compiled before play (`docs/PC_RENDER.md`, "Pipelines before play").
@@ -99,6 +101,28 @@ impl Ready {
         });
         let of = compiled::name(of, &fading_in(folder).to_le_bytes());
         Ready { folder: folder.to_owned(), file: folder.join(format!("ready-{:016x}.bin", program as u64)), of }
+    }
+
+    /// A learned list grows during play. Only opt-in starts include its contents
+    /// in readiness. Keep the ordinary marker independent of this extra check.
+    fn with_learned(mut self, list: &Path) -> Self {
+        use std::io::Read;
+
+        let Ok(mut input) = std::fs::File::open(list) else { return self };
+        let mut tag = [0; 8];
+        let mut first = [0; 4];
+        if input.read_exact(&mut tag).is_err() || &tag != created::TAG || input.read_exact(&mut first).is_err() {
+            return self;
+        }
+        let len = u64::from(u32::from_le_bytes(first));
+        let mut hash = blake3::Hasher::new();
+        hash.update(&first);
+        if len == 0 || hash.update_reader(input).is_err() || hash.count() < 4 + len {
+            return self;
+        }
+        self.of = compiled::name(self.of, hash.finalize().as_bytes());
+        self.file.set_extension("learned.bin");
+        self
     }
 
     /// How long the list of what is kept is now.
@@ -314,7 +338,11 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
         let Some(dir) = program.parent() else { return };
         files.push(dir.join(r"D3D12\D3D12Core.dll"));
     }
-    let ready = Ready::new(&folder, &program, head, &files);
+    let mut ready = Ready::new(&folder, &program, head, &files);
+    if std::env::var("VODKA_NATIVE_WARMUP_LEARNED").as_deref() == Ok("1") {
+        // The existing worker already processes this list, including quad variants.
+        ready = ready.with_learned(&own_list(places));
+    }
     if let Some(place) = ready.is().filter(|p| amd == p.is_amd() && !(amd && collect::just_collected())) {
         if amd {
             return;

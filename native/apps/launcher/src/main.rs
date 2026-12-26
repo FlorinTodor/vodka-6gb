@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 //! Opt-in Windows launcher. It never starts the default renderer or writes into the installation.
 use std::env;
 use std::ffi::OsStr;
@@ -10,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -34,6 +36,7 @@ struct Session {
     nvidia: bool,
     fetch: bool,
     profile: bool,
+    warmup: bool,
 }
 
 fn child(exe: &Path, cwd: &Path) -> Command {
@@ -136,11 +139,13 @@ impl Session {
         };
         let mut resolution = None;
         let mut profile = false;
+        let mut warmup = false;
         let (mut nvidia, mut fetch) = (false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
+                "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--nvidia" if !nvidia => nvidia = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--resolution" if resolution.is_none() => match args.next() {
@@ -165,6 +170,7 @@ impl Session {
             resolution: resolution.unwrap_or("auto").into(),
             nvidia,
             profile,
+            warmup,
             fetch,
         })
     }
@@ -192,6 +198,9 @@ impl Session {
             .arg("-skipToIIS");
         if self.nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+        }
+        if self.warmup && !check {
+            cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
         }
         if check {
             cmd.env("VODKA_NATIVE_VALIDATE", "1");

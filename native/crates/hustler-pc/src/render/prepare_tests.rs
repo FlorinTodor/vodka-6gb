@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 use super::*;
@@ -6,6 +8,48 @@ use crate::render::compiled::tests::folder as test_folder;
 use crate::render::desc::Stage;
 use crate::render::pack::{name, tests::real};
 use crate::render::testgpu::Gpu;
+
+#[test]
+fn warmup_learned_rechecks_changed_lists_and_keeps_default_readiness() {
+    let dir = test_folder("ready-learned");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(compiled::LIST), [1; 64]).unwrap();
+    let list = dir.join("created.bin");
+    let regular = || Ready::new(&dir, Path::new("larp.exe"), b"driver", &[]);
+    let warm = || regular().with_learned(&list);
+    regular().say(None).unwrap();
+    assert!(warm().is().is_some());
+    let mut bytes = created::TAG.to_vec();
+    let add = |data: &mut Vec<u8>, id: u64| {
+        data.extend(11u32.to_le_bytes());
+        data.extend([1, 5]);
+        data.extend(id.to_le_bytes());
+        data.push(0);
+    };
+    add(&mut bytes, 42);
+    for len in [0, 8, 10, bytes.len() - 1] {
+        std::fs::write(&list, &bytes[..len]).unwrap();
+        assert_eq!(warm().file, regular().file);
+    }
+    std::fs::write(&list, &bytes).unwrap();
+    assert!(warm().is().is_none());
+    warm().say(None).unwrap();
+    std::fs::write(&list, &bytes).unwrap();
+    assert!(warm().is().is_some());
+    bytes[14] ^= 1;
+    std::fs::write(&list, &bytes).unwrap();
+    assert!(warm().is().is_none());
+    warm().say(None).unwrap();
+    add(&mut bytes, 77);
+    std::fs::write(&list, &bytes).unwrap();
+    assert!(warm().is().is_none());
+    warm().say(None).unwrap();
+    assert!(warm().is().is_some());
+    warm().no_longer();
+    assert!(warm().is().is_none());
+    assert!(regular().is().is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 /// The other process of [`another_process_compiles_what_is_missing`]: its folder.
 const OTHER: &str = "HUSTLER_TEST_COMPILES";

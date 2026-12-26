@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 use super::*;
 
 struct Folder(PathBuf);
@@ -45,6 +47,29 @@ fn no_implicit_download_or_launch() {
     assert!(prepare.fetch);
     assert_eq!(prepare.packages(), ["direct3d", "nvidia"]);
     assert_eq!(dir.session("play", &[]).unwrap().packages(), ["direct3d"]);
+}
+
+#[test]
+fn warmup_learned_is_explicit_and_only_for_play() {
+    let dir = Folder::new("learned");
+    let flag = "--warmup-learned";
+    let key = OsStr::new("VODKA_NATIVE_WARMUP_LEARNED");
+    assert!(isolated(key));
+    assert!(dir.session("prepare", &[flag]).is_err());
+    assert!(dir.session("play", &[flag, flag]).is_err());
+    let enabled = |action, flags: &[&str], check| {
+        dir.session(action, flags)
+            .unwrap()
+            .runtime(&dir.0, check)
+            .get_envs()
+            .any(|(k, v)| k == key && v == Some(OsStr::new("1")))
+    };
+    for action in ["plan", "play"] {
+        assert!(!enabled(action, &[], false));
+        assert!(enabled(action, &[flag], false));
+        assert!(enabled(action, &["--nvidia", flag], false));
+        assert!(!enabled(action, &[flag], true));
+    }
 }
 
 #[test]

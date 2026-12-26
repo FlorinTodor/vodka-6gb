@@ -353,12 +353,18 @@ struct Shown {
     turn: u32,
 }
 
+/// Different recorders usually take different blocks of the ring. Keep their
+/// counters on separate cache lines. Blocks can share a counter.
+#[derive(Default)]
+#[repr(align(64))]
+struct DrawBuffers(AtomicU64);
+
 #[derive(Default)]
 pub(crate) struct Counts {
     pub(crate) records: AtomicU64,
+    /// Buffers and transient views both exclude the fresh buffers counted in reused.
     buffers: AtomicU64,
-    #[cfg(test)]
-    pub(super) reused_buffers: AtomicU64,
+    reused: [DrawBuffers; 16],
     constants: AtomicU64,
     ours: AtomicU64,
     files: AtomicU64,
@@ -399,6 +405,23 @@ pub(crate) struct Counts {
     copied: AtomicU64,
     copied_bytes: AtomicU64,
     changed: AtomicU64,
+}
+
+impl Counts {
+    fn reuse(&self, slot: u32) {
+        let block = slot.wrapping_sub(RING) / BLOCK;
+        self.reused[block as usize % self.reused.len()].0.fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn reused_buffers(&self) -> u64 {
+        self.reused.iter().fold(0u64, |n, c| n.wrapping_add(c.0.load(Relaxed)))
+    }
+
+    /// Each reuse is both a buffer and a view for one draw. Sample it once for both totals.
+    fn view_totals(&self) -> (u64, u64) {
+        let reused = self.reused_buffers();
+        (self.buffers.load(Relaxed).wrapping_add(reused), self.transient.load(Relaxed).wrapping_add(reused))
+    }
 }
 
 /// A buffer decoded while resolving a single draw entry. Never stored in a table.
@@ -1281,10 +1304,7 @@ impl Views {
             return false;
         }
         let v = decoded.view;
-        self.counts.transient.fetch_add(1, Relaxed);
-        self.counts.buffers.fetch_add(1, Relaxed);
-        #[cfg(test)]
-        self.counts.reused_buffers.fetch_add(1, Relaxed);
+        self.counts.reuse(slot);
         self.back_draw(v.address, v.own_bytes());
         self.buffer(slot, &v);
         true
@@ -1698,6 +1718,7 @@ impl Views {
 
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;
+        let (buffers, transient) = c.view_totals();
         let mut n: Vec<(String, u64)> = self.nulls.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), *v)).collect();
         n.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         n.truncate(12);
@@ -1716,7 +1737,7 @@ impl Views {
             c.entries.load(Relaxed),
             c.same.load(Relaxed),
             c.given.load(Relaxed),
-            c.buffers.load(Relaxed),
+            buffers,
             c.constants.load(Relaxed),
             c.off.load(Relaxed),
             c.copied.load(Relaxed),
@@ -1731,7 +1752,7 @@ impl Views {
             c.bringing.load(Relaxed) as f64 / 1000.0,
             c.bringing_most.load(Relaxed) as f64 / 1000.0,
             c.samplers.load(Relaxed),
-            c.transient.load(Relaxed),
+            transient,
             c.loose.load(Relaxed),
             c.long.load(Relaxed),
             self.blocks.most.load(Relaxed),
@@ -1915,6 +1936,32 @@ mod tests {
     use crate::render::testgpu::Gpu;
 
     const NOTHING: Says = Says::Constant { address: 0, size: 0 };
+
+    #[test]
+    fn reused_draw_buffers_count_in_both_totals() {
+        let counts = Counts::default();
+        counts.buffers.store(7, Relaxed);
+        counts.transient.store(3, Relaxed);
+        let blocks = counts.reused.len() as u32;
+        std::thread::scope(|scope| {
+            for block in [0, 1, blocks, blocks + 1] {
+                let counts = &counts;
+                scope.spawn(move || {
+                    for offset in 0..BLOCK {
+                        counts.reuse(RING + block * BLOCK + offset);
+                    }
+                });
+            }
+        });
+        let n = u64::from(BLOCK) * 2;
+        assert_eq!(counts.reused[0].0.load(Relaxed), n);
+        assert_eq!(counts.reused[1].0.load(Relaxed), n);
+        assert_eq!(counts.view_totals(), (7 + 2 * n, 3 + 2 * n));
+        counts.reused[0].0.store(u64::MAX - n, Relaxed);
+        assert_eq!(counts.view_totals(), (6, 2));
+        counts.reuse(RING);
+        assert_eq!(counts.view_totals(), (7, 3));
+    }
 
     #[test]
     fn blocks_go_round_and_say_when_they_are_too_few() {

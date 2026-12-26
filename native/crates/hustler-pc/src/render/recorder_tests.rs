@@ -569,7 +569,7 @@ fn table_words_reuse_only_their_own_fresh_buffer() {
         let record = records::of_object(false, Name::of(object), Some(&desc), records::NOWHERE).unwrap();
         Cell { record: d.m.of(record) as u64, known: false, ..EMPTY }
     });
-    let reused = || d.r.views.counts.reused_buffers.load(Relaxed);
+    let reused = || d.r.views.counts.reused_buffers();
     for slot_entries in [vec![], vec![(TABLE_A, 0)]] {
         let plan = Plan { slot_entries, system: None, stages: Vec::new(), dwords: 0 };
         d.rec.tables[0][0] = Table { run: NONE, cells: entries.to_vec(), ..Table::default() };
@@ -601,7 +601,7 @@ fn only_a_fresh_draw_buffer_is_reused_for_its_slot() {
     let at = d.m.of(record) as u64;
     let cell = Cell { record: at, known: false, ..EMPTY };
     d.rec.tables[0][0] = Table { run: NONE, cells: vec![cell, cell], ..Table::default() };
-    let reused = || d.r.views.counts.reused_buffers.load(Relaxed);
+    let reused = || d.r.views.counts.reused_buffers();
     let before = reused();
     // SAFETY: the desk owns both entries and the buffer is live.
     unsafe {

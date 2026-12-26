@@ -70,9 +70,37 @@ const _: () = {
 const MODE_ON: u32 = 1;
 const MODE_OFF: u32 = 2;
 
+/// SDK `APIData_v2`: the frame generation markers, 176 bytes.
+#[repr(C)]
+struct ApiDataV2 {
+    size: u32,
+    version: u32,
+    flags: u32,
+    frame: u64,
+    reserved: [u64; 19],
+}
+const _: () = {
+    assert!(std::mem::size_of::<ApiDataV2>() == 176);
+    assert!(std::mem::offset_of!(ApiDataV2, size) == 0);
+    assert!(std::mem::offset_of!(ApiDataV2, version) == 4);
+    assert!(std::mem::offset_of!(ApiDataV2, flags) == 8);
+    assert!(std::mem::offset_of!(ApiDataV2, frame) == 16);
+};
+
+/// `APIData_v2::Flags` bits.
+const SIGNAL_FG_FRAME_TYPE: u32 = 1 << 2;
+const IS_INTERPOLATED_FRAME: u32 = 1 << 3;
+const SIGNAL_END_OF_FRAME: u32 = 1 << 5;
+
 impl ApiDataV1 {
     fn mode(mode: u32) -> ApiDataV1 {
         ApiDataV1 { size: 32, version: 1, mode, control: std::ptr::null(), control_len: 0, max_fps: 0 }
+    }
+}
+
+impl ApiDataV2 {
+    fn marker(flags: u32) -> ApiDataV2 {
+        ApiDataV2 { size: std::mem::size_of::<ApiDataV2>() as u32, version: 2, flags, frame: 0, reserved: [0; 19] }
     }
 }
 
@@ -101,6 +129,16 @@ impl Api {
         unsafe {
             let vtbl = *(self.0 as *const *const Vtbl);
             ((*vtbl).update)(self.0, ptr.cast())
+        }
+    }
+
+    /// Sends an `APIData_v2` frame generation marker through the same entry point.
+    fn mark(&self, flags: u32) -> HRESULT {
+        let mut data = ApiDataV2::marker(flags);
+        // SAFETY: as `update`, with a v2 record the SDK header defines.
+        unsafe {
+            let vtbl = *(self.0 as *const *const Vtbl);
+            ((*vtbl).update)(self.0, (&mut data as *mut ApiDataV2).cast())
         }
     }
 }
@@ -300,6 +338,31 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
         return Err(format!("driver returned no IAmdExtAntiLagApi ({hr:?})"));
     }
     Ok(Api(out))
+}
+
+fn mark(flags: u32) {
+    if !wanted() || GIVEN.load(Relaxed) != MODE_ON {
+        return;
+    }
+    let Some(api) = api(false) else { return };
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let hr = api.mark(flags);
+    if hr != S_OK {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(?hr, flags, "Anti-Lag 2: the driver refused a frame generation marker (said once)"));
+    }
+}
+
+/// The title presents: its frame's work has been submitted (the SDK's
+/// `MarkEndOfFrameRendering`; needed with frame generation, harmless without).
+pub(crate) fn end_of_frame() {
+    mark(SIGNAL_END_OF_FRAME);
+}
+
+/// Just before one of frame generation's presents: whether its picture is a
+/// generated one (the SDK's `SetFrameGenFrameType`).
+pub(crate) fn frame_type(generated: bool) {
+    mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED_FRAME } else { 0 });
 }
 
 /// One game tick's start, on the title's update thread, before the tick
@@ -726,6 +789,18 @@ mod tests {
             status_for(wanted.load(Relaxed), Some(Ok(())), false, given.load(Relaxed), &refusal),
             ""
         );
+    }
+
+    #[test]
+    fn markers_are_the_sdk_bitfields() {
+        // unused0, unused1, signalFgFrameType, isInterpolatedFrame,
+        // signalGetUserInputIdx, signalEndOfFrameIdx: bits 0..5.
+        assert_eq!(SIGNAL_FG_FRAME_TYPE, 4);
+        assert_eq!(IS_INTERPOLATED_FRAME, 8);
+        assert_eq!(SIGNAL_END_OF_FRAME, 32);
+        let data = ApiDataV2::marker(SIGNAL_END_OF_FRAME);
+        assert_eq!(data.version, 2);
+        assert_eq!(data.flags, SIGNAL_END_OF_FRAME);
     }
 
     #[test]

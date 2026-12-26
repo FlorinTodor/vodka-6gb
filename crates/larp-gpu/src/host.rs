@@ -23937,6 +23937,9 @@ impl Host {
                 let called = std::time::Instant::now();
                 if xefg {
                     crate::xefg::before_present();
+                } else {
+                    // A real frame (frame generation's own presents mark theirs).
+                    crate::antilag::frame_type(false);
                 }
                 let reflex_frame = crate::reflex::presenting_frame();
                 let present_t0 = std::time::Instant::now();

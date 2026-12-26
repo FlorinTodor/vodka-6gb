@@ -2,7 +2,7 @@
 
 ## 1.1.1 - Fewer crashes with NVIDIA frame generation
 
-- **NVIDIA cards with DLSS frame generation** may crash less often. The driver could stop when two threads used new shaders for the first time at the same moment. Now they take turns. We could not reproduce the crash ourselves, so please tell us if it helps. Reported with careful tests by **DistaNn** ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_PSO_FIRST_BIND_LOCK=pso` brings back the earlier way.
+- **NVIDIA cards with DLSS frame generation** may crash less often. The driver could stop when two threads used the same new shader for the first time at the same moment. Now they take turns. We could not reproduce the crash ourselves, so please tell us if it helps. Reported with careful tests by **DistaNn** ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_PSO_FIRST_BIND_LOCK=pso` brings back the earlier way.
 - **Crash reports** now keep the part that matters: where the game crashed, and what every thread was doing when it froze.
 
 ## 1.1.0 - Help for full graphics cards, fixes from the community and crash reports

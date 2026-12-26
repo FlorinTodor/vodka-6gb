@@ -298,9 +298,15 @@ enum Console {
     SeriesS,
 }
 
+#[cfg(windows)]
+#[path = "../../../native/bridge.rs"]
+mod native_bridge;
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    #[cfg(windows)]
+    native_bridge::dispatch();
     let cli = Cli::try_parse();
     // The title's 32-bit graphics heap needs 185 MB in one piece below 4 GB.
     // Keep its place before the log's thread, the mods, the title's images

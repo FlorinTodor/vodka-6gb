@@ -281,6 +281,10 @@ You need Rust through rustup, Visual Studio Build Tools with the C++ workload an
 
 Details are in the [guide](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/docs/vodka-guide.md#build-from-source).
 
+### Optional native Windows runtime
+
+The [native build guide](native/README.md) covers the separate, opt-in Windows package based on [Hustler by CoinTosser and contributors](https://git.gtahub.st/skodar/CoinTosser/src/commit/9defafee4e0b46765a5570410f801e10ba3e9fa3). Pass `--native plan` and a game folder to preview a launch. Starting normally keeps the current renderer, settings and saves. See [credits, changes and licenses](native/NOTICE.md).
+
 ## Modified version
 
 This is a modified version of VODKA by skuza, which was at <https://git.gtahub.st/skuza/vodka> until the project shut down. ClemEsBot1 has modified it since 2026-12-22. This version is dated 2026-12-24. Its source and releases are at <https://git.gtahub.st/ClemEsBot1/vodka-continued>. It is not an official VODKA release, and the original project does not support it.

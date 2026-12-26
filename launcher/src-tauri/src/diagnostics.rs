@@ -1,4 +1,5 @@
 //! A local, opt-in report. Never send logs, paths or settings in the issue URL.
+mod evidence;
 mod redact;
 #[cfg(test)]
 mod tests;
@@ -31,7 +32,7 @@ const MAX_LINE_BYTES: usize = 4096;
 // The core's own last words, such as why the graphics device was removed.
 const FAILURE_LINE_BYTES: usize = 8 * 1024;
 const SOURCE_BYTES: usize = 12 * 1024;
-pub(crate) const REPORT_BYTES: usize = 48 * 1024;
+pub(crate) const REPORT_BYTES: usize = 60 * 1024;
 // A snapshot holds allow-listed choices only. Cap it anyway.
 const SNAPSHOT_BYTES: usize = 4 * 1024;
 // "-- attempt #4294967295 --" and its newline.
@@ -158,6 +159,7 @@ pub(crate) struct History {
     attempts: u32,
     latest: Option<Attempt>,
     failed: Option<Attempt>,
+    evidence: evidence::Evidence,
 }
 
 impl History {
@@ -231,6 +233,14 @@ impl History {
             self.crash = Some((attempt, crash.clone()));
         }
         for event in events {
+            // The title's crash reporter lists its own setup, 40 lines and
+            // more, right behind the crash.
+            if event.line.text.contains(" INFO title: BacktraceBreakpad:") {
+                continue;
+            }
+            if event.line.source == "stderr" {
+                self.evidence.record(attempt, &event.line.text);
+            }
             let lines = &mut self.lines[event.category as usize];
             if lines.len() == MAX_LINES {
                 lines.pop_front();
@@ -692,6 +702,9 @@ fn report(
             .unwrap_or("none")
     );
     history.append_attempts(&mut text, &scrub, &current);
+    if count > 0 {
+        history.evidence.append(&mut text, |line| scrub.line(line));
+    }
     history.append_logs(&mut text, &scrub, count);
     text.truncate(text.floor_char_boundary(REPORT_BYTES));
     text

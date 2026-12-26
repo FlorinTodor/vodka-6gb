@@ -13,8 +13,12 @@ const TEXELS: u64 = 1 << 27;
 /// t255: the view's texels are whole numbers, with a sign.
 const INTEGER: u32 = 1 << 31;
 const SIGNED: u32 = 1 << 30;
-/// Bytes a typed view shows past its last element, as on the console (whose buffers end on whole pages; the sky's tile lists read there).
-const SLACK: u64 = 4096;
+/// The sky's tile lists read past the end of a typed view. Limit that padding to reads so a clear cannot overwrite the next buffer.
+/// Adapted from [Darner #1196](https://git.gtahub.st/TrustNo1/Darner/pulls/1196) by NotGomenesai (GPL-3.0-or-later).
+fn padding_texels(texel: u32, unordered: bool) -> u64 {
+    let bytes = if unordered { 0 } else { 4096 };
+    u64::from(bytes / texel)
+}
 
 /// Bytes of a texel, for the formats buffers are read in (0: none of them).
 pub(crate) fn texel_bytes(format: u32) -> u32 {
@@ -143,11 +147,11 @@ pub(crate) struct BufferView {
 }
 
 impl BufferView {
-    /// The bytes of them that are the title's view (a typed one shows some more).
+    /// Bytes in the title's view, excluding any extra texels exposed for reads.
     pub(crate) fn own_bytes(&self) -> u64 {
         match self.form {
             Form::Raw => self.bytes(),
-            Form::Typed { texel, .. } => self.bytes().saturating_sub(SLACK / u64::from(texel) * u64::from(texel)).max(u64::from(texel)),
+            Form::Typed { texel, .. } => self.bytes().saturating_sub(padding_texels(texel, self.unordered) * u64::from(texel)).max(u64::from(texel)),
         }
     }
     /// The bytes the card may read or write through it.
@@ -225,7 +229,7 @@ pub(crate) fn buffer(words: &[u32; 10], unordered: bool, memory: u64) -> Result<
         unordered,
         form: Form::Typed { format, texel },
         address: start,
-        count: (count + SLACK / u64::from(texel)).min(TEXELS) as u32,
+        count: (count + padding_texels(texel, unordered)).min(TEXELS) as u32,
         shift: 0,
         stride: texel | number_kind(format),
     })
@@ -341,6 +345,19 @@ mod tests {
         // Typeless texels of 32-bit channels are read as decimals (the bits are the same).
         assert_eq!(buffer(&srv(1, 0, 1, 0, 0), false, 0x1000).unwrap().form, Form::Typed { format: 2, texel: 16 });
         assert_eq!(buffer(&srv(71, 0, 1, 0, 0), false, 0x1000), Err(Why::Format));
+    }
+
+    #[test]
+    fn typed_padding_is_limited_to_read_only_views() {
+        for (format, bytes) in [(62, 1), (57, 2), (42, 4), (17, 8), (7, 12), (3, 16)] {
+            let write = buffer(&uav(format, 3, 256, 0, 0), true, 0x3000).unwrap();
+            let read = buffer(&srv(format, 3, 256, 0, 0), false, 0x3000).unwrap();
+            let start = 0x3000 + 3 * bytes;
+            assert_eq!((write.address, write.count, write.bytes(), write.own_bytes()), (start, 256, 256 * bytes, 256 * bytes));
+            assert_eq!((read.address, read.count, read.own_bytes()), (start, 256 + (4096 / bytes) as u32, 256 * bytes));
+        }
+        let capped = buffer(&uav(42, 0, u32::MAX, 0, 0), true, 0x1000).unwrap();
+        assert_eq!((u64::from(capped.count), capped.own_bytes()), (TEXELS, TEXELS * 4));
     }
 
     #[test]

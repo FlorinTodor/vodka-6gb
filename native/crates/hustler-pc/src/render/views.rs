@@ -1996,6 +1996,35 @@ mod tests {
         println!("{}", v.line());
     }
 
+    /// Darner #1196. A typed clear must leave the bytes on both sides intact.
+    #[test]
+    fn a_typed_clear_stays_inside_the_view() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Arc::new(Space::new(&gpu.device).expect("space"));
+        let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
+        let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).expect("tables"));
+        let views = Views::new(&gpu.device, space.clone(), textures, tables, Files::new(&gpu.device).expect("the books")).expect("views");
+        let address = (9u64 << 30) + 0x1_0000;
+        space.hold(address, 65536).expect("held");
+        let (window, at) = space.place_of_any(address).expect("buffer");
+        let mut expected = vec![0xaa; 8192];
+        gpu.write_buffer(window, at, &expected);
+        // R32_UINT, starting at element 3, with 256 elements.
+        views.described_buffer(70, &[42, 1, 3, 0, 256, 0, 0, 0, 0, 0], true, address, &NOTHING, false);
+        gpu.run(|list| {
+            // SAFETY: both descriptors name the same backed range of this buffer. The heaps and window outlive the list.
+            unsafe {
+                list.SetDescriptorHeaps(&views.heaps());
+                list.ClearUnorderedAccessViewUint(views.card(70), views.plain.at(70), window, &[0; 4], &[]);
+            }
+        });
+        expected[12..12 + 1024].fill(0);
+        let actual = gpu.read_buffer(window, at, expected.len() as u64);
+        assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
     /// The engine keeps copies of a view's record for longer than what it is a view of, and the object's place has another one by then: a buffer in
     /// place of a depth texture's stencil took the card down, a buffer in place of a buffer would be shown as it.
     #[test]

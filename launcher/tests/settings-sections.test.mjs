@@ -821,6 +821,35 @@ test('the light crash details are offered only where the launcher can record the
   }
 })
 
+test('the renderer is a choice under Graphics on Windows only, and its messages name that place in every language', async () => {
+  const s = {
+    boot: {}, config: { launch: {} }, hdrSliderFields: [], settingValue: () => 'default',
+    unlockerRelevant: () => false, renderFieldByKey: key => `[${key}]`,
+  }
+  runHandlers(s, 'fields')
+  for (const [platform, shown] of [[undefined, true], [{ profile: true }, true], [{ profile: false }, false]]) {
+    s.boot.platform = platform
+    for (const filtering of [false, true]) assert.equal(s.fields(['renderer'], filtering).includes('[renderer]'), shown)
+  }
+  const field = launchFields.find(field => field.key === 'renderer')
+  const allowed = JSON.parse(rust('../src-tauri/src/config.rs').match(/RENDERERS: &\[&str\] = &(\[[^;]+\]);/)[1])
+  assert.deepEqual(field.choices.map(([value]) => value), allowed)
+  assert.ok(settingsSections([]).find(section => section.id === 'graphics').keys.includes('renderer'))
+  const { backendText } = await import('../src/backend-text.ts')
+  const native = rust('../src-tauri/src/process/native.rs').match(/"(The native renderer is missing[^"]+)"/)[1]
+  const backup = rust('../src-tauri/src/process/runner.rs').match(/"(Your saves could not be backed up[^"]+)"/)[1]
+  try {
+    for (const [lang] of LAUNCHER_LANGUAGES.filter(([code]) => code !== 'auto')) {
+      await setLanguage(lang)
+      const place = [t('Settings'), t('Graphics'), t('Renderer')].join(' → ')
+      for (const message of [backendText(native), backendText(`${backup}: The drive is full`)]) {
+        assert.ok(message.includes(place) && message.includes(t('Normal')), `${lang}: ${message}`)
+        assert.ok(lang === 'en' || message !== native && !message.startsWith(backup), lang)
+      }
+    }
+  } finally { await setLanguage('en') }
+})
+
 test('frame generation disclaimers render in the right inspector instead of inline in the left list', () => {
   const renderSrc = rust('../src/render.ts')
   const rowsSrc = rust('../src/pages/settings/rows.ts')

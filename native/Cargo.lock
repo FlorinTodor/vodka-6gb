@@ -607,6 +607,7 @@ name = "vodka-native"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "windows-sys",
 ]
 
 [[package]]

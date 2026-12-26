@@ -17,6 +17,13 @@ use crate::{Result, at, put};
 /// A file out of a package: its name there, where it goes below `bin`, and the SHA-256 of what it must be.
 struct Wanted(&'static str, &'static str, &'static str);
 
+impl Wanted {
+    /// A license: nothing runs without the others, everything without these.
+    fn is_text(&self) -> bool {
+        self.1.ends_with(".txt")
+    }
+}
+
 struct Package {
     /// What `MAKE.cmd` calls it.
     name: &'static str,
@@ -77,13 +84,20 @@ fn sha256(data: &[u8]) -> String {
 /// Whether all of package `name` is below `bin`. The Direct3D runtime has to be the very one: `larp.exe` says which it wants, and Windows
 /// starts no other. Require the reviewed versions for the optional NVIDIA files too.
 pub fn there(bin: &Path, name: &str) -> Result<bool> {
-    Ok(package(name)?.files.iter().all(|w| std::fs::read(bin.join(w.1)).is_ok_and(|data| sha256(&data) == w.2)))
+    Ok(package(name)?.files.iter().all(|w| match std::fs::read(bin.join(w.1)) {
+        Ok(data) => sha256(&data) == w.2,
+        Err(_) => w.is_text(),
+    }))
 }
 
 /// Stage only pinned dependencies and their licenses into a fresh generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
     for Wanted(_, relative, digest) in package(name)?.files {
         let path = source.join(relative);
+        // (An installation of VODKA's keeps some licenses elsewhere, or none beside files the player fetched.)
+        if relative.ends_with(".txt") && !path.exists() {
+            continue;
+        }
         let bytes = std::fs::read(&path).map_err(at(&path))?;
         if sha256(&bytes) != *digest {
             return Err(format!("{} is not the pinned file", path.display()));

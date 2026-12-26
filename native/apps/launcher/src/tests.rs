@@ -76,7 +76,7 @@ fn warmup_learned_is_explicit_and_only_for_play() {
 fn preview_does_not_write_and_uses_the_same_play_arguments() {
     let dir = Folder::new("preview");
     let args = ["--resolution", "1920x1080", "--nvidia"];
-    let plan = dir.session("plan", &args).unwrap();
+    let mut plan = dir.session("plan", &args).unwrap();
     assert!(plan.execute().is_err());
     for file in TOOLS.into_iter().chain([PROGRAM, "shaders.rpf"]) {
         fs::write(dir.0.join(file), b"fixture").unwrap();
@@ -174,4 +174,23 @@ fn the_game_folder_is_named_the_usual_way() {
     for other in [r"C:\Games", r"\\server\games", r"\\?\UNC\server\games", r"\\?\Volume{1}\games", "/games", ""] {
         assert_eq!(plain(other), Path::new(other));
     }
+}
+
+#[test]
+fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
+    for kept in ["LARP_RESOLUTION", "larp_console", "LARP_DATA_DIR", "LARP_MNK_BINDINGS", "LARP_OWNED"] {
+        assert!(is_launchers(kept.as_ref()), "{kept}");
+    }
+    for ours in ["LARP_PC_DLSS", "LARP_D3D12_BG_MODE", "LARP_CACHE_DIR", "LARP_GAME_DIR", "LARP_MODS_DIR", "HUSTLER_COLLECTS", "VODKA_NATIVE_ADAPTER", "PATH"] {
+        assert!(!is_launchers(ours.as_ref()), "{ours}");
+    }
+    let game = Folder::new("hosted");
+    let parse = |options: &[&str]| {
+        let args: Vec<_> = ["play", game.0.to_str().unwrap()].iter().chain(options).map(|a| a.to_string()).collect();
+        Session::parse(&args, env::temp_dir().join("installation").join("native"), env::temp_dir().join("root"))
+    };
+    let hosted = parse(&["--hosted"]).unwrap();
+    assert_eq!(hosted.sdk(), env::temp_dir().join("installation"));
+    assert_eq!(parse(&[]).unwrap().sdk(), env::temp_dir().join("root").join("sdk"));
+    assert!(parse(&["--hosted", "--hosted"]).is_err());
 }

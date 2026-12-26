@@ -10,9 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod family;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nVODKA's launcher adds --hosted: its variables stay, and Direct3D and NVIDIA files come from its installation.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -37,17 +40,25 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    /// Started by VODKA's launcher, with the player's settings in its variables.
+    hosted: bool,
 }
 
-fn child(exe: &Path, cwd: &Path) -> Command {
+fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(cwd);
     for (key, _) in env::vars_os() {
-        if isolated(&key) {
+        if isolated(&key) && !(hosted && is_launchers(&key)) {
             cmd.env_remove(key);
         }
     }
     cmd
+}
+
+/// What the player chose in VODKA's launcher. (Not what steers a renderer: those are other switches here.)
+fn is_launchers(key: &OsStr) -> bool {
+    let key = key.to_string_lossy().to_ascii_uppercase();
+    key.starts_with("LARP_") && !["LARP_PC_", "LARP_D3D12_", "LARP_CACHE_DIR", "LARP_GAME_DIR", "LARP_MODS_DIR"].iter().any(|p| key.starts_with(p))
 }
 
 fn isolated(key: &OsStr) -> bool {
@@ -150,13 +161,14 @@ impl Session {
         let mut resolution = None;
         let mut profile = false;
         let mut warmup = false;
-        let (mut nvidia, mut fetch) = (false, false);
+        let (mut nvidia, mut fetch, mut hosted) = (false, false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--nvidia" if !nvidia => nvidia = true,
+                "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--resolution" if resolution.is_none() => match args.next() {
                     Some(
@@ -168,7 +180,7 @@ impl Session {
                 _ => return Err(USAGE.into()),
             }
         }
-        if (profile && !nvidia) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
+        if (profile && !nvidia) || (hosted && fetch) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
             return Err(USAGE.into());
         }
         let game = plain(fs::canonicalize(game)?);
@@ -182,6 +194,7 @@ impl Session {
             profile,
             warmup,
             fetch,
+            hosted,
         })
     }
 
@@ -194,18 +207,42 @@ impl Session {
     }
 
     fn tool(&self, name: &str) -> Command {
-        child(&self.bin.join(name), &self.root)
+        let mut cmd = child(&self.bin.join(name), &self.root, false);
+        if self.hosted {
+            cmd.env("VODKA_NATIVE_PROGRESS", "1");
+        }
+        cmd
+    }
+
+    /// Where the files of Microsoft's and NVIDIA's are: VODKA's own installation has them in the same folders.
+    fn sdk(&self) -> PathBuf {
+        match self.bin.parent() {
+            Some(installation) if self.hosted => installation.to_path_buf(),
+            _ => self.root.join("sdk"),
+        }
+    }
+
+    fn has(&self, folder: &Path, package: &str) -> bool {
+        self.tool("shadermaker.exe").arg("has").arg(folder).arg(package).status().is_ok_and(|s| s.success())
     }
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
-        let mut cmd = child(&dir.join("larp.exe"), &self.root);
+        let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         cmd.env("LARP_GAME_DIR", &self.game)
-            .env("LARP_DATA_DIR", self.root.join("data"))
             .env("LARP_CACHE_DIR", self.root.join("cache"))
             .env("LARP_NO_MODS", "1")
-            .env("LARP_DSTORAGE_CACHE_GB", "15")
-            .env("LARP_RESOLUTION", &self.resolution)
             .arg("-skipToIIS");
+        // The launcher's choice where it made one.
+        let ours = [
+            ("LARP_DATA_DIR", self.root.join("data").into_os_string()),
+            ("LARP_DSTORAGE_CACHE_GB", "15".into()),
+            ("LARP_RESOLUTION", self.resolution.clone().into()),
+        ];
+        for (name, value) in ours {
+            if !self.hosted || env::var_os(name).is_none_or(|v| v.is_empty()) {
+                cmd.env(name, value);
+            }
+        }
         if self.nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
         }
@@ -258,7 +295,7 @@ impl Session {
         );
         let dir = self.root.join(&id);
         fs::create_dir(&dir)?;
-        let sdk = self.root.join("sdk");
+        let sdk = self.sdk();
         run(self
             .tool("hustler.exe")
             .arg("pc-program")
@@ -307,7 +344,7 @@ impl Session {
         publish(&self.root, &id, key, &output_hash(&dir)?)
     }
 
-    fn execute(&self) -> Result<()> {
+    fn execute(&mut self) -> Result<()> {
         for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")]
             .into_iter()
             .chain(TOOLS.map(|f| self.bin.join(f)))
@@ -328,11 +365,26 @@ impl Session {
         }
         fs::create_dir_all(&self.root)?;
         let _held = lock(&self.root)?;
+        #[cfg(windows)]
+        if self.hosted {
+            family::begin()?;
+        }
+        if self.hosted && self.nvidia && !self.has(&self.sdk(), "nvidia") {
+            println!("DLSS is off: the installation does not have the versions of DLSS and Streamline that this renderer was tested with.");
+            self.nvidia = false;
+        }
         let (key, adapter) = self.key()?;
         if self.action == Action::Prepare {
             return self.prepare(&key, &adapter);
         }
-        let dir = selected(&self.root, &key)?;
+        let dir = match selected(&self.root, &key) {
+            Err(why) if self.hosted => {
+                println!("{why} Preparing now.");
+                self.prepare(&key, &adapter)?;
+                selected(&self.root, &key)?
+            }
+            found => found?,
+        };
         for package in self.packages() {
             run(self
                 .tool("shadermaker.exe")
@@ -341,12 +393,19 @@ impl Session {
                 .arg(package))
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
         }
-        let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
-        run(self
-            .runtime(&dir, false)
-            .env("VODKA_NATIVE_ADAPTER", adapter)
-            .stdout(log.try_clone()?)
-            .stderr(log))
+        let mut game = self.runtime(&dir, false);
+        game.env("VODKA_NATIVE_ADAPTER", adapter);
+        // (The launcher reads along and keeps the log.)
+        if !self.hosted {
+            let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
+            game.stdout(log.try_clone()?).stderr(log);
+        }
+        let played = run(&mut game);
+        #[cfg(windows)]
+        if let Some(family) = family::ours() {
+            family.until_alone();
+        }
+        played
     }
 }
 
@@ -355,10 +414,14 @@ fn start() -> Result<()> {
         .parent()
         .ok_or("Missing executable directory")?
         .to_path_buf();
-    let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?)
-        .join("VodkaContinued")
-        .join("Native");
-    let session = Session::parse(&env::args().skip(1).collect::<Vec<_>>(), bin, root)?;
+    // VODKA's launcher keeps this beside its own shader cache, on the drive the player chose for that.
+    let root = match env::var_os("VODKA_NATIVE_ROOT") {
+        Some(root) if !root.is_empty() => PathBuf::from(root),
+        _ => PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?)
+            .join("VodkaContinued")
+            .join("Native"),
+    };
+    let mut session = Session::parse(&env::args().skip(1).collect::<Vec<_>>(), bin, root)?;
     session.execute()
 }
 

@@ -38,6 +38,7 @@ export interface Paths {
 
 export interface LaunchOptions {
   console: string
+  renderer: 'normal' | 'native'
   resolution: string
   skipIntro: boolean
   streamBudget: number | null

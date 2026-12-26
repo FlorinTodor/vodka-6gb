@@ -234,6 +234,11 @@ impl Runner {
         self.check_cancelled()?;
         let mut first = planned(&ctx, &config, &root, kind, false)?;
         self.check_cancelled()?;
+        #[cfg(windows)]
+        if kind == Kind::Play && native::chosen(&config, kind) {
+            crate::save_import::before_native(&config.paths.data_dir)
+                .context("Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.")?;
+        }
         let overrides = if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);
             Some(settings::save(&config.paths.data_dir, &changes)?)
@@ -628,7 +633,8 @@ impl Runner {
                     diagnostics.preparation.combined(line);
                 }
                 unknown_prepare |= unsupported_preparation(&lower);
-                if output.status.kind == Kind::Shaders {
+                // (The native renderer prepares before it plays, if that was not done.)
+                if output.status.kind == Kind::Shaders || line.text.starts_with("PROGRESS ") {
                     if let Some((done, total)) = progress(&line.text) {
                         output.status.done = Some(done);
                         output.status.total = Some(total);

@@ -18,6 +18,12 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'The console version the game’s graphics start from. Series X adds detail over Series S.',
     impact: { GPU: 2, VRAM: 3 },
   },
+  renderer: {
+    label: 'Renderer',
+    description:
+      'Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.',
+    tag: 'Experimental',
+  },
   upscaler: {
     label: 'Upscaling',
     description:

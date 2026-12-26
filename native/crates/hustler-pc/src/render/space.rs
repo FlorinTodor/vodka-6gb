@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 //! The title's address space on the card (`docs/PC_RENDER.md`, "Memory").
 //!
 //! The engine keeps one kind of address for the processor and the graphics chip, does arithmetic on it and stores it in views, tables and
@@ -781,6 +783,11 @@ impl Space {
         if let Some(s) = self.shown(address) {
             return address + len <= s.to;
         }
+        self.backed_in_window(address, len)
+    }
+
+    #[inline]
+    fn backed_in_window(&self, address: u64, len: u64) -> bool {
         Self::touched(address, len)
             .all(|(g, over)| self.granule(g) != 0 && (!over || self.also_before(g)))
     }
@@ -1362,12 +1369,39 @@ impl Space {
         Ok(Mapped { va: unsafe { resource.GetGPUVirtualAddress() }, cpu, resource, bytes: count * GRANULE, short })
     }
 
+    /// Resolve a backed view without checking the same address again for each result.
+    /// Return None exactly when backed() would require mapping.
+    /// Return its GPU address and a short address (zero when unavailable).
+    /// As in short(), an aligned high address may need a second mapping.
+    #[inline]
+    pub(super) fn known_bytes(&self, address: u64, len: u64) -> Option<(u64, u64)> {
+        if !Self::holds(address, len) {
+            return None;
+        }
+        let end = address + len;
+        if let Some(s) = self.shown(address) {
+            return (end <= s.to).then(|| (s.va + (address - s.from), 0));
+        }
+        if !self.backed_in_window(address, len) {
+            return None;
+        }
+        let va = self.window_at(address).map_or(0, |w| w.va + address % STEP);
+        let short = if address % 16 == 0 { self.window_short(address, len).unwrap_or(0) } else { 0 };
+        Some((va, short))
+    }
+
     /// An address below [`SHORT`] that means the same bytes: the address itself where it is one. `None`: they have none (the title's own
     /// memory shown in place has one address only, and the window over that shows nothing).
     pub(crate) fn short(&self, address: u64, len: u64) -> Option<u64> {
         if self.shown(address).is_some() {
             return None;
         }
+        self.window_short(address, len)
+    }
+
+    /// A short address for a view already known to use a window.
+    #[inline]
+    fn window_short(&self, address: u64, len: u64) -> Option<u64> {
         if address + len <= SHORT {
             return Some(address);
         }
@@ -1639,6 +1673,7 @@ mod tests {
             let (window, at) = space.place(short[n]).expect("a window");
             assert!(gpu.read_buffer(window, at, len) == all[n], "place {n}: other bytes at its short address");
             assert_eq!(space.short(address, len), Some(short[n]), "it stays the same");
+            assert_eq!(space.known_bytes(address, len), Some((space.va(address), short[n])));
         }
         // Another in the same granule shares it, found without the lock.
         {
@@ -1651,6 +1686,7 @@ mod tests {
         space.let_go(places[0].0, 256);
         (0..FRAMES + 1).for_each(|_| space.frame());
         assert_eq!(space.counts.second.load(Relaxed), 3);
+        assert_eq!(space.known_bytes(places[0].0, 256), None);
         let again = bytes_of(9, 256);
         assert_eq!(space.part(places[0].0 / STEP).unwrap().second[(places[0].0 % STEP / GRANULE) as usize].load(Relaxed), 0);
         let named = space.short(places[0].0, 256).expect("a short address");
@@ -1945,6 +1981,14 @@ mod tests {
         let (address, len) = (0x2ff3_0000u64, 216u64 << 17);
         // (What is read back begins inside a tile.)
         let cpu = space.arena(address, len, 40 << 17, (100 << 17) + 5000).expect("the arena");
+        for at in [address, address + GRANULE - 16, address + (41 << 17), address + len - 64] {
+            assert_eq!(space.known_bytes(at, 64), Some((space.va(at), space.short(at, 64).unwrap())));
+            assert_eq!(space.known_bytes(at + 4, 32), Some((space.va(at + 4), 0)));
+        }
+        assert_eq!(space.known_bytes(address, 0), Some((space.va(address), address)));
+        for (at, n) in [(address - 1, 1), (address + len - 16, 17), (0, 64), (u64::MAX - 31, 64)] {
+            assert_eq!(space.known_bytes(at, n), None);
+        }
         println!("{}", space.line());
         let bytes = bytes_of(77, 5_000_000);
         // SAFETY: inside the arena's mapping.
@@ -2173,6 +2217,8 @@ mod tests {
             // (A piece is opened as a whole, and of the other no more than the granules the bytes lie in. Shown are those, and no others.)
             let (more, end) = (space.is_shown(at + (4 << 20)), if n == 0 { 20 << 20 } else { (3 << 20) + 4 * GRANULE });
             assert_eq!((more, space.room(a), space.counts.by_address.load(Relaxed)), (false, at + end - a, n as u64));
+            assert_eq!(space.known_bytes(a, 200_000), Some((space.va(a), 0)));
+            assert_eq!(space.known_bytes(a, space.room(a) + 1), None);
             let bytes = bytes_of(n + 9, 200_000);
             // SAFETY: inside the committed run.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), a as *mut u8, bytes.len()) };

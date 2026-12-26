@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
@@ -48,7 +50,7 @@ use super::pipelines::{Made, Rectangles};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
 use super::programs::{Program, Programs};
 use super::rays::Rays;
-use super::records::Says;
+use super::records::{self, Says, Words};
 use super::resources::{self, Name, What};
 use super::slow;
 use super::space::{Space, Wants};
@@ -1390,9 +1392,13 @@ impl Recorder {
     /// Sees to it that memory stands behind bytes named by an address alone.
     fn reach(&self, who: &'static str, address: u64, len: u64) {
         if address != 0 && !self.r.space.backed(address, len) {
-            if let Err(why) = self.r.space.show(address, len, Wants::Always(who)) {
-                self.r.why_of(&format!("an address without memory: {}", why.split(" at ").next().unwrap_or(&why)), || why.clone());
-            }
+            self.show_missing(who, address, len);
+        }
+    }
+
+    fn show_missing(&self, who: &'static str, address: u64, len: u64) {
+        if let Err(why) = self.r.space.show(address, len, Wants::Always(who)) {
+            self.r.why_of(&format!("an address without memory: {}", why.split(" at ").next().unwrap_or(&why)), || why.clone());
         }
     }
 
@@ -1932,17 +1938,26 @@ impl Recorder {
         }
         // Made for this draw. Constants stand whole in their record.
         // SAFETY: the caller's: 32 bytes the engine wrote.
-        let constants = unsafe { Views::constants_at(record) };
+        let words = unsafe { get::<Words>(record as usize) };
+        let constants = records::constants_of(&words);
         let bytes = match constants {
             Some((address, size)) => Some((address, u64::from(size))),
-            // SAFETY: as above.
-            None => unsafe { r.views.raw_bytes(record) },
+            // SAFETY: the snapshot came from the engine, including its object slots.
+            None => unsafe { r.views.raw_bytes(&words) },
         };
         match bytes {
             Some((address, len)) => {
                 let address = r.space.title_address(address);
-                self.reach("a view of bytes", address, len);
-                let short = if address % 16 == 0 { r.space.short(address, len).map_or(0, short_word) } else { 0 };
+                let (short, known) = match r.space.known_bytes(address, len) {
+                    Some((va, short)) => (if short == 0 { 0 } else { short_word(short) }, Some(va)),
+                    None => {
+                        if address != 0 {
+                            self.show_missing("a view of bytes", address, len);
+                        }
+                        let short = if address % 16 == 0 { r.space.short(address, len).map_or(0, short_word) } else { 0 };
+                        (short, None)
+                    }
+                };
                 if short == 0 && constants.is_some() {
                     // SAFETY: bytes the card would read.
                     if let Some((va, short)) = unsafe { self.copy_constants(address, len as u32) } {
@@ -1950,7 +1965,7 @@ impl Recorder {
                     }
                     r.why_of("constants of a draw the programs cannot name", || format!("{len} bytes at {address:#x}"));
                 }
-                Cell { record, slot: NONE, short, va: r.space.va(address), known: true }
+                Cell { record, slot: NONE, short, va: known.unwrap_or_else(|| r.space.va(address)), known: true }
             }
             None => Cell { record, slot: NONE, short: 0, va: 0, known: true },
         }

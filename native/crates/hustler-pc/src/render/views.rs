@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 //! Every view the game's programs can ask for, by the number they ask with (`docs/PC_RENDER.md`, "Views").
@@ -1247,13 +1249,13 @@ impl Views {
         }
     }
 
-    /// The bytes a view made for one draw shows, if it is one of raw bytes for shaders to read: their address and number.
+    /// The raw bytes for a draw, from the same record snapshot used to check for constants.
     ///
     /// # Safety
-    /// As [`Self::record`].
-    pub(crate) unsafe fn raw_bytes(&self, record: u64) -> Option<(u64, u64)> {
-        // SAFETY: the caller's.
-        let (words, memory) = match unsafe { self.read(record) }? {
+    /// The record must come from the engine. Any nonzero object address
+    /// it names must still point to a readable engine object slot.
+    pub(super) unsafe fn raw_bytes(&self, record: &Words) -> Option<(u64, u64)> {
+        let (words, memory) = match records::read(&self.shapes, record)? {
             Says::Shader { resource, desc } => match resource.what()? {
                 What::Buffer { address, bytes } => (desc.unwrap_or_else(|| whole_buffer(bytes, false)), address),
                 What::Texture { .. } => return None,
@@ -1965,6 +1967,8 @@ mod tests {
             textures.of(object, &depth).expect("a texture").depth();
             // SAFETY: a record of the test's.
             unsafe { v.record(60, at) };
+            // SAFETY: a record of the test's with a live object.
+            assert_eq!(unsafe { v.raw_bytes(&record) }, None, "neither a texture nor a typed view exposes raw bytes");
             let shown = (v.shown(60).is_some(), v.va(60));
             assert_eq!(shown, if words == stencil { (true, 0) } else { (false, space.va(memory)) });
             textures.let_go(object, 0x5000_0000);
@@ -1978,7 +1982,7 @@ mod tests {
                 // SAFETY: as above.
                 unsafe {
                     v.record(60, at);
-                    assert_eq!((v.shown(60), v.va(60), v.raw_bytes(at), v.bytes_shown(at)), (None, 0, None, None));
+                    assert_eq!((v.shown(60), v.va(60), v.raw_bytes(&record), v.bytes_shown(at)), (None, 0, None, None));
                 }
             }
         }

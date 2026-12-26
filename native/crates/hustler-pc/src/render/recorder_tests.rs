@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Borrow the open command list for draws, dispatches and clears.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1200, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1200 at 0f4d17c9f8fa694a5bf61d8f36d48641ece94bb4
@@ -34,6 +35,16 @@ use super::super::resources::tests as api;
 use super::super::testgpu::Gpu;
 use super::super::textures::{DEPTH, TARGET, UNORDERED};
 use super::*;
+
+thread_local! {
+    pub(super) static LIST_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn without_list_clone(run: impl FnOnce()) {
+    let before = LIST_CLONES.with(|n| n.get());
+    run();
+    assert_eq!(LIST_CLONES.with(|n| n.get()), before, "the open command list should be borrowed");
+}
 
 #[test]
 fn barrier_storage_keeps_inbox_order_and_consumes_the_engine_block_once() {
@@ -876,7 +887,7 @@ fn reads(name: &str, flags: u32, code: Vec<u8>) -> bool {
     d.set(unordered, RESULTS);
 
     // SAFETY: the context is as the engine leaves it before a dispatch, and this is its thread.
-    unsafe { d.rec.dispatch([1, 1, 1], None) };
+    without_list_clone(|| unsafe { d.rec.dispatch([1, 1, 1], None) });
     // (Nothing is bound to the slot of entry 6, and the engine has no null for it here: zero.)
     let mut want = [1234, 12, 72, 52, 200, 211, 222, 80, 42, 9.25f32.to_bits(), 0.5f32.to_bits(), 10.5f32.to_bits(), 80, 0, 1, 71, 81, 9.25f32.to_bits()];
     assert_eq!(d.results(want.len()), want);
@@ -923,7 +934,7 @@ fn reads(name: &str, flags: u32, code: Vec<u8>) -> bool {
         d.set(constants + 8, 79u32);
         d.rec.dispatch([0; 3], Some(HIGH + 0x2000));
         assert_eq!(d.results(want.len()), want);
-        d.rec.dispatch([0; 3], Some(HIGH + 0x200c));
+        without_list_clone(|| d.rec.dispatch([0; 3], Some(HIGH + 0x200c)));
         want[0] = 79;
         assert_eq!(d.results(want.len()), want);
     }
@@ -1164,7 +1175,7 @@ fn draws_of_every_kind_make_the_picture_they_should() {
         d.set(at::SCISSOR, [0i32, 0, 16384, 16384]);
         d.set(at::PIPELINE, pipelines[0]);
         d.set(at::TOPOLOGY, engine::RECTANGLES);
-        d.rec.draw(Work::Vertices { count: 3, instances: 1, first: 0 });
+        without_list_clone(|| d.rec.draw(Work::Vertices { count: 3, instances: 1, first: 0 }));
         // The left half green, by four.
         d.set(at::PIPELINE, pipelines[1]);
         d.set(at::TOPOLOGY, engine::QUADS);
@@ -1180,7 +1191,7 @@ fn draws_of_every_kind_make_the_picture_they_should() {
         d.constants(1, ARENA + 0x80, 16);
         d.raise(engine::table_bits(0));
         rows(&d, 6, 8);
-        d.rec.draw(Work::Indirect { kind: 0, address: HIGH + 0x600 });
+        without_list_clone(|| d.rec.draw(Work::Indirect { kind: 0, address: HIGH + 0x600 }));
         // In two more only the second pixel of each four.
         d.set(at::QUAD_MASK, 0xffff_0000u64);
         rows(&d, 4, 6);
@@ -1409,7 +1420,7 @@ fn clears_copies_and_queries_do_what_the_engine_asks() {
     d.set(at::TARGET_COUNT, 2u32);
     d.set(at::DEPTH, deep);
     // SAFETY: the context's thread, as all below.
-    unsafe { d.rec.clear(3, true, true) };
+    unsafe { without_list_clone(|| d.rec.clear(3, true, true)) };
     assert_eq!(d.count(|c| &c.clears), 1);
     // Through that one nothing is cleared: neither the depth nor the stencil the draws below are tested against.
     put(of_depth + 0x84, 1f32);

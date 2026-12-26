@@ -337,9 +337,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
-  if (key === 'antilag2') {
+  if (key === 'anti_lag') {
     // A stale preference must always be switchable off.
-    if (settingValue('antilag2') === 'on') return { disabled: false }
+    if (settingValue('anti_lag') === 'on') return { disabled: false }
     if (!isAmdGpu()) return { disabled: true, offHint: t('AMD Anti-Lag 2 requires an AMD graphics card.') }
   }
   if (key === 'frame_warp' || key === 'frame_warp_reach') {

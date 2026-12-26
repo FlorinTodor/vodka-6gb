@@ -347,7 +347,7 @@ impl SettingsProfile {
         let before = self.settings.len();
         self.settings.retain(|key, value| {
             crate::settings::in_profiles(key)
-                && !((key == "raw_reflections" || key == "antilag2") && value == "off")
+                && !((key == "raw_reflections" || key == "anti_lag") && value == "off")
         });
         self.settings.len() != before
     }

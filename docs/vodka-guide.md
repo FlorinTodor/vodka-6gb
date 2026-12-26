@@ -159,6 +159,18 @@ Open **System → Health → PC recommendations** to check the page file, GPU se
 
 To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
 
+### Native renderer (experimental)
+
+**Settings → Graphics → Renderer** switches between **Normal** and **Native**. Native draws straight from the game's own data. In our city flight without DLSS it reached 65 instead of 60 FPS on an RTX 4070 SUPER that was told to use 8 GB, with about 0.2 GB more video memory. One PC and one route, so yours will differ.
+
+- **It needs** Windows 11 24H2, Resizable BAR and a card with mesh shaders and DXR 1.1. If something is missing, the launcher's log says what.
+- **It does not have** HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods yet.
+- **The first start takes long.** Native prepares its own shaders and then opens the game once to find out which ones it needs. Go through the menu and start the story. The game closes by itself, prepares the rest and opens again. Let that window finish: with **Play now** the game can stand still for a long time.
+- **Your saves and settings are the same** in both. The launcher copies the saves before native starts, if they changed since the last copy. You find the copies under **Saves**.
+- Its shaders and logs are in the folder `native` inside the shader cache folder.
+
+It comes from Hustler by CoinTosser and contributors and was brought here by Ibn_razzi ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)). See [its notes](../native/README.md).
+
 ### Crash reports
 
 At the first start, the launcher asks whether it may send a report when the game crashes. **Nothing is sent without a yes**, and closing the question counts as a no. Change the answer at any time under **Settings → Launcher → Send crash reports**. **Send a report** beside it sends one report by hand, with a few words of yours if you like.

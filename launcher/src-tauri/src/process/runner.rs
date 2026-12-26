@@ -441,6 +441,15 @@ impl Runner {
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
+        #[cfg(windows)]
+        if native::chosen(config, kind) {
+            let shown = std::cell::RefCell::new(&mut *output);
+            native::ensure_there(root, || {
+                shown.borrow_mut().message("Downloading the native renderer…");
+                crate::updater::fetch_native(root, &|_, _| {})
+            })?;
+            self.check_cancelled()?;
+        }
         if apply_truekeys_compat(
             &mut first,
             kind,

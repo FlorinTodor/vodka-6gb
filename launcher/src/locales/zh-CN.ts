@@ -586,6 +586,7 @@ export default {
   "Renderer": "渲染器",
   "Normal": "普通",
   "Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.": "原生模式直接使用游戏自身的数据绘制，可能提高 FPS。需要 Resizable BAR 和 Windows 11 24H2。HDR、Ray Reconstruction、Neural Rendering、FSR、XeSS 和模组暂不支持。启动前会备份你的存档。",
+  "Downloading the native renderer…": "正在下载原生渲染器…",
   "Before the native renderer": "原生渲染器启动前",
   "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.": "vodka-continued.exe 旁缺少原生渲染器。请重新解压完整的 vodka-continued-win64.zip，或在 设置 → 图形 → 渲染器 中选择“普通”。",
   "Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.": "无法备份你的存档，因此未启动原生渲染器。请在存档所在的驱动器上释放空间，或在 设置 → 图形 → 渲染器 中选择“普通”。",

@@ -601,6 +601,7 @@ export default {
   "Renderer": "Trình kết xuất",
   "Normal": "Thường",
   "Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.": "Chế độ gốc vẽ trực tiếp từ dữ liệu của trò chơi và có thể cho nhiều FPS hơn. Cần Resizable BAR và Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS và mod chưa hoạt động với chế độ này. Tệp lưu được sao lưu trước khi khởi động.",
+  "Downloading the native renderer…": "Đang tải trình kết xuất gốc…",
   "Before the native renderer": "Trước trình kết xuất gốc",
   "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.": "Thiếu trình kết xuất gốc bên cạnh vodka-continued.exe. Hãy giải nén lại toàn bộ vodka-continued-win64.zip hoặc chọn Thường trong Cài đặt → Đồ họa → Trình kết xuất.",
   "Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.": "Không thể sao lưu tệp lưu nên trình kết xuất gốc chưa được khởi động. Hãy giải phóng dung lượng trên ổ đĩa chứa chúng hoặc chọn Thường trong Cài đặt → Đồ họa → Trình kết xuất.",

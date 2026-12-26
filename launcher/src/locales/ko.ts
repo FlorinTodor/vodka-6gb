@@ -586,6 +586,7 @@ export default {
   "Renderer": "렌더러",
   "Normal": "일반",
   "Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.": "네이티브는 게임 자체의 데이터로 직접 그려 FPS가 높아질 수 있습니다. Resizable BAR와 Windows 11 24H2가 필요합니다. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS, 모드는 아직 작동하지 않습니다. 시작하기 전에 저장 파일을 백업합니다.",
+  "Downloading the native renderer…": "네이티브 렌더러 다운로드 중…",
   "Before the native renderer": "네이티브 렌더러 실행 전",
   "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.": "vodka-continued.exe 옆에 네이티브 렌더러가 없습니다. vodka-continued-win64.zip 전체를 다시 압축 해제하거나 설정 → 그래픽 → 렌더러에서 일반을 선택하세요.",
   "Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.": "저장 파일을 백업하지 못해 네이티브 렌더러를 시작하지 않았습니다. 해당 드라이브의 공간을 확보하거나 설정 → 그래픽 → 렌더러에서 일반을 선택하세요.",

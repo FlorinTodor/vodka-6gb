@@ -621,6 +621,7 @@ export default {
   "Renderer": "Renderizador",
   "Normal": "Normal",
   "Native draws straight from the game’s own data, which can give more FPS. It needs Resizable BAR and Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.": "O modo nativo desenha direto dos dados do jogo e pode dar mais FPS. Precisa de Resizable BAR e Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS e mods ainda não funcionam com ele. É feito um backup dos seus saves antes de iniciar.",
+  "Downloading the native renderer…": "Baixando o renderizador nativo…",
   "Before the native renderer": "Antes do renderizador nativo",
   "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.": "O renderizador nativo não está ao lado de vodka-continued.exe. Extraia novamente o arquivo vodka-continued-win64.zip completo ou escolha Normal em Configurações → Gráficos → Renderizador.",
   "Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.": "Não foi possível fazer backup dos seus saves, então o renderizador nativo não foi iniciado. Libere espaço na unidade deles ou escolha Normal em Configurações → Gráficos → Renderizador.",

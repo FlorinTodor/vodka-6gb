@@ -15,13 +15,18 @@ pub(super) fn chosen(config: &Config, kind: Kind) -> bool {
 }
 
 pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind) -> Result<Command> {
-    let exe = root.join(FOLDER).join(EXE);
-    ensure!(
-        exe.is_file(),
-        "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer."
-    );
     let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
-    Ok(command_for(&exe, normal, config, root, kind, nvidia))
+    Ok(command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia))
+}
+
+/// Fetches the native renderer if an update by an older launcher left it out.
+pub(super) fn ensure_there(root: &Path, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
+    if root.join(FOLDER).join(EXE).is_file() {
+        return Ok(());
+    }
+    fetch().context(
+        "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.",
+    )
 }
 
 fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind: Kind, nvidia: bool) -> Command {
@@ -106,8 +111,13 @@ mod tests {
         let mut config = config(temp.path());
         assert!(chosen(&config, Kind::Play) && chosen(&config, Kind::Shaders) && !chosen(&config, Kind::Profile));
         let normal = Command::new("normal");
-        let missing = command(&normal, &config, &temp.path().join("app"), Kind::Play).unwrap_err();
-        assert!(missing.to_string().contains("choose Normal"));
+        let root = temp.path().join("app");
+        let missing = ensure_there(&root, || anyhow::bail!("offline")).unwrap_err();
+        assert!(format!("{missing:#}").contains("choose Normal") && format!("{missing:#}").ends_with("offline"));
+        fs::create_dir_all(root.join(FOLDER)).unwrap();
+        fs::write(root.join(FOLDER).join(EXE), b"exe").unwrap();
+        ensure_there(&root, || unreachable!()).unwrap();
+        command(&normal, &config, &root, Kind::Play).unwrap();
         config.launch.renderer = "normal".into();
         assert!(!chosen(&config, Kind::Play));
         config.launch.renderer = "vulkan".into();

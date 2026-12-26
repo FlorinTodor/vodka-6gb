@@ -1689,9 +1689,9 @@ test('key capture records the virtual key of punctuation on any layout', () => {
 // Read them from the native source so a pattern here cannot drift from what is sent.
 function updaterProgress() {
   const updater = read('../src-tauri/src/updater.rs')
-  const lines = [...updater.matchAll(/emit_progress\(\s*app,\s*"(\w+)",\s*(?:format!\(\s*)?"([^"]+)"/g)]
+  const lines = [...updater.matchAll(/(?:emit_progress\(\s*app,|\btell\()\s*"(\w+)",\s*(?:format!\(\s*)?"([^"]+)"/g)]
     .map(([, stage, message]) => ({ stage, message }))
-  assert.equal(lines.length, [...updater.matchAll(/emit_progress\(\s*app\s*,/g)].length, 'unrecognized updater progress line')
+  assert.equal(lines.length, [...updater.matchAll(/(?:emit_progress\(\s*app\s*,|\btell\()\s*"/g)].length, 'unrecognized updater progress line')
   for (const stage of ['checking', 'downloading', 'verifying', 'installing', 'restarting']) {
     assert.ok(lines.some(line => line.stage === stage), 'no ' + stage + ' line found in updater.rs')
   }

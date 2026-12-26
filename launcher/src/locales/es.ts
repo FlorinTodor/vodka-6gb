@@ -315,6 +315,7 @@ export default {
   "Full resolution and more distant detail. For high-end cards.": "Resolución completa y más detalle a lo lejos. Para tarjetas de gama alta.",
   "Highest FPS for 8 GB GPUs. Softer image.": "Máximos FPS para GPU de 8 GB. Imagen menos nítida.",
   "Recommended for 8 GB": "Recomendado para 8 GB",
+  "Recommended for your CPU": "Recomendado para tu CPU",
   "Smooth FPS with clean visuals.": "Juego fluido con imagen clara.",
   "Best mix of sharpness and FPS.": "El mejor equilibrio entre nitidez y FPS.",
   "Full draw distance, crowds, and sharp upscaling.": "Distancia de dibujado y densidad de población máximas, con reescalado nítido.",

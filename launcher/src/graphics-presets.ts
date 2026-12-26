@@ -187,10 +187,14 @@ export function matchesPreset({ settings }: GraphicsPreset): boolean {
       key === 'frame_generation' || key === 'frame_generator' || settingValue(key) === value)
 }
 
-/** The tier that gives a card of up to 8 GB clearly more FPS and keeps the picture clean. */
-export function recommendedTier(): string | undefined {
+/** Where the Performance tier clearly helps and keeps the picture clean: cards of up
+ * to 8 GB, and processors of up to 12 threads (on 6 cores it made 74 instead of about 60 FPS). */
+export function recommendedTier(): { id: string, why: string } | undefined {
   const bytes = state.hardware?.vramBytes
-  return bytes != null && bytes > 0 && bytes < 8.5 * 2 ** 30 ? 'performance' : undefined
+  const threads = state.hardware?.logicalCores
+  if (bytes != null && bytes > 0 && bytes < 8.5 * 2 ** 30) return { id: 'performance', why: 'Recommended for 8 GB' }
+  if (threads != null && threads > 0 && threads <= 12) return { id: 'performance', why: 'Recommended for your CPU' }
+  return undefined
 }
 
 export function needsMoreVram(id: string): boolean {

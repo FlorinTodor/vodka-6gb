@@ -316,6 +316,7 @@ export default {
   "Full resolution and more distant detail. For high-end cards.": "フル解像度で遠くまで細かく表示します。ハイエンド GPU 向けです。",
   "Highest FPS for 8 GB GPUs. Softer image.": "8 GB の GPU で FPS を最優先。鮮明さはやや下がります。",
   "Recommended for 8 GB": "8 GB におすすめ",
+  "Recommended for your CPU": "お使いの CPU におすすめ",
   "Smooth FPS with clean visuals.": "滑らかな動きとクリアな映像。",
   "Best mix of sharpness and FPS.": "鮮明さと FPS のバランスが最適です。",
   "Full draw distance, crowds, and sharp upscaling.": "描画距離と群衆密度を最大にし、鮮明にアップスケールします。",

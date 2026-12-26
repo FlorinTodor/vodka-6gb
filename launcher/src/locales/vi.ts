@@ -302,6 +302,7 @@ export default {
   "Full resolution and more distant detail. For high-end cards.": "Độ phân giải đầy đủ và nhiều chi tiết ở xa hơn. Dành cho card cao cấp.",
   "Highest FPS for 8 GB GPUs. Softer image.": "FPS cao nhất cho GPU 8 GB. Hình ảnh mềm hơn.",
   "Recommended for 8 GB": "Khuyên dùng cho 8 GB",
+  "Recommended for your CPU": "Khuyên dùng cho CPU của bạn",
   "Smooth FPS with clean visuals.": "FPS mượt với hình ảnh sạch.",
   "Best mix of sharpness and FPS.": "Cân bằng tốt nhất giữa độ sắc nét và FPS.",
   "Full draw distance, crowds, and sharp upscaling.": "Tầm nhìn xa tối đa, đám đông và upscaling sắc nét.",

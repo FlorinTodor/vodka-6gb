@@ -316,6 +316,7 @@ export default {
   "Full resolution and more distant detail. For high-end cards.": "完整分辨率，远处细节更多。适合高端显卡。",
   "Highest FPS for 8 GB GPUs. Softer image.": "让 8 GB 显卡获得最高 FPS，画面稍显柔和。",
   "Recommended for 8 GB": "推荐用于 8 GB 显卡",
+  "Recommended for your CPU": "推荐用于您的处理器",
   "Smooth FPS with clean visuals.": "画面流畅清晰。",
   "Best mix of sharpness and FPS.": "兼顾清晰度与 FPS，平衡效果最佳。",
   "Full draw distance, crowds, and sharp upscaling.": "拉满绘制距离和人群密度，超分辨率画面清晰。",

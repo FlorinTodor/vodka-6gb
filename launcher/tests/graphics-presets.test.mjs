@@ -685,3 +685,15 @@ test('only cards of up to 8 GB get the recommendation, on the Performance tier',
   app.hardware.vramBytes = null
   assert.equal(tagged(), undefined)
 })
+
+test('processors of up to 12 threads get the recommendation too, and a small card names itself first', () => {
+  const app = fixture()
+  const why = () => app.renderGraphicsTop({}).match(/Recommended for (?:8 GB|your CPU)/)?.[0]
+  for (const [threads, text] of [[8, 'Recommended for your CPU'], [12, 'Recommended for your CPU'], [16, undefined], [24, undefined], [0, undefined]]) {
+    app.hardware.logicalCores = threads
+    assert.equal(why(), text, threads + ' threads')
+  }
+  app.hardware.logicalCores = 12
+  app.hardware.vramBytes = 8 * 2 ** 30
+  assert.equal(why(), 'Recommended for 8 GB')
+})

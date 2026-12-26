@@ -315,6 +315,7 @@ export default {
   "Full resolution and more distant detail. For high-end cards.": "Tam çözünürlük ve uzakta daha fazla ayrıntı. Üst düzey kartlar için.",
   "Highest FPS for 8 GB GPUs. Softer image.": "8 GB ekran kartlarında en yüksek FPS. Görüntü daha yumuşaktır.",
   "Recommended for 8 GB": "8 GB için önerilir",
+  "Recommended for your CPU": "İşlemciniz için önerilir",
   "Smooth FPS with clean visuals.": "Akıcı oyun ve net görüntü.",
   "Best mix of sharpness and FPS.": "Netlik ve FPS arasında en iyi denge.",
   "Full draw distance, crowds, and sharp upscaling.": "Tam çizim mesafesi, yoğun kalabalıklar ve net çözünürlük yükseltme.",

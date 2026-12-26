@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Take the smallest free short range directly after the tail fills.
 // VODKA Continued, 2026-12-26. Record each short alias owner for direct retirement.
 // VODKA Continued, 2026-12-26. Adapted from tikD1337, Darner #1237, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1237 at e3c3a52c8ab0b47fc9d4be765072500416adc971
@@ -184,23 +185,44 @@ impl ShortRanges {
 
     fn remove(&mut self, at: u32, len: u32) {
         self.by_size.remove(&(len, at));
+        self.clear_marks(at, len);
+    }
+
+    fn clear_marks(&mut self, at: u32, len: u32) {
         self.ends[at as usize] = 0;
         self.ends[(at + len - 1) as usize] = 0;
+    }
+
+    fn take_tail(&mut self, count: u32) -> Option<u32> {
+        let at = self.tail;
+        if count > self.ends.len() as u32 - at {
+            return None;
+        }
+        self.tail += count;
+        Some(at)
     }
 
     fn take(&mut self, count: u32) -> Option<u32> {
         if count == 0 {
             return None;
         }
-        let hole = self.by_size.range((count, 0)..).next().copied();
-        let remaining = self.ends.len() as u32 - self.tail;
-        if remaining >= count && hole.is_none_or(|(len, _)| remaining < len) {
-            let at = self.tail;
-            self.tail += count;
-            return Some(at);
+        if self.by_size.is_empty() {
+            return self.take_tail(count);
         }
-        let (len, at) = hole?;
-        self.remove(at, len);
+        let remaining = self.ends.len() as u32 - self.tail;
+        let (len, at) = if count == 1 && remaining == 0 {
+            // Every gap fits and there is no tail to beat it. Take the first in one tree walk.
+            self.by_size.pop_first()?
+        } else {
+            let hole = self.by_size.range((count, 0)..).next().copied();
+            if remaining >= count && hole.is_none_or(|(len, _)| remaining < len) {
+                return self.take_tail(count);
+            }
+            let best = hole?;
+            self.by_size.remove(&best);
+            best
+        };
+        self.clear_marks(at, len);
         if len > count {
             self.insert(at + count, len - count);
         }
@@ -2632,6 +2654,30 @@ mod tests {
             each.push(left_behind());
         }
         assert_eq!(each.last(), Some(&0), "of {} MiB so many stayed behind each time: {each:?}", BYTES >> 20);
+    }
+
+    #[test]
+    fn short_ranges_choose_the_shortest_gap_after_the_tail_fills() {
+        let mut free = ShortRanges::new(16);
+        assert_eq!(free.take(16), Some(0));
+        free.give(1, 4);
+        free.give(7, 2);
+        free.give(11, 2);
+        assert_eq!(free.take(0), None);
+        assert_eq!(free.take(1), Some(7));
+        assert_eq!(free.take(1), Some(8));
+        free.give(15, 1);
+        assert_eq!(free.take(1), Some(15));
+        assert_eq!(free.take(1), Some(11));
+        assert_eq!(free.take(1), Some(12));
+        assert_eq!(free.take(1), Some(1));
+        // The old end marks must not join these neighbors through a live slot.
+        free.give(0, 1);
+        free.give(5, 11);
+        assert_eq!(free.take(15), None);
+        free.give(1, 1);
+        assert_eq!(free.take(16), Some(0));
+        assert_eq!(free.take(1), None);
     }
 
     #[test]

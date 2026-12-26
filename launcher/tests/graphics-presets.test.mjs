@@ -163,8 +163,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
       assert.equal(batch.texture_detail, id === 'max-fps' ? '1 level down' : 'full')
       assert.equal(batch.upscaler_mode, mode)
       assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
-      assert.equal(batch.frame_generator, batch.upscaler)
-      assert.equal(batch.frame_generation, '2x')
+      for (const key of ['frame_generator', 'frame_generation']) assert.ok(!(key in batch), 'a preset leaves ' + key + ' alone')
       assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       assert.equal(app.config.launch.resolution, 'default')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
@@ -421,10 +420,14 @@ test('smart presets use Streamline and preserve neural rendering when choosing 2
       assert.equal(fg.settings.frame_generator, native || int8 ? 'dlss' : 'fsr', arch + mode)
       assert.equal(fg.settings.frame_generation, '2x')
       assert.equal(fg.launch.useMfgUnlocker, false)
-      app.applyGraphicsPreset('balanced')
+      app.applyPreset(fg)
       assert.equal(app.config.launch.useMfgUnlocker, false)
       assert.equal(app.values.neural_rendering, 'on')
       assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
+      app.config.launch.useMfgUnlocker = true
+      app.applyGraphicsPreset('balanced')
+      assert.equal(app.config.launch.useMfgUnlocker, true, 'a preset leaves the unlocker alone')
+      assert.equal(app.values.neural_rendering, 'on')
     }
   }
 })
@@ -684,6 +687,22 @@ test('only cards of up to 8 GB get the recommendation, on the Performance tier',
   app.hardwarePending = false
   app.hardware.vramBytes = null
   assert.equal(tagged(), undefined)
+})
+
+test('a custom mix saved by an earlier version still gives frame generation back', () => {
+  const app = fixture()
+  app.applyGraphicsPreset('quality')
+  const saved = app.customPreset()
+  Object.assign(saved.settings, { frame_generation: 'off', frame_generator: 'dlss' })
+  saved.launch.useMfgUnlocker = true
+  const next = fixture()
+  Object.assign(next, { config: app.config, values: { ...app.values } })
+  Object.assign(next.values, { frame_generation: '2x', frame_generator: 'fsr' })
+  next.localStorage = { getItem: () => JSON.stringify(saved), setItem() {} }
+  assert.equal(next.customPreset().settings.frame_generation, 'off')
+  assert.equal(next.customPreset().launch.useMfgUnlocker, true)
+  next.config.linux = { pins: { frame_generation: '2x' } }
+  assert.ok(!('frame_generation' in next.customPreset().settings))
 })
 
 test('processors of up to 12 threads get the recommendation too, and a small card names itself first', () => {

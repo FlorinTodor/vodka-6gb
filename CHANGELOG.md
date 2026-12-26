@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- **AMD cards no longer fill their video memory within a minute.** The crash protection from Beta 1 kept freed memory for good, up to 20 GB. It is off now, `LARP_HOLD_FREED=1` turns it on. Reported by **RandonBLu** ([#298](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/298)) and **branson** ([#370](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/370)), cause found by **some1sm**.
+- **AMD cards no longer fill their video memory within a minute.** The crash protection from Beta 1 kept freed memory for good, up to 20 GB. **Sinkleberg** found and fixed the cause ([#358](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/358)). The protection is off until AMD players confirm it, `LARP_HOLD_FREED=1` turns it on. Reported by **RandonBLu** ([#298](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/298)), **branson** ([#370](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/370)) and **some1sm**.
+- **NVIDIA cards with DLSS frame generation** should crash less often. The switch from Beta 2 (`LARP_D3D12_BG_MODE=commit`) is on by default now. With it, **DistaNn** played 46 minutes, after three crashes within minutes without it ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_D3D12_BG_MODE=default` turns it off.
+- **Graphics presets no longer turn on frame generation.** They leave it as you set it. It adds delay, and with DLSS it is part of our most reported crash.
+- **F9 counts only generated frames that were really shown**, also right after Alt-Tab.
 
 ## 1.1.2 Beta 2 - More FPS when the processor is the limit
 

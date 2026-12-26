@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1189 at 18b8039b881ef642452d74afca9466c6a7c3fb09
 // VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1188
 // hungryshark (HungrySharkNet) 47b2e34edfa63db19ad2d10a516eccb32961d7ed
@@ -105,6 +107,51 @@ fn root_words_match_each_parameter_only_in_the_current_signature_and_list() {
         assert!(!set.has(2, &words));
         assert!(!set.has(2, &words));
         assert!(set.has(0, &words));
+    }
+}
+
+#[test]
+fn table_word_keys_and_cursors_follow_each_special_group() {
+    let numbers = [(1, 0), (1, 3), (2, 1)];
+    let halves = [(1, 0), (1, 2)];
+    let first = WordsKey::new(false, &numbers[..2], &[]);
+    assert_ne!(first, WordsKey::new(false, &numbers[2..], &[]));
+    assert_ne!(first, WordsKey::new(true, &numbers[..2], &[]));
+    assert_ne!(first, WordsKey::new(false, &numbers[..2], &halves));
+    assert_eq!(WordsKey::new(false, &[], &[]), WordsKey::new(false, &numbers[..0], &halves[2..]));
+
+    let (mut n, mut h) = (&numbers[..2], &halves[..]);
+    let both: [_; 5] = std::array::from_fn(|e| (take_entry(&mut n, e as u32), take_entry(&mut h, e as u32)));
+    assert_eq!(both, [(true, true), (false, false), (false, true), (true, false), (false, false)]);
+}
+
+#[test]
+fn table_uploads_stay_inside_one_piece() {
+    let max = TABLE_LIMIT;
+    assert_eq!(upload_count(None, max as usize, None), Some(max));
+    assert_eq!(upload_count(None, max as usize + 1, None), None);
+    assert_eq!(upload_count(Some(0), 0, None), Some(UNSAID));
+    assert_eq!(upload_count(Some(1), 0, Some(max - 1)), Some(max));
+    assert_eq!(upload_count(Some(1), 0, Some(max)), None);
+    assert_eq!(upload_count(Some(0), 0, Some(u32::MAX)), None);
+    assert_eq!(upload_count(Some(u16::MAX), 0, None), None);
+}
+
+#[test]
+fn long_table_storage_handles_growth_up_to_one_piece() {
+    let mut short = [0; UNSAID as usize];
+    let mut long = Vec::new();
+    let limit = PIECE as usize / size_of::<u32>();
+    for count in [limit / 2 + 1, limit, 65, 3, limit] {
+        let before = long.as_ptr();
+        let capacity = long.capacity();
+        let words = table_words(count as u32, &mut short, &mut long);
+        assert_eq!(words.len(), count);
+        words.fill(count as u32);
+        assert!(long.capacity() <= limit);
+        if capacity != 0 {
+            assert_eq!(long.as_ptr(), before);
+        }
     }
 }
 
@@ -501,6 +548,25 @@ fn persistent(d: &Desk) {
         assert!(d.r.views.is_short(slot), "constants of the card's memory have a short address");
     }
     assert!(d.r.views.buffer(21, &bytes(HIGH + 0x500, 12)));
+}
+
+#[test]
+fn ready_table_words_change_with_the_numbered_entries() {
+    let Some(mut d) = Desk::new("table-word-groups", &[], &[]) else { return };
+    persistent(&d);
+    // Both 20 and 22 have short addresses. Each slot requires one of
+    // those entries to be a descriptor number instead.
+    let plan = Plan { slot_entries: vec![(TABLE_A, 0), (TABLE_B, 2)], system: None, stages: Vec::new(), dwords: 0 };
+    let layout = d.layout(3, &[], &[], &[]);
+    d.rec.tables[0][0] = Table { layout, run: 20, ..Table::default() };
+    // SAFETY: the layout, immutable plan and three persistent views live through these lookups.
+    let mut lookup = |slot| unsafe { d.rec.words(0, 0, slot, false, &plan, &[]).expect("table words") };
+    let first = lookup(TABLE_A);
+    assert_ne!(first, lookup(TABLE_B));
+    assert_eq!(first, lookup(TABLE_A));
+    assert_eq!(d.rec.tally.ready_copied, 2);
+    assert_eq!(d.rec.tally.table_words, 6);
+    d.quiet();
 }
 
 #[test]

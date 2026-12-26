@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1189 at 18b8039b881ef642452d74afca9466c6a7c3fb09
 // VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1188
 // hungryshark (HungrySharkNet) 47b2e34edfa63db19ad2d10a516eccb32961d7ed
@@ -65,6 +67,22 @@ const LOOKED: u64 = 4096;
 /// Entries of a table whose layout does not say how many it has.
 const UNSAID: u32 = 64;
 
+/// A staged table must fit in one allocation from Recorder::room.
+const TABLE_LIMIT: u32 = (PIECE / size_of::<u32>() as u64) as u32;
+
+/// Ready tables can omit their size. Include the last special entry even
+/// when a declared size is smaller, without overflowing the piece.
+fn upload_count(declared: Option<u16>, cells: usize, last: Option<u32>) -> Option<u32> {
+    let count = match declared {
+        Some(n) => {
+            let minimum = if n == 0 { UNSAID } else { u32::from(n) };
+            minimum.max(last.map_or(0, |e| e.saturating_add(1)))
+        }
+        None => u32::try_from(cells).ok()?,
+    };
+    (count <= TABLE_LIMIT).then_some(count)
+}
+
 /// Keep the usual table on the stack, including a ready table with no declared count.
 fn table_words<'a>(
     count: u32,
@@ -74,9 +92,45 @@ fn table_words<'a>(
     if count <= UNSAID {
         &mut short[..count as usize]
     } else {
-        long.resize(count as usize, 0);
+        let count = count as usize;
+        // Growing from just over half a piece to a full one must not
+        // double the capacity past the retention limit on every cycle.
+        if long.capacity() < count {
+            long.reserve_exact(count.next_power_of_two() - long.len());
+        }
+        long.resize(count, 0);
         long
     }
+}
+
+/// The plans live with their pipelines. A nonempty group is the entire
+/// sorted range for one slot in an immutable plan or stage. Its first
+/// entry identifies that range. Empty groups share the ordinary words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WordsKey {
+    numbers: usize,
+    halves: usize,
+    packed: bool,
+}
+
+impl WordsKey {
+    fn new(packed: bool, numbers: &[(u8, u32)], halves: &[(u8, u32)]) -> Self {
+        let group = |entries: &[(u8, u32)]| if entries.is_empty() { 0 } else { entries.as_ptr() as usize };
+        Self { numbers: group(numbers), halves: group(halves), packed }
+    }
+}
+
+/// Walk a sorted group in the same order as the table. Advance both
+/// groups at an overlap, even though a half view takes precedence.
+#[inline]
+fn take_entry(entries: &mut &[(u8, u32)], entry: u32) -> bool {
+    if let [(_, next), rest @ ..] = *entries
+        && *next == entry
+    {
+        *entries = rest;
+        return true;
+    }
+    false
 }
 
 /// A list of ours that is being recorded.
@@ -530,8 +584,8 @@ struct Table {
     cells: Vec<Cell>,
     /// A number no other content has (0: there is no table).
     stamp: u64,
-    /// Words written for it: whether with raw views' shifts, for whose special entries (a plan's address; 0: nobody's), and where.
-    words: Vec<(bool, usize, u64)>,
+    /// The special entries, raw shift mode and location of each set of words.
+    words: Vec<(WordsKey, u64)>,
 }
 
 /// What one kind of root arguments is set to in the list.
@@ -701,6 +755,7 @@ pub(crate) struct Recorder {
     object: usize,
     program: Option<(usize, Arc<Program>)>,
     runs: Runs,
+    word_scratch: Vec<u32>,
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
     copies: Map<Box<[u32]>, u32>,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
@@ -770,6 +825,7 @@ impl Recorder {
             object: 0,
             program: None,
             runs: Runs::default(),
+            word_scratch: Vec::new(),
             copies: Map::default(),
             went: 0,
             frame: 0,
@@ -1716,7 +1772,9 @@ impl Recorder {
         }
         for stage in &plan.stages {
             // SAFETY: the caller's.
-            unsafe { self.stage(list, pipe, n, &roots, plan, stage, quad) };
+            if unsafe { self.stage(list, pipe, n, &roots, plan, stage, quad) }.is_none() {
+                return false;
+            }
         }
         true
     }
@@ -1975,7 +2033,11 @@ impl Recorder {
     ///
     /// Most programs take a word with a short address as well as a slot's number. `plan` names the entries it takes as a number only, and
     /// `halves` those it wants shown another way: a table with such an entry gets words of its own.
-    unsafe fn words(&mut self, n: usize, i: usize, title_slot: u8, packed: bool, plan: &Plan, halves: &[(u8, u32)]) -> u64 {
+    unsafe fn words(&mut self, n: usize, i: usize, title_slot: u8, packed: bool, plan: &Plan, halves: &[(u8, u32)]) -> Option<u64> {
+        let run = self.tables[n][i].run;
+        if run != NONE && plan.slot_entries.is_empty() && halves.is_empty() {
+            return Some(Views::table(run, packed));
+        }
         let r = self.shared();
         let of_table = |all: &[(u8, u32)]| -> (usize, usize) {
             let from = all.partition_point(|&(s, _)| s < title_slot);
@@ -1983,6 +2045,9 @@ impl Recorder {
         };
         let ((s0, s1), (h0, h1)) = (of_table(&plan.slot_entries), of_table(halves));
         let (numbers, halves) = (&plan.slot_entries[s0..s1], &halves[h0..h1]);
+        if run != NONE && numbers.last().is_some_and(|&(_, e)| e >= TITLE - run) {
+            return why(r, "a ready table entry exceeds the view heap");
+        }
         if n == 1 {
             for &(_, e) in numbers {
                 // SAFETY: the caller's.
@@ -1990,66 +2055,78 @@ impl Recorder {
                 self.bring(slot);
             }
         }
-        let run = self.tables[n][i].run;
         let special = if run != NONE {
             !halves.is_empty() || numbers.iter().any(|&(_, e)| run + e < TITLE && r.views.is_short(r.views.of(run + e)))
         } else {
             !halves.is_empty() || !numbers.is_empty()
         };
         if run != NONE && !special {
-            return Views::table(run, packed);
+            return Some(Views::table(run, packed));
         }
-        let whose = if special { std::ptr::from_ref(plan) as usize ^ halves.as_ptr() as usize } else { 0 };
-        if let Some(&(.., at)) = self.tables[n][i].words.iter().find(|w| w.0 == packed && w.1 == whose) {
-            return at;
+        let key = WordsKey::new(packed, numbers, halves);
+        if let Some(&(_, at)) = self.tables[n][i].words.iter().find(|w| w.0 == key) {
+            return Some(at);
         }
         // SAFETY: the caller's.
         unsafe {
-            let last = numbers.last().into_iter().chain(halves.last()).map(|e| e.1 + 1).max().unwrap_or(0);
-            let count = if run != NONE {
-                self.tally.ready_copied += 1;
-                let said = u32::from(get::<u16>(self.tables[n][i].layout + 8));
-                if said == 0 { UNSAID.max(last) } else { said.max(last) }
-            } else {
-                self.tables[n][i].cells.len() as u32
+            let table = &self.tables[n][i];
+            let declared = (run != NONE).then(|| get::<u16>(table.layout + 8));
+            let last = numbers.last().into_iter().chain(halves.last()).map(|e| e.1).max();
+            let Some(count) = upload_count(declared, table.cells.len(), last) else {
+                return why(r, "a table of views exceeds one upload piece");
             };
+            self.tally.ready_copied += u64::from(run != NONE);
             // Resolve entries before reserving the table. A lookup can itself upload constants.
             let mut short = [0; UNSAID as usize];
-            let mut long = Vec::new();
+            let mut long = if count > UNSAID { std::mem::take(&mut self.word_scratch) } else { Vec::new() };
             let words = table_words(count, &mut short, &mut long);
-            for (entry, to) in words.iter_mut().enumerate() {
-                let e = entry as u32;
-                let c = self.cell(n, i, e);
-                *to = if halves.binary_search(&(title_slot, e)).is_ok() {
-                    let twin = self.ring_slots(1);
-                    if c.record != 0 && r.views.twin(twin, c.record) { r.views.slot_word(twin, packed) } else { r.views.slot_word(self.slot_of(n, i, e), packed) }
-                } else if numbers.binary_search(&(title_slot, e)).is_ok() {
-                    let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
-                    if let Some((va, size)) = copy {
-                        let slot = self.ring_slots(1);
-                        r.views.copied(slot, va, size);
-                        slot
+            if !special {
+                for (entry, to) in words.iter_mut().enumerate() {
+                    let e = entry as u32;
+                    let c = self.cell(n, i, e);
+                    *to = if c.short != 0 { c.short } else { r.views.word(self.slot_of(n, i, e), packed) };
+                }
+            } else {
+                let (mut numbers, mut halves) = (numbers, halves);
+                for (entry, to) in words.iter_mut().enumerate() {
+                    let e = entry as u32;
+                    let c = self.cell(n, i, e);
+                    let half = take_entry(&mut halves, e);
+                    let number = take_entry(&mut numbers, e);
+                    *to = if half {
+                        let twin = self.ring_slots(1);
+                        if c.record != 0 && r.views.twin(twin, c.record) { r.views.slot_word(twin, packed) } else { r.views.slot_word(self.slot_of(n, i, e), packed) }
+                    } else if number {
+                        let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
+                        if let Some((va, size)) = copy {
+                            let slot = self.ring_slots(1);
+                            r.views.copied(slot, va, size);
+                            slot
+                        } else {
+                            r.views.slot_word(self.slot_of(n, i, e), packed)
+                        }
+                    } else if c.short != 0 {
+                        c.short
                     } else {
-                        r.views.slot_word(self.slot_of(n, i, e), packed)
-                    }
-                } else if c.short != 0 {
-                    c.short
-                } else {
-                    let slot = self.slot_of(n, i, e);
-                    r.views.word(slot, packed)
-                };
+                        let slot = self.slot_of(n, i, e);
+                        r.views.word(slot, packed)
+                    };
+                }
             }
             let (at, to) = self.room(u64::from(count.max(1)) * 4, 16);
             std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
             self.tally.table_words += u64::from(count);
-            self.tables[n][i].words.push((packed, whose, at));
-            at
+            if count > UNSAID && long.capacity() <= TABLE_LIMIT as usize {
+                self.word_scratch = long;
+            }
+            self.tables[n][i].words.push((key, at));
+            Some(at)
         }
     }
 
     /// Sets what one program of a pipeline wants.
     #[expect(clippy::too_many_arguments, reason = "all of it is the draw's")]
-    unsafe fn stage(&mut self, list: &ID3D12GraphicsCommandList7, pipe: Pipe, n: usize, roots: &Roots, plan: &Plan, stage: &StagePlan, quad: u32) {
+    unsafe fn stage(&mut self, list: &ID3D12GraphicsCommandList7, pipe: Pipe, n: usize, roots: &Roots, plan: &Plan, stage: &StagePlan, quad: u32) -> Option<()> {
         let r = self.shared();
         let nothing = r.nothing.va;
         let (_, constants, shader, unordered) = pipe.values();
@@ -2123,13 +2200,13 @@ impl Recorder {
                 }
                 self.set(list, n, s.param, Kind::Views, r.views.sampler_card(s.first).ptr);
             }
-            let Some(w) = &stage.words else { return };
+            let Some(w) = &stage.words else { return Some(()) };
             let mut words = [0u32; 64];
             for &(i, from) in &w.from {
                 let word = match from {
                     Source::Constant { dword, .. } => ctx!(self, constants + 4 * dword as usize),
                     Source::Table { slot, packed } => match roots.table_at(slot) {
-                        Some(i) => (self.words(n, i, slot, packed, plan, &stage.halves) * 8) as u32,
+                        Some(i) => (self.words(n, i, slot, packed, plan, &stage.halves)? * 8) as u32,
                         None => {
                             r.why("a program wants a table the engine's layout does not have");
                             0
@@ -2155,7 +2232,7 @@ impl Recorder {
             match w.at {
                 WordsAt::Constants { param } => {
                     if self.sets[n].has(param, words) {
-                        return;
+                        return Some(());
                     }
                     if n == 0 {
                         list.SetGraphicsRoot32BitConstants(param, words.len() as u32, words.as_ptr().cast(), 0);
@@ -2170,6 +2247,7 @@ impl Recorder {
                 }
             }
         }
+        Some(())
     }
 
     /// The first of the slots with a run of views: the view's own where it is one, else copies in the ring. And the bits of

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The player's settings on a panel: where the choice stands, what a key does to it, and how it looks. What comes of a change is not done here:
 //! every key is answered with what is to be done ([`Act`]).
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ pub(super) enum Is {
     Does,
     /// An environment variable says it.
     Fixed { value: String, by: &'static str },
+    /// A status row, without actions or a save path.
+    Unavailable(&'static str),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -183,7 +186,7 @@ impl Menu {
                 self.said = Some((said, true));
                 None
             }
-            Is::Key(_) | Is::Does => None,
+            Is::Key(_) | Is::Does | Is::Unavailable(_) => None,
         }
     }
 
@@ -242,6 +245,7 @@ impl Menu {
                 Is::Key(key) => (key.clone(), VALUE),
                 Is::Does => ("Enter".into(), QUIET),
                 Is::Fixed { value, .. } => (value.clone(), QUIET),
+                Is::Unavailable(reason) => (reason.to_string(), WARN),
             };
             let room = ([25.6, y], [INSIDE - 24.4 - 1.5, HIGH]);
             p.words(room.0, room.1, value, How::of(if this && colour == QUIET { TEXT } else { colour }).at(Side::Right));
@@ -274,6 +278,7 @@ impl Menu {
         p.fill([0.0, y], [WIDTH, 2.0], HEAD);
         let keys = match item.map(|i| &i.is) {
             _ if self.listening => "Esc  as it was      Delete  no key",
+            Some(Is::Unavailable(_) | Is::Fixed { .. }) => "Up/Down  move      Tab  next page      Esc  close",
             Some(Is::Key(_)) => "Up/Down  move      Enter  another key      Tab  next page      Esc  close",
             Some(Is::Does) => "Up/Down  move      Enter  do it      Tab  next page      Esc  close",
             _ => "Up/Down  move      Left/Right  change      Tab  next page      Esc  close",
@@ -302,6 +307,23 @@ mod tests {
         let keys = vec![item("Jump", Is::Key("Space".into())), item("back", Is::Does), item("set", Is::Fixed { value: "on".into(), by: "LARP_SET" })];
         let many: Vec<Item> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"].into_iter().map(|k| one(k, 3)).collect();
         Menu::new(vec![Leaf { name: "Picture", items: many }, Leaf { name: "Keys", items: keys }])
+    }
+
+    #[test]
+    fn unavailable_settings_have_no_change_prompt_or_save_action() {
+        let now = Instant::now();
+        let status = item("Frame generation", Is::Unavailable("Unsupported"));
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![status, one("Scale", 3)] }]);
+        let page = menu.page();
+        assert!(page.text().contains(&"Unsupported"));
+        assert!(!page.text().iter().any(|s| s.contains("change") || *s == "‹" || *s == "›"));
+        for action in [Do::Left, Do::Right, Do::Enter] {
+            assert!(menu.act(action, now).is_empty());
+            assert_eq!(menu.due(now + RESTS), None);
+        }
+        assert!(menu.act(Do::Down, now).is_empty());
+        assert!(menu.act(Do::Right, now).is_empty());
+        assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "Scale", to: 1 }));
     }
 
     #[test]

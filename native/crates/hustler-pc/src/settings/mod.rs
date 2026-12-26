@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! What the player set (`docs/PC_SYSTEM.md`, "Settings"): `settings.ini` beside the saves, and what comes of it.
 //!
 //! An option is one of three kinds. Most are the engine's: fields of its own settings, for which the console's version has no menu. They go into
@@ -344,6 +345,7 @@ pub(crate) fn panel_scale() -> f32 {
 
 /// An option as a menu shows it.
 pub(crate) struct Shown {
+    pub(crate) unavailable: Option<crate::render::Unavailable>,
     pub(crate) def: &'static Setting,
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
@@ -352,15 +354,34 @@ pub(crate) struct Shown {
     pub(crate) fixed: Option<(String, &'static str)>,
 }
 
-/// All options that do something here and can be chosen while the game runs.
+/// Include read-only status for implemented NVIDIA features when unavailable.
+/// Keep unimplemented backends out of the list.
+fn blocked(target: Target) -> Option<crate::render::Unavailable> {
+    use crate::render::Unavailable::DlssOff;
+    match target {
+        Target::Upscaler => dlss::unavailable(),
+        Target::UpscalerScale => dlss::unavailable().or_else(|| dlss::switched_off().then_some(DlssOff)),
+        // Even with the upscaler off, the requested count affects Reflex.
+        // Leave the switch available so the player can turn it off too.
+        Target::FrameGeneration => streamline::unavailable().or_else(dlss::unavailable),
+        _ => None,
+    }
+}
+
 pub(crate) fn shown() -> Vec<Shown> {
     let guard = state();
-    let there = |o: &&Opt| !(o.def.at_launch() || o.def.ini_only() || idle(o.def));
-    let all = guard.iter().flat_map(|s| &s.opts).filter(there).map(|o| Shown {
-        def: o.def,
-        usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
-        pick: o.pick,
-        fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
+    let all = guard.iter().flat_map(|s| &s.opts).filter_map(|o| {
+        let unavailable = blocked(o.def.target);
+        if o.def.at_launch() || o.def.ini_only() || (unavailable.is_none() && idle(o.def)) {
+            return None;
+        }
+        Some(Shown {
+            unavailable,
+            def: o.def,
+            usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
+            pick: o.pick,
+            fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
+        })
     });
     all.collect()
 }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! The renderer: what draws the game's frame (`docs/PC_RENDER.md`).
@@ -73,6 +74,22 @@ pub(crate) mod streamline;
 #[allow(dead_code)]
 mod streamline_abi;
 mod listing;
+
+/// Short, path-free reasons for settings that cannot take effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    NotRequested,
+    MissingRuntime,
+    Unsupported,
+    UpdateDriver,
+    UpdateWindows,
+    Scheduling,
+    InitFailed,
+    NotReady,
+    DlssOff,
+    NoDlss,
+}
+
 mod looks;
 mod screen;
 mod sheet;

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! NVIDIA's DLSS in the place of the engine's own upscaler (`LARP_PC_DLSS=1` makes it ready; then the options `upscaler` and
 //! `upscaler_mode` say whether it is used, and at which size).
 //!
@@ -385,6 +386,23 @@ pub(crate) fn wanted() -> bool {
 
 /// It was made ready, and that did not work.
 static NOT_THERE: AtomicBool = AtomicBool::new(false);
+static REASON: OnceLock<super::Unavailable> = OnceLock::new();
+
+/// Opening F10 must not initialize NGX or commit the pending resolution.
+pub(crate) fn unavailable() -> Option<super::Unavailable> {
+    use super::Unavailable::*;
+    if !wanted() {
+        Some(NotRequested)
+    } else if NOT_THERE.load(Relaxed) {
+        Some(REASON.get().copied().unwrap_or(InitFailed))
+    } else {
+        ngx().is_none().then_some(NotReady)
+    }
+}
+
+pub(crate) fn switched_off() -> bool {
+    OFF.load(Relaxed)
+}
 
 /// Whether the options for it do something: it is asked for, and nothing has failed (so far).
 pub(crate) fn there() -> bool {
@@ -509,7 +527,9 @@ pub(crate) fn prepare() -> bool {
 }
 
 pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
-    let (module, core) = load_core()?;
+    let (module, core) = load_core().inspect_err(|_| {
+        let _ = REASON.set(super::Unavailable::MissingRuntime);
+    })?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
     let allocate = export(module, c"NVSDK_NGX_D3D12_AllocateParameters")?;
@@ -562,6 +582,7 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
     // SAFETY: the core's own, asked for above.
     unsafe { destroy(caps) };
     if there != Some(1) {
+        let _ = REASON.set(super::Unavailable::NoDlss);
         return Err(format!("not available ({there:?}, {why:?}); its model is looked for in {folder}"));
     }
     let preset = preset();

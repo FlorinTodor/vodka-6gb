@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9) and the player's settings (F10).
 //!
 //! A thread of its own has them. It hears the keys from the window, reads the pads while the menu is open, does what the player wants, and paints a
@@ -247,8 +248,28 @@ fn leaves() -> Vec<Leaf> {
     vec![leaf("Picture", Page::Picture), leaf("The engine's own", Page::Untested), controls::leaf()]
 }
 
+fn unavailable(why: render::Unavailable) -> (&'static str, &'static str) {
+    use render::Unavailable::*;
+    match why {
+        NotRequested => ("Not requested", "Prepare with --nvidia and launch with NVIDIA support to request DLSS and Streamline."),
+        MissingRuntime => ("Runtime missing", "Check the NVIDIA driver and native runtime files, then prepare again with --nvidia."),
+        Unsupported => ("Unsupported", "Streamline found no support for the required features on this adapter."),
+        UpdateDriver => ("Driver too old", "Streamline needs a newer graphics driver."),
+        UpdateWindows => ("OS too old", "Streamline needs a newer version of Windows."),
+        Scheduling => ("Scheduling off", "Streamline requires hardware-accelerated GPU scheduling in Windows."),
+        InitFailed => ("Startup failed", "The NVIDIA runtime could not start. Check the play log for details."),
+        NotReady => ("Not ready", "The renderer is still waiting for the NVIDIA runtime or display. Reopen settings to check again."),
+        DlssOff => ("DLSS off", "Select DLSS as the upscaler to use this option. Your preference is preserved."),
+        NoDlss => ("Unavailable", "NGX did not offer DLSS. Check the driver and installed DLSS model."),
+    }
+}
+
 fn item(o: &settings::Shown) -> Item {
     use larp_game::settings::When;
+    if let Some(why) = o.unavailable {
+        let (value, about) = unavailable(why);
+        return Item { key: o.def.key, label: o.def.label, about: about.into(), when: None, is: Is::Unavailable(value) };
+    }
     let is = match &o.fixed {
         Some((value, by)) => Is::Fixed { value: value.clone(), by },
         None => {
@@ -262,7 +283,12 @@ fn item(o: &settings::Shown) -> Item {
         When::Reset => Some("The engine makes its pictures anew for it, which takes a moment."),
         When::Start(_) => Some("It counts from the next start on."),
     };
-    Item { key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is }
+    let about = if o.def.target == larp_game::settings::Target::FrameGeneration && render::dlss::switched_off() {
+        "DLSS is off. The multiplier applies when DLSS returns. A choice above Off keeps Reflex on now."
+    } else {
+        o.def.about
+    };
+    Item { key: o.def.key, label: o.def.label, about: about.into(), when, is }
 }
 
 /// What the thread has.

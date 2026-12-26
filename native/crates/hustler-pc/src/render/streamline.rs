@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Keep accepted frame generation options on resize failure.
 //! NVIDIA Streamline: DLSS frame generation and Reflex, as larp-dilih 1.2.2 drives them (GPL-3.0; its way is Darner's).
 //!
@@ -126,6 +127,31 @@ static PROXIES: OnceLock<Proxies> = OnceLock::new();
 /// Why Streamline's frame generation is not there (empty before the start
 /// looked); set once.
 static MISSING: OnceLock<String> = OnceLock::new();
+static REASON: OnceLock<super::Unavailable> = OnceLock::new();
+
+fn failure(code: i32) -> super::Unavailable {
+    use super::Unavailable::*;
+    match code {
+        abi::RESULT_DRIVER_OUT_OF_DATE => UpdateDriver,
+        abi::RESULT_OS_OUT_OF_DATE => UpdateWindows,
+        abi::RESULT_OS_DISABLED_HWS => Scheduling,
+        abi::RESULT_NO_SUPPORTED_ADAPTER_FOUND | abi::RESULT_ADAPTER_NOT_SUPPORTED | abi::RESULT_FEATURE_NOT_SUPPORTED => Unsupported,
+        _ => InitFailed,
+    }
+}
+
+/// Only the actual swap chain can establish frame generation readiness.
+pub(crate) fn unavailable() -> Option<super::Unavailable> {
+    use super::Unavailable::*;
+    if !wanted() {
+        Some(NotRequested)
+    } else if MISSING.get().is_some() {
+        Some(REASON.get().copied().unwrap_or(InitFailed))
+    } else {
+        (!ready()).then_some(NotReady)
+    }
+}
+
 /// The host's swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// The most frames the card generates to each of the title's, as the driver
@@ -220,6 +246,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
     let dir = folder();
     let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
+        let _ = REASON.set(super::Unavailable::MissingRuntime);
         return Err(format!("no {INTERPOSER} in {} (LARP_PC_STREAMLINE_PATH)", dir.display()));
     }
     verify_signature(&path)?;
@@ -264,6 +291,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
     // SAFETY: a filled preferences structure; the library copies what it keeps.
     let code = unsafe { (sl.init)(&preferences, abi::SDK_VERSION) };
     if code != abi::RESULT_OK {
+        let _ = REASON.set(failure(code));
         return Err(format!("slInit failed: {} ({code})", abi::result_name(code)));
     }
     let supported = |feature: u32, name: &str| -> Result<(), String> {
@@ -280,6 +308,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
             tracing::info!(requirements = needs, "Streamline: {name} is supported on this card");
             Ok(())
         } else {
+            let _ = REASON.set(failure(code));
             let hint = match code {
                 abi::RESULT_OS_DISABLED_HWS => " (turn on Hardware-accelerated GPU scheduling in Windows' graphics settings)",
                 abi::RESULT_DRIVER_OUT_OF_DATE => " (update the NVIDIA driver)",
@@ -1104,6 +1133,14 @@ pub(crate) fn line() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_generation_reports_the_support_check_result() {
+        use crate::render::Unavailable::*;
+        for (code, why) in [(2, UpdateDriver), (3, UpdateWindows), (4, Scheduling), (6, Unsupported), (7, Unsupported), (32, Unsupported), (-1, InitFailed)] {
+            assert_eq!(failure(code), why);
+        }
+    }
 
     #[test]
     fn rejected_resize_preserves_the_last_accepted_options_until_present() {

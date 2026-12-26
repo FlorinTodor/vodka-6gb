@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Remember the NVIDIA choice per prepared generation.
@@ -165,6 +167,22 @@ impl Generation {
     }
 }
 
+// The game's virtual drive expects ordinary Win32 paths. Keep the canonical
+// path for preparation and only shorten a drive path that still resolves
+// to exactly the same folder. UNC and volume prefixes have different rules.
+fn runtime_game_dir(game: &Path, resolve: impl FnOnce(&Path) -> io::Result<PathBuf>) -> &Path {
+    let Some(plain) = game.to_str().and_then(|s| s.strip_prefix(r"\\?\")) else {
+        return game;
+    };
+    if matches!(plain.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        && plain.encode_utf16().count() < 260
+        && resolve(Path::new(plain)).is_ok_and(|p| p.as_os_str() == game.as_os_str())
+    {
+        return Path::new(plain);
+    }
+    game
+}
+
 impl Session {
     fn parse(args: &[String], bin: PathBuf, root: PathBuf) -> Result<Self> {
         let [action, game, options @ ..] = args else {
@@ -233,7 +251,8 @@ impl Session {
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root);
-        cmd.env("LARP_GAME_DIR", &self.game)
+        let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
+        cmd.env("LARP_GAME_DIR", game)
             .env("LARP_DATA_DIR", self.root.join("data"))
             .env("LARP_CACHE_DIR", self.root.join("cache"))
             .env("LARP_NO_MODS", "1")

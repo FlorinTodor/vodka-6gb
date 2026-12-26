@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Test per-generation NVIDIA selection.
@@ -201,5 +203,65 @@ fn skipping_nvidia_cannot_enable_driver_changes() {
             assert!(dir.session(action, &[skip, other]).is_err());
             assert!(dir.session(action, &[other, skip]).is_err());
         }
+    }
+}
+
+#[test]
+fn only_equivalent_drive_paths_lose_the_verbatim_prefix() {
+    for plain in [r"C:\Games\The title", r"d:\", r"E:\A & B\Été"] {
+        let full = PathBuf::from(format!(r"\\?\{plain}"));
+        let got = runtime_game_dir(&full, |p| {
+            assert_eq!(p.as_os_str(), plain);
+            Ok(full.clone())
+        });
+        assert_eq!(got.as_os_str(), plain);
+        let different = runtime_game_dir(&full, |_| Ok(PathBuf::from(r"\\?\C:\Other")));
+        assert_eq!(different, full);
+        let missing = runtime_game_dir(&full, |_| Err(io::ErrorKind::NotFound.into()));
+        assert_eq!(missing, full);
+    }
+}
+
+#[test]
+fn other_namespaces_and_extended_paths_stay_intact() {
+    let long = format!(r"\\?\D:\{}\{}", "a".repeat(128), "b".repeat(128));
+    for path in [
+        r"C:\Games",
+        r"\\server\share",
+        r"\\?\UNC\server\share",
+        r"\\?\Volume{1}\Games",
+        r"\\.\device",
+        r"\\?\C:relative",
+        r"\\?\1:\Games",
+        "/games",
+        "",
+        &long,
+    ] {
+        let got = runtime_game_dir(Path::new(path), |_| panic!("unexpected lookup"));
+        assert_eq!(got.as_os_str(), path);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn runtime_gets_the_ordinary_game_drive_for_validation_and_play() {
+    let dir = Folder::new("game path");
+    let full = fs::canonicalize(&dir.0).unwrap();
+    // The temp folder itself can be a junction or live on a network share.
+    let expected = match full.components().next() {
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+                && full.to_str().unwrap().encode_utf16().count() < 264 =>
+        {
+            OsStr::new(&full.to_str().unwrap()[4..])
+        }
+        _ => full.as_os_str(),
+    };
+    for (action, check) in [("plan", false), ("prepare", true), ("play", false)] {
+        let session = dir.session(action, &[]).unwrap();
+        let cmd = session.runtime(&dir.0, check);
+        let env: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(env[OsStr::new("LARP_GAME_DIR")], Some(expected));
+        assert_eq!(session.game, full);
     }
 }

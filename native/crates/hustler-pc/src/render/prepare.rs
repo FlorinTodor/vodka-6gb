@@ -344,18 +344,9 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
         ready = ready.with_learned(&own_list(places));
     }
     if let Some(place) = ready.is().filter(|p| amd == p.is_amd() && !(amd && collect::just_collected())) {
-        if amd {
-            return;
+        if !amd {
+            reads_ahead(place);
         }
-        let read = move || {
-            let began = Instant::now();
-            match place.read_ahead() {
-                Ok(Some(bytes)) => tracing::info!("PC renderer: the finished programs' {} MiB are read, in {:.0} ms", bytes >> 20, began.elapsed().as_secs_f64() * 1000.0),
-                Ok(None) => tracing::info!("PC renderer: the finished programs are not read ahead: the PC has too little memory for that"),
-                Err(why) => tracing::info!("PC renderer: the finished programs are not read ahead: {why}"),
-            }
-        };
-        let _ = std::thread::Builder::new().name("pc-reads-programs".into()).spawn(read);
         return;
     }
     if !roomy(&folder) {
@@ -406,6 +397,10 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
             } else if let Err(why) = ready.say(place.as_ref()) {
                 tracing::warn!("PC renderer: {}: {why}; the next start looks again", folder.display());
             }
+            // (Compiling has written many times what Windows keeps in memory: what came first is on the drive alone by now.)
+            if let Some(place) = place.filter(|_| !amd) {
+                reads_ahead(place);
+            }
         }
         Ok(_) if missing == 0 => {
             tracing::info!("PC renderer: {looked} pipelines were looked at in {minutes:.1} minutes, and nobody waited for the rest; the next start looks again");
@@ -425,6 +420,19 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
     }
     // (It goes when the game's own window is there.)
     waiting::begins();
+}
+
+/// Has Windows keep the finished programs in memory if there is room, beside everything else: a draw that wants one waits for the drive otherwise.
+fn reads_ahead(place: Place) {
+    let read = move || {
+        let began = Instant::now();
+        match place.read_ahead() {
+            Ok(Some(bytes)) => tracing::info!("PC renderer: the finished programs' {} MiB are read, in {:.0} ms", bytes >> 20, began.elapsed().as_secs_f64() * 1000.0),
+            Ok(None) => tracing::info!("PC renderer: the finished programs are not read ahead: the PC has too little memory for that"),
+            Err(why) => tracing::info!("PC renderer: the finished programs are not read ahead: {why}"),
+        }
+    };
+    let _ = std::thread::Builder::new().name("pc-reads-programs".into()).spawn(read);
 }
 
 /// What the names of kept pipelines come from: the programs, and the lists that do not grow while the game runs. (This PC's own is looked at beside

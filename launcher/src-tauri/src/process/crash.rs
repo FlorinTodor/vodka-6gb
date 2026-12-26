@@ -257,7 +257,13 @@ pub(super) fn classify(
         .iter()
         .find(|rule| rule.1(&evidence))
         .expect("fallback rule");
-    let mut next_steps = steps.to_vec();
+    // The Play card replaces the exit notice. Keep its archive-specific
+    // guidance visible here too.
+    let mut next_steps = if id == "archive" && evidence.archive == Some(super::DAMAGED_ARCHIVE) {
+        vec![VERIFY, super::DAMAGED_ARCHIVE]
+    } else {
+        steps.to_vec()
+    };
     if id == "amd-compiler" && vendor == Some(0x1002) {
         next_steps.insert(0, "Check for an AMD Radeon driver update.");
     }

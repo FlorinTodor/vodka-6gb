@@ -213,6 +213,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "VODKA_BATCH_DETILE",
     "LARP_SYNC_LOG",
     "LARP_NV_COMPILER_PRIO",
+    "LARP_DRIVER_CORES",
     "LARP_THROTTLE_NV_COMPILER",
     "LARP_LAZY_PIPELINES",
     "LARP_LAZY_DRAWN_REPLAY",
@@ -222,6 +223,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HITCH_MS",
     // Which views of a table a draw makes with an end (`host` `hit_record_ends`): no shader or PSO.
     "LARP_HIT_RECORD_ENDS",
+    // When freed textures, copies, RT structures and piece ranges are
+    // released, nothing of a pipeline.
+    "LARP_HOLD_FREED",
     "LARP_SNAPSHOT_WIPE",
     "LARP_SNAPSHOT_SCATTER",
     "LARP_RR_PREWARM_SR",
@@ -326,6 +330,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FRAME_CATCH_UP",
     "LARP_FLIP_REBASE",
     "LARP_PRESENT_MAX_INFLIGHT",
+    // Anti-Lag 2 only paces presents; it reaches no pipeline description.
+    "LARP_ANTI_LAG",
     "LARP_MEM_LOG",
     "LARP_INSTANCE_LIST_GUARD",
     "LARP_WINDOW_FENCE",
@@ -334,6 +340,14 @@ const RUNTIME_ONLY: &[&str] = &[
     // Audio decoding and pad effects (`larp-hle`): read by the sound and pad
     // threads only.
     "LARP_AUDIO_ASYNC",
+    "LARP_STEREO_AUDIO",
+    "LARP_SPATIAL_FRAMES",
+    "LARP_SPATIAL_LATENCY_MS",
+    "LARP_SPATIAL_BASS_DB",
+    "LARP_SPATIAL_BASS_HZ",
+    "LARP_SPATIAL_LFE_DB",
+    "LARP_SPATIAL_GAIN_DB",
+    "LARP_SPATIAL_LOG",
     "LARP_AUDIO_PRIORITY",
     "LARP_XMA_HOLD_MS",
     "LARP_XMA_REFILL",
@@ -1535,6 +1549,7 @@ mod tests {
             "LARP_RR_RAW_WORDS", "LARP_RR_RAW_FAULT",
             "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_PSO_FIRST_BIND_LOCK",
             "LARP_UW_MAP", "LARP_FRAME_RATE", "LARP_FRAME_PACING", "LARP_FRAME_CATCH_UP", "LARP_FLIP_REBASE", "LARP_PRESENT_GATE", "LARP_PRESENT_MAX_INFLIGHT",
+            "LARP_ANTI_LAG",
             "LARP_SL_PRELOAD", "LARP_SWAPCHAIN_BUFFERS", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_SHARPENING", "LARP_SHARPENER", "LARP_SHARPEN_RCAS_TILE",
@@ -1555,6 +1570,8 @@ mod tests {
             "LARP_STAGED_MEMO", "LARP_TRANSIENT_TABLE_CACHE", "LARP_BUNDLE_RECORD_CACHE", "LARP_DSP_SIMD", "LARP_COALESCE_MIXED_BARRIERS",
             "LARP_KIND_LOOKUP_GUARD",
             "LARP_TEXEVENT_THREADS", "LARP_XMA_SIMD",
+            "LARP_STEREO_AUDIO", "LARP_SPATIAL_FRAMES", "LARP_SPATIAL_LATENCY_MS", "LARP_SPATIAL_BASS_DB",
+            "LARP_SPATIAL_BASS_HZ", "LARP_SPATIAL_LFE_DB", "LARP_SPATIAL_GAIN_DB", "LARP_SPATIAL_LOG",
             "LARP_AUDIO_ASYNC", "LARP_AUDIO_PRIORITY", "LARP_XMA_HOLD_MS", "LARP_XMA_REFILL", "LARP_OPUS",
             "LARP_HAPTICS_GAIN_DB", "LARP_HAPTICS_LOG", "LARP_PAD_EFFECTS_LOG", "LARP_SDL_PATH",
             "LARP_SUBRENDER_LPT", "LARP_SUBRENDER_FAST_POP", "LARP_SUBRENDER_A2_FIRST",
@@ -1595,7 +1612,7 @@ mod tests {
             "LARP_CACHE_GC", "LARP_CACHE_GC_GRACE_DAYS",
             "LARP_D3D12_DRED",
             "LARP_MESH_DRAIN",
-            "LARP_THROTTLE_NV_COMPILER",
+            "LARP_DRIVER_CORES", "LARP_THROTTLE_NV_COMPILER",
             "LARP_TEXEVENTS_DEFER_BLOCKED",
             "LARP_TEXEVENTS_WAIT_LOG",
             "LARP_DSTORAGE_WORKERS", "LARP_INFLATE",
@@ -1838,7 +1855,7 @@ mod tests {
 
     #[test]
     fn view_age_and_rtas_copy_barrier_preserve_the_warm_manifest() {
-        for name in ["LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER"] {
+        for name in ["LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER", "LARP_HOLD_FREED"] {
             assert!(RUNTIME_ONLY.contains(&name));
             assert!(!affects_blobs(OsStr::new(name)));
         }

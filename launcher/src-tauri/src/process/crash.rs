@@ -297,6 +297,18 @@ impl Crash {
         self.step_before_report(DETAILS);
     }
 
+    /// For an end the game could not report (a fast-fail), what Windows
+    /// recorded about it: the module's name and the offset.
+    pub(super) fn place_from(&mut self, recorded: impl FnOnce() -> Option<(String, u64)>) {
+        if self.id != "unknown" || self.exit_code != Some(0xc000_0409) || self.faulting_module.is_some() {
+            return;
+        }
+        if let Some((module, offset)) = recorded() {
+            self.faulting_module = Some(module);
+            self.faulting_offset = Some(offset);
+        }
+    }
+
     /// Adds a step before the request for a report that ends the steps.
     pub(super) fn step_before_report(&mut self, step: &'static str) {
         let last = self.next_steps.len().saturating_sub(1);

@@ -70,13 +70,13 @@ async function clickPreset(app, id, html = app.renderGraphicsTop({})) {
 }
 
 test('the labeled graphics buttons and search results save and restore Custom for every quality tier', async () => {
-  for (const id of ['max-fps', 'performance', 'balanced', 'quality']) {
+  for (const id of ['max-fps', 'performance', 'balanced', 'quality', 'max-quality']) {
     const app = fixture()
     app.values.draw_scale = '92%'
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality', 'max-quality'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -142,10 +142,11 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 4)
+    assert.equal(app.graphicsPresets().length, 5)
     for (const [id, mode, draw, density] of [
       ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
       ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
+      ['max-quality', 'native', '125%', '100%'],
     ]) {
       app.values.lod_scale = '0.25'
       app.applyGraphicsPreset(id)
@@ -169,7 +170,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
       assert.equal(app.graphicsPresets().find(app.matchesPreset).id, id)
     }
-    assert.equal(app.writes.length, 5)
+    assert.equal(app.writes.length, 6)
     for (const id of ['series-x', 'series-s']) {
       assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       app.applyConsoleProfile(id)
@@ -179,7 +180,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
         assert.equal(value, key === 'reflex' && nvidia ? 'on' : 'default', key)
       }
       assert.equal(app.activeConsoleProfile(), id)
-      assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
+      assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-quality')
       app.undoGraphicsPreset()
       assert.equal(app.activeConsoleProfile(), 'ps5-pro')
     }
@@ -683,4 +684,16 @@ test('only cards of up to 8 GB get the recommendation, on the Performance tier',
   app.hardwarePending = false
   app.hardware.vramBytes = null
   assert.equal(tagged(), undefined)
+})
+
+test('processors of up to 12 threads get the recommendation too, and a small card names itself first', () => {
+  const app = fixture()
+  const why = () => app.renderGraphicsTop({}).match(/Recommended for (?:8 GB|your CPU)/)?.[0]
+  for (const [threads, text] of [[8, 'Recommended for your CPU'], [12, 'Recommended for your CPU'], [16, undefined], [24, undefined], [0, undefined]]) {
+    app.hardware.logicalCores = threads
+    assert.equal(why(), text, threads + ' threads')
+  }
+  app.hardware.logicalCores = 12
+  app.hardware.vramBytes = 8 * 2 ** 30
+  assert.equal(why(), 'Recommended for 8 GB')
 })

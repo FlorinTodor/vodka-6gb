@@ -131,6 +131,10 @@ function isNvidiaGpu(): boolean {
   return vendor(state.hardware) === 'nvidia'
 }
 
+function isAmdGpu(): boolean {
+  return vendor(state.hardware) === 'amd'
+}
+
 // Keep workstation models and suffixes in sync with dlss/nr/runtime.rs.
 function neuralRenderingGpu(gpu: string): boolean {
   const name = gpu.replace(/\0+$/, '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '')
@@ -333,6 +337,11 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
+  if (key === 'anti_lag') {
+    // A stale preference must always be switchable off.
+    if (settingValue('anti_lag') === 'on') return { disabled: false }
+    if (!isAmdGpu()) return { disabled: true, offHint: t('AMD Anti-Lag 2 requires an AMD graphics card.') }
+  }
   if (key === 'frame_warp' || key === 'frame_warp_reach') {
     // A saved conflict can be switched off, but its reach cannot be adjusted.
     const enabled = settingValue('frame_warp') === 'on'

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.2 Beta 2 - More FPS when the processor is the limit
+
+- **About 7% more FPS on 6 cores, with the same picture.** The game program is built with training data from recorded play, as the original's releases were. Three flights each, limited to 6 cores (1080p, DLSS Performance, Series S): 69.6 instead of 64.8 FPS. On 12 cores we measured 2 to 3%.
+- **Better advice when the processor is the limit.** The game said that lower graphics won't help. It now names what does: draw distance and traffic. On 6 cores (1080p, DLSS Performance, Series S), 70% draw distance with half the people and traffic made 74 instead of about 60 FPS.
+- The launcher marks the **Performance** preset as **Recommended for your CPU** on processors with up to 12 threads.
+- **Crash reports** name the place when a driver or a library stops the game without a word (`0xC0000409`). The launcher reads the file name and position from Windows' own log.
+- Programs or players that limit Vodka to some processor cores no longer make it start threads for all of them.
+
+## 1.1.2 Beta 1 - Mod packages, help for AMD and a Max Quality preset
+
+- **Mods → VISE → Packages** lists mods that come as one folder with a `vise.mod.json`, with their name, version and program files. Each has a switch and belongs to the mod profile. The launcher only knew single plugin and script files. Suggested by **TheNewGuy89** on Fluxer.
+- **AMD cards** keep freed graphics memory until the work that still uses it has run. This should make crashes with `0x887A0006` rarer. Reported by **maurimusic4** ([#137](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/137)) and **some1sm** ([#153](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/153)), ported by **Sanjxz** ([#71](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/71)). `LARP_HOLD_FREED=0` turns it off.
+- **AMD Anti-Lag 2** can be turned on in the F10 menu. It is off by default and pauses while frame generation runs. By **Selene0623** ([#182](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/182)), suggested in [#104](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/104).
+- **MFG-Unlocker 1.8.1** replaces 1.7.3 ([#12](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/12)). The launcher swaps the old file by itself. A file you put there yourself stays.
+- **Max Quality** is a new graphics preset for high-end cards: full resolution with DLAA, or its FSR counterpart, and more detail in the distance. Suggested in [#13](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/13).
+- `LARP_STEREO_AUDIO=1` sends the sound through Windows' normal output, so that equalizers such as Realtek, Nahimic or Equalizer APO should work. Surround sound becomes stereo, so it is off by default. By **S3RAPH-1M** for the original VODKA, suggested by **OrionFalls** ([#59](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/59)).
+- **37 small savings** in processor time and memory. In our test flights the FPS stayed the same. By **Ibn_razzi** ([#140](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/140) to [#184](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/184)).
+
+## 1.1.1 - Fewer crashes with NVIDIA frame generation
+
+- **NVIDIA cards with DLSS frame generation** may crash less often. The driver could stop when two threads used the same new shader for the first time at the same moment. Now they take turns. We could not reproduce the crash ourselves, so please tell us if it helps. Reported with careful tests by **DistaNn** ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_PSO_FIRST_BIND_LOCK=pso` brings back the earlier way.
+- **Crash reports** now keep the part that matters: where the game crashed, and what every thread was doing when it froze.
+
 ## 1.1.0 - Help for full graphics cards, fixes from the community and crash reports
 
 - **Explosions should no longer stop the graphics card.** One particle effect could be given far more work than a card can do in one go, for example at the boats in chapter 5. Found and explained by **firewaterburn12345** ([#17](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/17)), fixed by **samblian** ([#25](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/25)).

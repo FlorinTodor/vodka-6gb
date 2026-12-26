@@ -50,6 +50,12 @@ fn main() {
     let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc".into());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-changed=shaders");
+    // A different compiler can change DXIL even when the recipe is identical.
+    if std::path::Path::new(&dxc).is_absolute() {
+        println!("cargo:rerun-if-changed={}", dxc.to_string_lossy());
+    } else {
+        println!("cargo:rerun-if-env-changed=PATH");
+    }
     for &(input, output, options) in SHADERS {
         let status = Command::new(&dxc)
             .args(options.split_ascii_whitespace())

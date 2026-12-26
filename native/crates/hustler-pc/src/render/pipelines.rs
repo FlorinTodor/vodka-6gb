@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Use the build compiler and shader source in the native tests.
 //! The engine's pipelines as pipelines of the card.
 //!
 //! [`Pipelines::get`] answers at once: what to set for a draw (the plan, the root signature) follows from the programs' binding data and
@@ -1489,24 +1490,44 @@ pub(crate) mod tests {
     // On this machine's card (skipped where there is none, or no compiler for the small programs).
     // -------------------------------------------------------------------
 
-    /// A program of the finished programs' registers, compiled here.
-    pub(crate) fn compiled(profile: &str, source: &str) -> Option<Vec<u8>> {
-        const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
-        if !Path::new(DXC).exists() {
-            eprintln!("skipped: no dxc at {DXC}");
-            return None;
-        }
+    fn shader_output() -> std::path::PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join("hustler_pc_render_test");
         std::fs::create_dir_all(&dir).unwrap();
-        let name = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-        let (hlsl, dxil) = (dir.join(format!("{name}.hlsl")), dir.join(format!("{name}.dxil")));
-        std::fs::write(&hlsl, source).unwrap();
-        let run = std::process::Command::new(DXC).args(["-T", profile, "-E", "main", "-Fo"]).arg(&dxil).arg(&hlsl).output().unwrap();
-        assert!(run.status.success(), "dxc: {}", String::from_utf8_lossy(&run.stderr));
-        let code = std::fs::read(&dxil).unwrap();
-        let _ = (std::fs::remove_file(hlsl), std::fs::remove_file(dxil));
+        dir.join(format!("{}-{}.dxil", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    // Match build.rs. A fixed Windows SDK path can pick a different DXC
+    // from the one that produced the embedded shader.
+    fn compile_file(profile: &str, hlsl: &Path, dxil: &Path) -> Option<Vec<u8>> {
+        let dxc = option_env!("DXC").unwrap_or("dxc");
+        let run = std::process::Command::new(dxc)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["-T", profile, "-E", "main", "-Fo"])
+            .arg(dxil)
+            .arg(hlsl)
+            .output();
+        let run = match run {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: no compiler at {dxc}");
+                return None;
+            }
+            result => result.unwrap(),
+        };
+        assert!(run.status.success(), "{dxc}: {}", String::from_utf8_lossy(&run.stderr));
+        let code = std::fs::read(dxil).unwrap();
+        let _ = std::fs::remove_file(dxil);
         Some(code)
+    }
+
+    /// A program of the finished programs' registers, compiled here.
+    pub(crate) fn compiled(profile: &str, source: &str) -> Option<Vec<u8>> {
+        let dxil = shader_output();
+        let hlsl = dxil.with_extension("hlsl");
+        std::fs::write(&hlsl, source).unwrap();
+        let code = compile_file(profile, &hlsl, &dxil);
+        let _ = std::fs::remove_file(hlsl);
+        code
     }
 
     /// Three corners of the whole picture (as a triangle: half of it), or one triangle over all of it, at a depth from word 1.
@@ -2338,8 +2359,9 @@ pub(crate) mod tests {
         let taken = values::taken(QUAD_MASK_SHADER).unwrap();
         assert_eq!(taken.iter().map(ToString::to_string).collect::<Vec<_>>(), ["sv_position0 (row 0, xyzw)"]);
         assert_eq!(QUAD_MASK_BINDINGS.word_count(), 4);
-        let Some(again) = compiled("ps_6_0", include_str!("../../shaders/quad_mask.hlsl")) else { return };
-        assert!(again == QUAD_MASK_SHADER, "shaders/quad_mask.dxil is not this source's compile: make it again as its header says");
+        let source = Path::new("shaders").join("quad_mask.hlsl");
+        let again = compile_file("ps_6_0", &source, &shader_output()).expect("quad mask verification requires the build's DXC");
+        assert!(again == QUAD_MASK_SHADER, "quad mask differs from the build. Check DXC and dxil.dll, then rebuild hustler-pc");
     }
 
     // -------------------------------------------------------------------

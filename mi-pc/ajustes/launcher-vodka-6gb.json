@@ -10,5 +10,5 @@
     "LARP_FSR_PATH": "{sourceDir}\\fsr",
     "LARP_XESS_PATH": "{sourceDir}\\xess"
   },
-  "extraArgs": "--stream-budget 3400 --console series-s"
+  "extraArgs": "--stream-budget 3000 --console series-s"
 }

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1200, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1200 at 0f4d17c9f8fa694a5bf61d8f36d48641ece94bb4
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
@@ -2018,6 +2020,26 @@ impl Recorder {
         let mut decoded = None;
         // SAFETY: the caller's.
         let c = unsafe { self.cell_for_slot(n, i, entry, |v| decoded = Some(v)) };
+        // SAFETY: both came from this lookup.
+        unsafe { self.slot_of_cell(n, i, entry, c, decoded) }
+    }
+
+    /// A ready entry may borrow a different slot by the time its word is
+    /// written. Only a table assembled for this draw can reuse the lookup.
+    #[inline]
+    unsafe fn slot_after_cell(&mut self, n: usize, i: usize, entry: u32, c: Cell, decoded: Option<DrawBuffer>) -> u32 {
+        // SAFETY: the caller just looked up this entry and its optional view.
+        unsafe {
+            if self.tables[n][i].run != NONE {
+                self.slot_of(n, i, entry)
+            } else {
+                self.slot_of_cell(n, i, entry, c, decoded)
+            }
+        }
+    }
+
+    /// Use only the cell and optional view from this entry's current lookup.
+    unsafe fn slot_of_cell(&mut self, n: usize, i: usize, entry: u32, c: Cell, decoded: Option<DrawBuffer>) -> u32 {
         if c.slot != NONE {
             return c.slot;
         }
@@ -2180,19 +2202,25 @@ impl Recorder {
             if !special {
                 for (entry, to) in words.iter_mut().enumerate() {
                     let e = entry as u32;
-                    let c = self.cell(n, i, e);
-                    *to = if c.short != 0 { c.short } else { r.views.word(self.slot_of(n, i, e), packed) };
+                    let mut decoded = None;
+                    let c = self.cell_for_slot(n, i, e, |v| decoded = Some(v));
+                    *to = if c.short != 0 { c.short } else { r.views.word(self.slot_after_cell(n, i, e, c, decoded), packed) };
                 }
             } else {
                 let (mut numbers, mut halves) = (numbers, halves);
                 for (entry, to) in words.iter_mut().enumerate() {
                     let e = entry as u32;
-                    let c = self.cell(n, i, e);
+                    let mut decoded = None;
+                    let c = self.cell_for_slot(n, i, e, |v| decoded = Some(v));
                     let half = take_entry(&mut halves, e);
                     let number = take_entry(&mut numbers, e);
                     *to = if half {
                         let twin = self.ring_slots(1);
-                        if c.record != 0 && r.views.twin(twin, c.record) { r.views.slot_word(twin, packed) } else { r.views.slot_word(self.slot_of(n, i, e), packed) }
+                        if c.record != 0 && r.views.twin(twin, c.record) {
+                            r.views.slot_word(twin, packed)
+                        } else {
+                            r.views.slot_word(self.slot_after_cell(n, i, e, c, decoded), packed)
+                        }
                     } else if number {
                         let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
                         if let Some((va, size)) = copy {
@@ -2200,12 +2228,12 @@ impl Recorder {
                             r.views.copied(slot, va, size);
                             slot
                         } else {
-                            r.views.slot_word(self.slot_of(n, i, e), packed)
+                            r.views.slot_word(self.slot_after_cell(n, i, e, c, decoded), packed)
                         }
                     } else if c.short != 0 {
                         c.short
                     } else {
-                        let slot = self.slot_of(n, i, e);
+                        let slot = self.slot_after_cell(n, i, e, c, decoded);
                         r.views.word(slot, packed)
                     };
                 }

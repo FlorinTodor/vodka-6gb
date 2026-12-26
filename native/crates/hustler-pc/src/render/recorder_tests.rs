@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1200, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1200 at 0f4d17c9f8fa694a5bf61d8f36d48641ece94bb4
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
@@ -554,6 +556,38 @@ fn persistent(d: &Desk) {
         assert!(d.r.views.is_short(slot), "constants of the card's memory have a short address");
     }
     assert!(d.r.views.buffer(21, &bytes(HIGH + 0x500, 12)));
+}
+
+#[test]
+fn table_words_reuse_only_their_own_fresh_buffer() {
+    let Some(mut d) = Desk::new("word-buffer", &[], &[]) else { return };
+    let object = api::buffer(HIGH + 256, 256);
+    let entries = [0, 4].map(|first| {
+        let desc = [41, 1, 0x1688, 0, first, 0, 16, 0, 0, 0];
+        let record = records::of_object(false, Name::of(object), Some(&desc), records::NOWHERE).unwrap();
+        Cell { record: d.m.of(record) as u64, known: false, ..EMPTY }
+    });
+    let reused = || d.r.views.counts.reused_buffers.load(Relaxed);
+    for slot_entries in [vec![], vec![(TABLE_A, 0)]] {
+        let plan = Plan { slot_entries, system: None, stages: Vec::new(), dwords: 0 };
+        d.rec.tables[0][0] = Table { run: NONE, cells: entries.to_vec(), ..Table::default() };
+        let before = reused();
+        // SAFETY: the desk owns both records and the buffer stays live.
+        unsafe {
+            d.rec.cell(0, 0, 1);
+            let at = d.rec.words(0, 0, TABLE_A, false, &plan, &[]).unwrap();
+            assert_eq!(d.rec.words(0, 0, TABLE_A, false, &plan, &[]), Some(at));
+        }
+        let cells = &d.rec.tables[0][0].cells;
+        assert_ne!(cells[0].slot, NONE);
+        assert_ne!(cells[1].slot, NONE);
+        assert_ne!(cells[0].slot, cells[1].slot);
+        assert_eq!(d.r.views.va(cells[0].slot), d.r.space.va(HIGH + 256));
+        assert_eq!(d.r.views.va(cells[1].slot), d.r.space.va(HIGH + 272));
+        assert_eq!(reused(), before + 1);
+    }
+    assert_eq!(crate::render::objects::tests::call!(object, 0x10), 0);
+    d.quiet();
 }
 
 #[test]

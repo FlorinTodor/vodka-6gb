@@ -312,6 +312,8 @@ export default {
   "Adjusts right stick speed. Below 100% caps turn speed.": "오른쪽 스틱 속도를 조절합니다. 100% 미만에서는 회전 속도가 제한됩니다.",
   "VSync frame divider (1 = full refresh rate, 2 = half).": "VSync 주사율 분할 값입니다(1 = 전체 주사율, 2 = 절반).",
   "Max FPS": "최대 FPS",
+  "Max Quality": "최고 품질",
+  "Full resolution and more distant detail. For high-end cards.": "전체 해상도와 더 자세한 원거리 표현. 고성능 그래픽 카드용입니다.",
   "Highest FPS for 8 GB GPUs. Softer image.": "8GB GPU에서 FPS를 최대로 높입니다. 선명도는 다소 낮아집니다.",
   "Recommended for 8 GB": "8GB에 권장",
   "Smooth FPS with clean visuals.": "부드러운 움직임과 깨끗한 화면을 제공합니다.",

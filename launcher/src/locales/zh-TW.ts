@@ -313,6 +313,8 @@ export default {
   "Adjusts right stick speed. Below 100% caps turn speed.": "調整右搖桿速度。低於 100% 會限制轉向速度。",
   "VSync frame divider (1 = full refresh rate, 2 = half).": "垂直同步（VSync）除頻值（1 = 完整更新率，2 = 一半）。",
   "Max FPS": "最高 FPS",
+  "Max Quality": "最高畫質",
+  "Full resolution and more distant detail. For high-end cards.": "完整解析度，遠處細節更多。適合高階顯示卡。",
   "Highest FPS for 8 GB GPUs. Softer image.": "讓 8 GB 顯示卡達到最高 FPS，畫面稍微柔和。",
   "Recommended for 8 GB": "推薦用於 8 GB 顯示卡",
   "Smooth FPS with clean visuals.": "畫面清晰流暢。",

@@ -19,6 +19,8 @@ const profiles = [
     hint: 'Best mix of sharpness and FPS.' },
   { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
     hint: 'Full draw distance, crowds, and sharp upscaling.' },
+  { id: 'max-quality', label: 'Max Quality', mode: 'native', draw: '125%', density: '100%',
+    hint: 'Full resolution and more distant detail. For high-end cards.' },
 ]
 
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0

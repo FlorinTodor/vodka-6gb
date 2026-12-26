@@ -313,6 +313,8 @@ export default {
   "Adjusts right stick speed. Below 100% caps turn speed.": "Règle la vitesse du stick droit. Sous 100 %, la vitesse de rotation est limitée.",
   "VSync frame divider (1 = full refresh rate, 2 = half).": "Diviseur de fréquence VSync (1 = fréquence de rafraîchissement maximale, 2 = moitié).",
   "Max FPS": "FPS max.",
+  "Max Quality": "Qualité max.",
+  "Full resolution and more distant detail. For high-end cards.": "Pleine résolution et plus de détails au loin. Pour les cartes haut de gamme.",
   "Highest FPS for 8 GB GPUs. Softer image.": "FPS maximaux sur les cartes de 8 Go. Image moins nette.",
   "Recommended for 8 GB": "Recommandé pour 8 Go",
   "Smooth FPS with clean visuals.": "Jeu fluide et image nette.",

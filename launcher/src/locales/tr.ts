@@ -311,6 +311,8 @@ export default {
   "Adjusts right stick speed. Below 100% caps turn speed.": "Sağ çubuğun hızını ayarlar. %100’ün altında dönüş hızını sınırlar.",
   "VSync frame divider (1 = full refresh rate, 2 = half).": "VSync kare böleni (1 = tam yenileme hızı, 2 = yarısı).",
   "Max FPS": "En yüksek FPS",
+  "Max Quality": "En yüksek kalite",
+  "Full resolution and more distant detail. For high-end cards.": "Tam çözünürlük ve uzakta daha fazla ayrıntı. Üst düzey kartlar için.",
   "Highest FPS for 8 GB GPUs. Softer image.": "8 GB ekran kartlarında en yüksek FPS. Görüntü daha yumuşaktır.",
   "Recommended for 8 GB": "8 GB için önerilir",
   "Smooth FPS with clean visuals.": "Akıcı oyun ve net görüntü.",

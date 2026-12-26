@@ -298,6 +298,8 @@ export default {
   "Adjusts right stick speed. Below 100% caps turn speed.": "Điều chỉnh tốc độ cần analog phải. Dưới 100% sẽ giới hạn tốc độ xoay.",
   "VSync frame divider (1 = full refresh rate, 2 = half).": "Hệ số chia khung hình VSync (1 = tần số quét đầy đủ, 2 = một nửa).",
   "Max FPS": "FPS tối đa",
+  "Max Quality": "Chất lượng tối đa",
+  "Full resolution and more distant detail. For high-end cards.": "Độ phân giải đầy đủ và nhiều chi tiết ở xa hơn. Dành cho card cao cấp.",
   "Highest FPS for 8 GB GPUs. Softer image.": "FPS cao nhất cho GPU 8 GB. Hình ảnh mềm hơn.",
   "Recommended for 8 GB": "Khuyên dùng cho 8 GB",
   "Smooth FPS with clean visuals.": "FPS mượt với hình ảnh sạch.",

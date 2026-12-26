@@ -16,7 +16,7 @@ fn bytes(width: u32, height: u32) -> Option<u32> {
         return None;
     }
     let picture = |(w, h): (u32, u32)| u64::from(w.div_ceil(SQUARE)) * u64::from(h.div_ceil(SQUARE)) * SQUARE_BYTES;
-    let interface = if (width, height) == (3840, 2160) { 0 } else { picture(if std::env::var("LARP_PC_UI_PLANE").is_ok_and(|v| v.trim() == "output") { (width, height) } else { ui_plane(width, height) }) };
+    let interface = if (width, height) == (3840, 2160) { 0 } else { picture(ui_plane(width, height)) };
     u32::try_from((2 * (picture((width, height)) + interface)).next_multiple_of(STEP)).ok()
 }
 

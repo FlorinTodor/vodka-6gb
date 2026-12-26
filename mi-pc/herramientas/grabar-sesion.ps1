@@ -1,6 +1,6 @@
 # Guarda el registro del juego y los datos de la tarjeta mientras juegas. Solo lee; termina al cerrar el juego.
 param([int]$EsperaHoras = 6)
-$nombres = 'vodka', 'vodka-6gb', 'vodka-continued'
+$nombres = 'vodka', 'vodka-6gb', 'vodka-6gb-dev', 'vodka-continued'
 $log = Join-Path $env:LOCALAPPDATA 'AmericasLauncher\logs\game.log'
 $fin = (Get-Date).AddHours($EsperaHoras)
 while (-not ($p = Get-Process -Name $nombres -ErrorAction SilentlyContinue | Select-Object -First 1)) {

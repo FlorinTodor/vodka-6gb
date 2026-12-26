@@ -4,13 +4,16 @@
     pwsh -File instalar-version.ps1
   Otra version (otra carpeta, con su propia partida):
     pwsh -File instalar-version.ps1 -Nombre vodka-prueba -Codigo "C:\ruta\al\codigo"
-  No modifica la carpeta de Vodka original: solo copia desde ella.
+  Version de desarrollo (parte de la estable, con copia propia de la partida):
+    pwsh -File instalar-version.ps1 -Nombre vodka-6gb-dev -Codigo ..\vodka-6gb-dev -Base "$env:LOCALAPPDATA\vodka-6gb" -ShadersDelCodigo
+  No modifica la carpeta de la base: solo copia desde ella.
 #>
 param(
     [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$Nombre = 'vodka-6gb',
     [string]$Codigo = (Join-Path $PSScriptRoot '..\vodka-6gb'),
     [string]$Base = (Join-Path $env:LOCALAPPDATA 'vodka'),
-    [switch]$SinCompilar
+    [switch]$SinCompilar,
+    [switch]$ShadersDelCodigo   # usa los sombreadores compilados con este codigo en vez de los de la base
 )
 $ErrorActionPreference = 'Stop'
 if ($Nombre -in 'vodka', 'vodka-continued', 'vodka-rdna') { throw "'$Nombre' es una instalacion oficial. Elige otro nombre." }
@@ -28,7 +31,7 @@ if (-not $SinCompilar) {
 }
 $exe = Join-Path $Codigo 'target\release\vodka.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "No existe $exe" }
-if (Get-Process | Where-Object { $_.ProcessName -eq 'vodka' -or $_.ProcessName -eq 'vodka-continued' -or $_.ProcessName -eq $Nombre }) {
+if (Get-Process | Where-Object { $_.ProcessName -eq 'vodka' -or $_.ProcessName -eq 'vodka-continued' -or $_.ProcessName -like 'vodka-6gb*' -or $_.ProcessName -eq $Nombre }) {
     throw 'Cierra el juego antes de instalar.'
 }
 
@@ -42,6 +45,12 @@ foreach ($d in 'D3D12','dlss','dlss-int8','dlss-nr-compat','fsr','mfg','streamli
 foreach ($f in 'SDL3.dll','sdl3-license.txt','LICENSE','bindings.ini') {
     $de = Join-Path $Base $f; $a = Join-Path $destino $f
     if ((Test-Path -LiteralPath $de) -and -not (Test-Path -LiteralPath $a)) { Copy-Item -LiteralPath $de -Destination $a }
+}
+if ($ShadersDelCodigo) {
+    $de = Join-Path $Codigo 'target\shader-replace'; $a = Join-Path $destino 'shader-replace'
+    if (-not (Test-Path -LiteralPath $de)) { throw "No existe $de" }
+    if (Test-Path -LiteralPath $a) { Remove-Item -LiteralPath $a -Recurse -Force }
+    Copy-Item -LiteralPath $de -Destination $a -Recurse
 }
 # Partida y ajustes: solo la primera vez. Despues nunca se tocan.
 if (-not (Test-Path -LiteralPath (Join-Path $destino 'data'))) {

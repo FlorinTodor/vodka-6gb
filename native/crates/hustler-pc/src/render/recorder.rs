@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1190 at e17079d37751cfe570923fe6501df4b6d901edae
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
@@ -590,6 +592,23 @@ struct Table {
     stamp: u64,
     /// The special entries, raw shift mode and location of each set of words.
     words: Vec<(WordsKey, u64)>,
+}
+
+impl Table {
+    /// A ready table names persistent slots directly. Follow the current
+    /// slot each time, without fetching a record or its GPU address.
+    #[inline]
+    fn ready_slot(&self, entry: u32, of: impl FnOnce(u32) -> u32) -> Option<u32> {
+        if self.run == NONE {
+            return None;
+        }
+        let place = self.run.saturating_add(entry);
+        if place >= TITLE {
+            return Some(NULL);
+        }
+        let slot = of(place);
+        (slot != NONE).then_some(slot)
+    }
 }
 
 /// What one kind of root arguments is set to in the list.
@@ -1905,10 +1924,11 @@ impl Recorder {
     }
 
     /// The entry of a table, looked up.
+    #[inline]
     unsafe fn cell(&mut self, n: usize, i: usize, entry: u32) -> Cell {
         let t = &self.tables[n][i];
         if t.run != NONE {
-            let place = t.run + entry;
+            let place = t.run.saturating_add(entry);
             if place >= TITLE {
                 return EMPTY;
             }
@@ -1982,6 +2002,9 @@ impl Recorder {
 
     /// The slot with the view of an entry, made now if it is a draw's own.
     unsafe fn slot_of(&mut self, n: usize, i: usize, entry: u32) -> u32 {
+        if let Some(slot) = self.tables[n][i].ready_slot(entry, |place| self.r.views.of(place)) {
+            return slot;
+        }
         // SAFETY: the caller's.
         let c = unsafe { self.cell(n, i, entry) };
         if c.slot != NONE {
@@ -2010,7 +2033,11 @@ impl Recorder {
     }
 
     /// The card's address of an entry's bytes (0: it has none).
+    #[inline]
     unsafe fn bytes_of(&mut self, n: usize, i: usize, entry: u32) -> u64 {
+        if let Some(slot) = self.tables[n][i].ready_slot(entry, |place| self.r.views.of(place)) {
+            return if slot == NULL { 0 } else { self.r.views.va(slot) };
+        }
         // SAFETY: the caller's.
         unsafe {
             let c = self.cell(n, i, entry);

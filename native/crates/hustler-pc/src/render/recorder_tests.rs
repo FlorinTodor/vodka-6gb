@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1190, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1190 at e17079d37751cfe570923fe6501df4b6d901edae
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
@@ -550,6 +552,42 @@ fn persistent(d: &Desk) {
         assert!(d.r.views.is_short(slot), "constants of the card's memory have a short address");
     }
     assert!(d.r.views.buffer(21, &bytes(HIGH + 0x500, 12)));
+}
+
+#[test]
+fn ready_entries_follow_current_slots_without_wrapping() {
+    let mut table = Table { run: NONE, ..Table::default() };
+    assert_eq!(table.ready_slot(0, |_| panic!("dynamic table")), None);
+    table.run = TITLE - 2;
+    for slot in [4, 0, 37, TITLE - 1, NONE] {
+        let resolved = table.ready_slot(1, |place| {
+            assert_eq!(place, TITLE - 1);
+            slot
+        });
+        assert_eq!(resolved, (slot != NONE).then_some(slot));
+    }
+    for entry in [2, 3, u32::MAX] {
+        assert_eq!(table.ready_slot(entry, |_| panic!("outside the heap")), Some(NULL));
+    }
+}
+
+#[test]
+fn ready_entries_resolve_the_same_slot_and_bytes_as_the_record() {
+    let Some(mut d) = Desk::new("ready-slots", &[], &[]) else { return };
+    persistent(&d);
+    d.rec.tables[0][0].run = 20;
+    // SAFETY: the desk owns the records, slots and view base.
+    unsafe {
+        for entry in [0, 1, 2, TITLE - 20, u32::MAX] {
+            let c = d.rec.cell(0, 0, entry);
+            assert_eq!(d.rec.slot_of(0, 0, entry), c.slot);
+            assert_eq!(d.rec.bytes_of(0, 0, entry), c.va);
+            if entry >= TITLE - 20 {
+                assert_eq!((c.slot, c.va, c.record), (NULL, 0, 0));
+            }
+        }
+    }
+    d.quiet();
 }
 
 #[test]

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 //! Every view the game's programs can ask for, by the number they ask with (`docs/PC_RENDER.md`, "Views").
 //!
 //! The engine keeps its persistent views in one heap and names a view by its place there; the finished programs index the card's heap
@@ -139,6 +141,32 @@ impl Mapped {
 unsafe impl Send for Mapped {}
 // SAFETY: as above.
 unsafe impl Sync for Mapped {}
+
+/// Collect adjacent source slots in order, up to one batch of ranges.
+/// The destination is a single continuous span of the ring.
+const COPY_RANGES: usize = 16;
+
+#[inline]
+fn copy_ranges(
+    slots: &[u32],
+    handle: impl Fn(u32) -> D3D12_CPU_DESCRIPTOR_HANDLE,
+    starts: &mut [D3D12_CPU_DESCRIPTOR_HANDLE; COPY_RANGES],
+    sizes: &mut [u32; COPY_RANGES],
+) -> (usize, usize) {
+    let (mut used, mut ranges) = (0, 0);
+    while used < slots.len() && ranges < COPY_RANGES {
+        let first = slots[used];
+        let begin = used;
+        used += 1;
+        while used < slots.len() && slots[used] == slots[used - 1] + 1 {
+            used += 1;
+        }
+        starts[ranges] = handle(first);
+        sizes[ranges] = (used - begin) as u32;
+        ranges += 1;
+    }
+    (used, ranges)
+}
 
 /// A heap by its numbers.
 struct Heap {
@@ -1545,6 +1573,37 @@ impl Views {
         unsafe { self.device.CopyDescriptorsSimple(count, self.seen.at(to), self.plain.at(from), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
     }
 
+    /// The recorder already bound contiguous runs in place. Batch the remaining copies.
+    // Keep the range arrays off the cache hit path.
+    #[inline(never)]
+    pub(super) fn copy_run(&self, mut to: u32, mut from: &[u32]) {
+        let mut starts = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); COPY_RANGES];
+        let mut sizes = [0; COPY_RANGES];
+        while !from.is_empty() {
+            let (used, ranges) = copy_ranges(from, |slot| self.plain.at(slot), &mut starts, &mut sizes);
+            let count = used as u32;
+            if ranges == 1 {
+                self.copy(to, from[0], count);
+            } else {
+                // SAFETY: the plain source heap and visible ring are distinct and of the same type.
+                // The source lengths sum to count. Only the initialized prefix is used during the call.
+                unsafe {
+                    self.device.CopyDescriptors(
+                        1,
+                        &self.seen.at(to),
+                        Some(&count),
+                        ranges as u32,
+                        starts.as_ptr(),
+                        Some(sizes.as_ptr()),
+                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    );
+                }
+            }
+            to += count;
+            from = &from[used..];
+        }
+    }
+
     pub(crate) fn frame(&self) {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         self.places.frame();
@@ -1820,6 +1879,24 @@ mod tests {
         assert_eq!((b.take(), b.over.load(Relaxed)), (2, 2));
     }
 
+    #[test]
+    fn fragmented_views_keep_order_across_copy_batches() {
+        let mut slots: Vec<u32> = (0..15).map(|i| i * 3).collect();
+        slots.extend([100, 101, 102, 3, 3, 4, NULL]);
+        let mut starts = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); COPY_RANGES];
+        let mut sizes = [0; COPY_RANGES];
+        let handle = |slot| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 64 + slot as usize * 32 };
+        let mut seen = Vec::new();
+        for (used, ranges) in [(18, 16), (4, 3)] {
+            assert_eq!(copy_ranges(&slots[seen.len()..], handle, &mut starts, &mut sizes), (used, ranges));
+            for i in 0..ranges {
+                let slot = ((starts[i].ptr - 64) / 32) as u32;
+                seen.extend(slot..slot + sizes[i]);
+            }
+        }
+        assert_eq!(seen, slots);
+    }
+
     /// The heaps, the views every signature has, and buffer views of every kind, with the debug layer's agreement.
     #[test]
     fn the_heap_holds_views_the_card_accepts() {
@@ -1857,6 +1934,7 @@ mod tests {
             assert_eq!(words, (3..9).map(|n| v.word(n, packed)).collect::<Vec<_>>());
         }
         v.copy(Views::ring_slot(2, 7), 3, 5);
+        v.copy_run(Views::ring_slot(2, 12), &[5, 5, 3, 4, 7, 6, 3, 7, 3, 5, 3, 5, 3, 5, 3, 5, 3, 5, 6]);
         v.sampler(127, &[0x55, 1, 2, 3, 0, 16, 1, 0, 0, 0, 0, 0, 0x4480_0000]);
         gpu.run(|l| {
             // SAFETY: heaps of ours on a list of ours.

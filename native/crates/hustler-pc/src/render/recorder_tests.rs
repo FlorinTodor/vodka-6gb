@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1189 at 18b8039b881ef642452d74afca9466c6a7c3fb09
 // VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
@@ -567,6 +569,22 @@ fn ready_table_words_change_with_the_numbered_entries() {
     assert_eq!(d.rec.tally.ready_copied, 2);
     assert_eq!(d.rec.tally.table_words, 6);
     d.quiet();
+}
+
+#[test]
+fn copied_views_keep_slot_order_and_length_until_invalidated() {
+    let mut copies = CopiedRuns::default();
+    let runs: [&[u32]; 5] = [&[7, 3], &[3, 7], &[7, 3, 0], &[7, 3, 0, 0], &[7, 3, 0, 0, 0]];
+    for (i, slots) in runs.iter().enumerate() {
+        assert_eq!(copies.get(slots), None);
+        copies.insert(slots, i as u32);
+    }
+    assert_eq!((copies.short.len(), copies.long.len()), (4, 1));
+    for (i, slots) in runs.iter().enumerate() {
+        assert_eq!(copies.get(slots), Some(&(i as u32)));
+    }
+    copies.clear();
+    assert!(runs.iter().all(|slots| copies.get(slots).is_none()));
 }
 
 #[test]

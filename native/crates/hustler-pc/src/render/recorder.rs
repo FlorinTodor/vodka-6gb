@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1193, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1193 at 230ff94b68fa7623a162028eb751fe79b9acaf90
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1189, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1189 at 18b8039b881ef642452d74afca9466c6a7c3fb09
 // VODKA Continued, 2026-12-26. Adapted Darner #1188, GPL-3.0-or-later.
@@ -721,6 +723,46 @@ impl Runs {
     }
 }
 
+/// A frame's copied views. Keep short keys inline. Include the length because slot zero is valid.
+#[derive(Default)]
+struct CopiedRuns {
+    short: Map<(u8, [u32; 4]), u32>,
+    long: Map<Box<[u32]>, u32>,
+}
+
+impl CopiedRuns {
+    #[inline]
+    fn key(slots: &[u32]) -> Option<(u8, [u32; 4])> {
+        match *slots {
+            [a, b] => Some((2, [a, b, 0, 0])),
+            [a, b, c] => Some((3, [a, b, c, 0])),
+            [a, b, c, d] => Some((4, [a, b, c, d])),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn get(&self, slots: &[u32]) -> Option<&u32> {
+        match Self::key(slots) {
+            Some(key) => self.short.get(&key),
+            None => self.long.get(slots),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, slots: &[u32], first: u32) {
+        match Self::key(slots) {
+            Some(key) => self.short.insert(key, first),
+            None => self.long.insert(slots.into(), first),
+        };
+    }
+
+    fn clear(&mut self) {
+        self.short.clear();
+        self.long.clear();
+    }
+}
+
 /// See the module.
 pub(crate) struct Recorder {
     r: Arc<Renderer>,
@@ -757,7 +799,7 @@ pub(crate) struct Recorder {
     runs: Runs,
     word_scratch: Vec<u32>,
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
-    copies: Map<Box<[u32]>, u32>,
+    copies: CopiedRuns,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
     /// The frame in which the piece and the block of the ring were taken.
@@ -826,7 +868,7 @@ impl Recorder {
             program: None,
             runs: Runs::default(),
             word_scratch: Vec::new(),
-            copies: Map::default(),
+            copies: CopiedRuns::default(),
             went: 0,
             frame: 0,
             beside: Map::default(),
@@ -2307,15 +2349,9 @@ impl Recorder {
                 first
             } else {
                 let first = self.ring_slots(run.count);
-                // Views that follow each other there too are copied in one go.
-                let mut at = 0;
-                while at < from.len() {
-                    let same = (1..from.len() - at).take_while(|&k| from[at + k] == from[at] + k as u32).count() + 1;
-                    r.views.copy(first + at as u32, from[at], same as u32);
-                    at += same;
-                }
+                r.views.copy_run(first, from);
                 self.tally.runs += 1;
-                self.copies.insert((&*from).into(), first);
+                self.copies.insert(from, first);
                 first
             };
             self.runs.remember(run.param, key, (first, shifts));

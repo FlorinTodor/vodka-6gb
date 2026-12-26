@@ -789,6 +789,18 @@ impl Space {
 
     #[inline]
     fn backed_in_window(&self, address: u64, len: u64) -> bool {
+        let first = address / GRANULE;
+        let last = (address + len.max(1) - 1) / GRANULE;
+        if first == last {
+            return self.granule(first) != 0;
+        }
+        // A part stays in its OnceLock. Reuse it for the range, but read each granule afresh.
+        if first / PER == last / PER {
+            let Some(part) = self.part(first / PER) else { return false };
+            let range = (first % PER) as usize..=(last % PER) as usize;
+            return part.granules[range].iter().all(|g| g.load(Acquire) != 0);
+        }
+        // Over a seam, the first window must show the following granules too.
         Self::touched(address, len)
             .all(|(g, over)| self.granule(g) != 0 && (!over || self.also_before(g)))
     }
@@ -1652,6 +1664,31 @@ mod tests {
     /// Different bytes for every place: a command that takes a wrong one must not find the same.
     fn bytes_of(n: usize, len: u32) -> Vec<u8> {
         (0..len).map(|i| (i.wrapping_mul(31).wrapping_add(n as u32 * 0x9e37) >> 3) as u8 ^ n as u8).collect()
+    }
+
+    #[test]
+    fn backing_checks_include_holes_and_the_first_byte_across_a_seam() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let seam = 5 * STEP;
+        let start = seam - 3 * GRANULE;
+        space.back(start, 1).expect("first granule");
+        space.back(seam - 1, 1).expect("third granule");
+        assert!(space.backed(start, GRANULE));
+        assert!(!space.backed(start + GRANULE, 0));
+        assert!(!space.backed(start, 3 * GRANULE));
+        assert_eq!(space.known_bytes(start + 1, 3 * GRANULE - 1), None);
+        space.back(start + GRANULE, 1).expect("middle granule");
+        assert!(space.backed(start + GRANULE, 0));
+        assert!(space.known_bytes(start + 1, 3 * GRANULE - 1).is_some());
+        space.back(seam, 1).expect("next window");
+        assert!(space.backed(seam, 1));
+        assert!(!space.backed(start, 3 * GRANULE + 1));
+        space.back(seam - 1, 2).expect("both windows");
+        assert!(space.backed(start, 3 * GRANULE + 1));
+        drop(space); // Submit and settle the pending mappings before checking the debug queue.
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
     #[test]

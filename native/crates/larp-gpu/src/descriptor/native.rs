@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Build the default slot range helper only for tests.
 //! `LARP_NATIVE_DESC=1` (12-20, milestone N4 steps 1 and 2, off by default):
 //! views the title creates become real D3D12 descriptors at once.
 //!
@@ -1620,6 +1621,7 @@ enum Entry<R> {
 }
 
 impl<R: Clone> Slots<R> {
+    #[cfg(test)]
     fn new() -> Self {
         Self::range(0, 4096)
     }

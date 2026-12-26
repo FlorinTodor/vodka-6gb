@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Remove the unnecessary mutable binding in the barrier test.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Times for people: what the kinds of barriers cost on this card (a measurement, not a test of anything).
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -429,7 +430,7 @@ fn whether_a_new_list_still_refuses_by_tiles() {
         D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None).unwrap();
         let blob = blob.unwrap();
         let root: ID3D12RootSignature = d.CreateRootSignature(0, std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())).unwrap();
-        let mut state = |test: D3D12_COMPARISON_FUNC| -> ID3D12PipelineState {
+        let state = |test: D3D12_COMPARISON_FUNC| -> ID3D12PipelineState {
             let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
                 VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() },

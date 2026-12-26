@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Keep the unsampled helper for tests and its documentation links.
 //! (12-19, M5 step 2) The decode a translated program will run to turn a
 //! record of the game's own descriptor table into the word a table's list
 //! holds for the entry, written as plain functions over numbers
@@ -216,6 +217,7 @@ pub fn direct_word(words: [u64; 4], dir: &impl Directory) -> (Form, Result<u32, 
 ///
 /// The one thing [`direct_word`] says that this does not: a fed range that is
 /// not made (`end` is 0) takes no bytes or constants (the model's `None`).
+#[cfg(any(test, doc))]
 pub(crate) fn emit_direct_word(s: &mut Shader, c: usize, record: V) -> V {
     emit_direct_word_at(s, c, record, None)
 }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Refresh frame generation status while its setting is selected.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9) and the player's settings (F10).
 //!
@@ -386,6 +387,8 @@ impl Panels {
                 mnk::set_capturing_rebind(false);
                 OPEN.store(false, Relaxed);
                 self.menu = None;
+            } else {
+                menu_changed |= menu.refresh_generation(now, render::streamline::generation);
             }
         }
         let figures_due = figures > 0 && (another || figures != self.figures || self.next.is_none_or(|next| now >= next));

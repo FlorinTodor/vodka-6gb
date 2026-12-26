@@ -1,9 +1,11 @@
+// VODKA Continued, 2026-12-26. Keep the selected multiplier separate from DLSS-G output.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The player's settings on a panel: where the choice stands, what a key does to it, and how it looks. What comes of a change is not done here:
 //! every key is answered with what is to be done ([`Act`]).
 use std::time::{Duration, Instant};
 
 use super::page::*;
+use crate::render::streamline::Generation;
 
 /// How many lines there are for settings; with more of them the page moves along.
 const LINES: usize = 14;
@@ -81,12 +83,14 @@ pub(super) struct Menu {
     listening: bool,
     /// What there is to say of the last change, and whether it went wrong.
     said: Option<(String, bool)>,
+    generation: Option<Generation>,
+    next_generation: Option<Instant>,
 }
 
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = vec![(0, 0); leaves.len()];
-        Menu { leaves, leaf: 0, places, changed: None, listening: false, said: None }
+        Menu { leaves, leaf: 0, places, changed: None, listening: false, said: None, generation: None, next_generation: None }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -98,6 +102,20 @@ impl Menu {
             place.0 = place.0.min(leaf.items.len().saturating_sub(1));
         }
         self.changed = None;
+    }
+
+    /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.
+    pub(super) fn refresh_generation(&mut self, now: Instant, read: impl FnOnce() -> Option<Generation>) -> bool {
+        if !self.item().is_some_and(|i| i.key == "frame_generation" && !matches!(i.is, Is::Unavailable(_))) {
+            self.next_generation = None;
+            return self.generation.take().is_some();
+        }
+        if self.next_generation.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_generation = Some(now + Duration::from_millis(250));
+        let Some(state) = read() else { return false };
+        self.generation.replace(state) != Some(state)
     }
 
     /// How it went with a change.
@@ -270,7 +288,13 @@ impl Menu {
         let y = p.more(1.5);
         let when = || item.and_then(|i| i.when).map(|when| (when.to_owned(), QUIET));
         let said = self.said.as_ref().map(|(text, wrong)| (text.clone(), if *wrong { BAD } else { GOOD }));
-        if let Some((text, colour)) = said.or_else(when) {
+        if let Some(g) = self.generation.filter(|_| !matches!(self.said, Some((_, true)))) {
+            let rate = |n: u32| if n == 0 { "--".to_string() } else { format!("{n}x") };
+            let accepted = if g.accepted == 0 { "Off".to_string() } else { rate(g.accepted) };
+            let kept = if said.is_some() { "Kept.   " } else { "" };
+            let line = format!("{kept}DLSS-G   Driver max {}   Accepted {accepted}   Last shown {}", rate(g.limit), rate(g.shown));
+            p.words([MARGIN, y], [INSIDE, 1.5], line, How::of(QUIET).em(0.9));
+        } else if let Some((text, colour)) = said.or_else(when) {
             p.words([MARGIN, y], [INSIDE, 1.5], text, How::of(colour));
         }
         p.more(0.3);
@@ -307,6 +331,31 @@ mod tests {
         let keys = vec![item("Jump", Is::Key("Space".into())), item("back", Is::Does), item("set", Is::Fixed { value: "on".into(), by: "LARP_SET" })];
         let many: Vec<Item> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"].into_iter().map(|k| one(k, 3)).collect();
         Menu::new(vec![Leaf { name: "Picture", items: many }, Leaf { name: "Keys", items: keys }])
+    }
+
+    #[test]
+    fn generation_refresh_preserves_a_pending_choice_and_save_errors() {
+        let now = Instant::now();
+        let choices = ["default", "off", "2x", "3x", "4x"].map(String::from).to_vec();
+        let row = item("frame_generation", Is::One { of: choices, at: 3 });
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![row, one("other", 2)] }]);
+        let has = |m: &Menu, text: &str| m.page().marks.iter().any(|mark| matches!(mark, Mark::Words { text: t, .. } if t.contains(text)));
+        let low = Generation { limit: 2, accepted: 2, shown: 1 };
+        assert!(menu.refresh_generation(now, || Some(low)));
+        assert!(has(&menu, "Driver max 2x   Accepted 2x   Last shown 1x"));
+        assert!(menu.act(Do::Right, now).is_empty());
+        assert!(!menu.refresh_generation(now, || panic!("polled too soon")));
+        let later = now + Duration::from_millis(250);
+        assert!(menu.refresh_generation(later, || Some(Generation { limit: 4, ..low })));
+        assert!(has(&menu, "4x") && has(&menu, "Driver max 4x   Accepted 2x"));
+        assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "frame_generation", to: 4 }));
+        menu.went("frame_generation", Ok(()));
+        assert!(has(&menu, "Kept.   DLSS-G"));
+        menu.went("frame_generation", Err("read only".into()));
+        assert!(has(&menu, "read only") && !has(&menu, "Driver max"));
+        menu.act(Do::Down, later);
+        menu.refresh_generation(later, || panic!("unrelated row"));
+        assert!(!has(&menu, "Driver max"));
     }
 
     #[test]

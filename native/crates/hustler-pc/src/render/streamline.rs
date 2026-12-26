@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Distinguish reported, accepted and shown frame counts for F10.
 // VODKA Continued, 2026-12-26. Retry rejected higher multipliers on later presents.
 // VODKA Continued, 2026-12-26. Keep accepted resize Off through the first present.
 // VODKA Continued, 2026-12-26. Track the frame count accepted by Streamline.
@@ -157,9 +158,17 @@ pub(crate) fn unavailable() -> Option<super::Unavailable> {
 
 /// The host's swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
-/// The most frames the card generates to each of the title's, as the driver
-/// last said (1 until it says).
-static MOST: AtomicU32 = AtomicU32::new(1);
+/// Highest confirmed extra frame limit for these buffers. Zero means unknown.
+static MOST: AtomicU32 = AtomicU32::new(0);
+
+// Streamline can report one extra before the first generated frame even
+// on a card that supports 4x. A report covering every menu choice needs
+// no warm-up. Only the presentation path updates this cache.
+fn record_limit(cache: &AtomicU32, reported: u32, shown: u32) {
+    if (reported >= 3 || shown >= 2) && reported > cache.load(Relaxed) {
+        cache.store(reported, Relaxed);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resize {
@@ -985,9 +994,10 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, with the options it reads.
             let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
-            let most = if code == abi::RESULT_OK { state.num_frames_to_generate_max.max(1) } else { 1 };
-            MOST.store(most, Relaxed);
-            options.num_frames_to_generate = given.proposal(count, most);
+            let most = if code == abi::RESULT_OK { state.num_frames_to_generate_max } else { 0 };
+            record_limit(&MOST, most, 0);
+            // One extra is the conservative trial when the probe could not tell us.
+            options.num_frames_to_generate = given.proposal(count, most.max(1));
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
         let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
@@ -1032,9 +1042,7 @@ pub(crate) fn presented() {
     }
     SHOWN.store(state.num_frames_actually_presented, Relaxed);
     SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
-    if state.num_frames_to_generate_max > 0 {
-        MOST.store(state.num_frames_to_generate_max, Relaxed);
-    }
+    record_limit(&MOST, state.num_frames_to_generate_max, state.num_frames_actually_presented);
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
         tracing::warn!(
@@ -1050,6 +1058,7 @@ pub(crate) fn presented() {
 /// refresh the options at present even when the requested count is unchanged.
 pub(crate) fn resizing() {
     // The next tagged frame starts anew.
+    MOST.store(0, Relaxed);
     *SIZES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if !ready() {
         return;
@@ -1068,6 +1077,28 @@ pub(crate) fn resizing() {
             once!(warn, "Streamline frame generation: resize could not switch it off: {} ({code})", abi::result_name(code));
         }
     }
+}
+
+/// Totals including the base frame, as reported to the settings panel.
+/// Zero means no limit or output sample yet, or Off for the accepted options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Generation {
+    pub(crate) limit: u32,
+    pub(crate) accepted: u32,
+    pub(crate) shown: u32,
+}
+
+impl Generation {
+    fn of(limit: u32, applied: u32, shown: u32) -> Self {
+        let total = |extra: u32| if extra == 0 { 0 } else { extra.saturating_add(1) };
+        Self { limit: total(limit), accepted: total(applied), shown: if applied == 0 { 0 } else { shown } }
+    }
+}
+
+/// Read only cached data. Skip this poll if the presenter is submitting options.
+pub(crate) fn generation() -> Option<Generation> {
+    let state = GIVEN.try_lock().ok()?;
+    Some(Generation::of(MOST.load(Relaxed), state.applied, shown_each()))
 }
 
 /// Frames the driver showed for the title's last presented one (its own and
@@ -1194,6 +1225,29 @@ mod tests {
         for (code, why) in [(2, UpdateDriver), (3, UpdateWindows), (4, Scheduling), (6, Unsupported), (7, Unsupported), (32, Unsupported), (-1, InitFailed)] {
             assert_eq!(failure(code), why);
         }
+    }
+
+    #[test]
+    fn a_low_startup_report_is_provisional_until_generation_starts() {
+        let limit = AtomicU32::new(0);
+        record_limit(&limit, 1, 0);
+        record_limit(&limit, 1, 1);
+        assert_eq!(limit.load(Relaxed), 0);
+        record_limit(&limit, 3, 1);
+        record_limit(&limit, 1, 2);
+        assert_eq!(limit.load(Relaxed), 3);
+        limit.store(0, Relaxed);
+        record_limit(&limit, 1, 2);
+        assert_eq!(limit.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn generation_reports_totals_without_guessing_the_limit_or_output() {
+        assert_eq!(Generation::of(0, 0, 3), Generation { limit: 0, accepted: 0, shown: 0 });
+        assert_eq!(Generation::of(0, 1, 0), Generation { limit: 0, accepted: 2, shown: 0 });
+        assert_eq!(Generation::of(3, 1, 1), Generation { limit: 4, accepted: 2, shown: 1 });
+        assert_eq!(Generation::of(1, 3, 4), Generation { limit: 2, accepted: 4, shown: 4 });
+        assert_eq!(Generation::of(5, 3, 4), Generation { limit: 6, accepted: 4, shown: 4 });
     }
 
     #[test]

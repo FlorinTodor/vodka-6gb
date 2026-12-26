@@ -474,11 +474,13 @@ fn steps(times: &[f32], whole: f32) -> String {
     let mut gone = 0.0;
     let count = times.iter().rev().take_while(|&&ms| { gone += ms; gone <= whole }).count();
     let of = &times[times.len() - count..];
-    let (Some(most), n) = (of.iter().copied().reduce(f32::max), of.len() as f32) else { return "nothing".into() };
+    if of.is_empty() {
+        return "nothing".into();
+    }
     let steps: Vec<f32> = of.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
     let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
     let large = steps.iter().filter(|&&ms| ms > 5.0).count();
-    format!("{count} pictures, {:.1} ms each, {mean:.1} ms from one to the next, {large} times more than 5 ms, longest {most:.1} ms", of.iter().sum::<f32>() / n)
+    format!("{mean:.1} ms from one to the next, {large} times more than 5 ms; {}", numbers(of))
 }
 
 impl Scene {
@@ -1339,7 +1341,7 @@ mod tests {
     fn how_evenly_pictures_come_is_said_of_the_flight_alone() {
         // (The two in front came before it.)
         let said = steps(&[90.0, 10.0, 10.0, 20.0, 10.0, 20.0, 20.0], 85.0);
-        assert_eq!(said, "5 pictures, 16.0 ms each, 7.5 ms from one to the next, 3 times more than 5 ms, longest 20.0 ms");
+        assert!(said.starts_with("7.5 ms from one to the next, 3 times more than 5 ms; 5 frames in 0.1 s, 62.5 fps, 1% low 50.0"), "{said}");
         assert_eq!(steps(&[], 10.0), "nothing");
     }
 

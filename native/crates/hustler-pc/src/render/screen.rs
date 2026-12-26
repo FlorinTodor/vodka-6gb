@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Apply frame generation Off at present.
 // VODKA Continued, 2026-12-26. Skip the monitor lookup when waiting for a refresh.
 //! The screen: what the engine shows goes into the buffer its window shows next (`docs/PC_RENDER.md`, "Present").
 //!
@@ -280,9 +281,11 @@ impl State {
             let shot = Shot { size, format, pitch: footprint.RowPitch as usize, rows: mapped(&bytes)?, white: chain.white };
             self.shots.take(frame, shot);
         }
-        framegen::present(number, inputs, bare.map(|(bare, _)| bare), size, BUFFERS);
+        let sample = framegen::present(number, inputs, bare.map(|(bare, _)| bare), size, BUFFERS);
         let done = chain.present();
-        streamline::presented();
+        if sample {
+            streamline::presented();
+        }
         reflex::presented(number);
         done?;
         self.shown += 1;

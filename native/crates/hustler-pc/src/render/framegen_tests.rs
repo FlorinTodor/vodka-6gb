@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Apply frame generation Off at present.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Frame generation and Reflex on the card, with a window on the screen for some seconds: how many frames it shows for each of ours.
 use std::sync::atomic::Ordering::*;
@@ -102,4 +103,22 @@ fn the_window_shows_more_frames_than_there_are() {
     let shown = streamline::shown_each();
     println!("shown for the last: {shown}");
     assert_eq!(shown, streamline::count() + 1);
+    assert!(streamline::generating() > 0);
+
+    // Like the live F10 switch, stop recording inputs. The previous options must
+    // still be turned off at the next present, before any new depth or motion.
+    streamline::generate(Some(0.0));
+    assert!(!framegen::on());
+    for _ in 0..2 {
+        assert_eq!(reflex::tick(1), 7);
+        reflex::posted(0);
+        reflex::submits();
+        let planes = [plane(&scene, 0), plane(&over, 0)];
+        // SAFETY: the same live test pictures.
+        unsafe { screen.show(2, planes.as_ptr()) };
+        assert_eq!(streamline::generating(), 0);
+        assert_eq!(streamline::shown_each(), 0);
+    }
+    // SAFETY: a plain query.
+    unsafe { gpu.device.GetDeviceRemovedReason() }.unwrap();
 }

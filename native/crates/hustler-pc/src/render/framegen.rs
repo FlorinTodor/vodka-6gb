@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Apply frame generation Off at present.
 //! What frame generation ([`super::streamline`]) has to know of each of the engine's frames, from its upscaler's call to its present.
 //!
 //! The call comes on a thread that records, the present on the one that feeds the queues, and the next frame is recorded meanwhile. So copies of
@@ -245,9 +246,21 @@ static GIVEN: Mutex<VecDeque<Given>> = Mutex::new(VecDeque::new());
 static EARLIER: Mutex<Option<View>> = Mutex::new(None);
 
 /// Right before the present of the frame `number`: Streamline is given what there is of it. `bare`: its picture without the interface.
-pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) {
-    if !on() {
-        return;
+/// Returns whether to ask Streamline for its counters after this present.
+pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) -> bool {
+    let count = streamline::count();
+    if count == 0 {
+        // The last accepted options can still be On. Send empty tags and Off before
+        // presenting. Retry until accepted, even if there is no new upscaler input.
+        if !streamline::ready() || streamline::generating() == 0 {
+            return false;
+        }
+        *held(&EARLIER) = None;
+        streamline::present(number, None, size, buffers, 0);
+        return true;
+    }
+    if !streamline::reflex_ready() {
+        return false;
     }
     let mut earlier = held(&EARLIER);
     let view = inputs.as_ref().and_then(|i| View::of(i.camera.as_ref()?, i.said.planes, i.said.fov, i.said.depth_inverted));
@@ -272,13 +285,14 @@ pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Re
         camera,
         hudless: bare.as_ref().map(|t| (t, BARE_REST.0 as u32)),
     });
-    let generated = streamline::present(number, frame.as_ref(), size, buffers, streamline::count());
+    let generated = streamline::present(number, frame.as_ref(), size, buffers, count);
     *earlier = if generated { view } else { None };
     let mut given = held(&GIVEN);
     given.push_back(inputs.map(|i| (i.copies, bare)));
     while given.len() > KEPT {
         given.pop_front();
     }
+    true
 }
 
 /// What the log says of it now and then.

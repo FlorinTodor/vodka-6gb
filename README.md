@@ -1,5 +1,17 @@
 # Vodka Continued
 
+> [!CAUTION]
+> **Fake website: do not download anything from `vodkacontinued[.]com`.** It is not ours. Its download is malware that steals passwords and logins ([VirusTotal](https://www.virustotal.com/gui/file/5fd4bf582d4bf479d95cd5d4a48f1201251135c5c3bb425d085d44e63f3bc936)).
+>
+> **Vodka Continued has only two official websites:**
+>
+> - GTA Hub: <https://git.gtahub.st/ClemEsBot1/vodka-continued>
+> - CodeFloe: <https://codefloe.com/ClemEsBot1/vodka-continued>
+>
+> **There will never be another one.** Any other website that says it is official is fake, whatever its name.
+>
+> If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
+
 The original VODKA project has shut down. Vodka Continued goes on from its last version. This is version **1.1.1**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 73 open pull requests for the original, and 67 that the community made for this fork.
 
 > [!IMPORTANT]

@@ -1697,7 +1697,7 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
     // failed thread start, normal inline resolution covers the remainder.
     static HELPERS: OnceLock<Vec<Ahead<Vec<Arc<Hosted>>>>> = OnceLock::new();
     let helpers = HELPERS.get_or_init(|| {
-        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let cpus = larp_core::processors().map_or(1, |n| n.get());
         (0..burst_workers(cpus))
             .filter_map(|_| Ahead::start("larp-mips-burst", 1, |batch: Vec<Arc<Hosted>>| {
                 for h in batch {
@@ -1934,7 +1934,7 @@ impl<T> Drop for Workers<T> {
 
 impl<T: Send + 'static> Workers<T> {
     fn start(name: &'static str, capacity: usize, work: fn(T)) -> Option<Self> {
-        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let logical = larp_core::processors().map_or(1, |n| n.get());
         let queue = Arc::new(WorkQueue::new(capacity));
         let mut started = false;
         for i in 0..pool_workers(logical) {

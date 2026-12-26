@@ -3526,7 +3526,7 @@ pub(crate) fn effective_frame_threads() -> usize {
     if bound > 0 {
         bound
     } else {
-        std::thread::available_parallelism().map_or(8, |n| n.get())
+        larp_core::processors().map_or(8, |n| n.get())
     }
 }
 
@@ -3541,7 +3541,7 @@ impl WorkerCpus {
     pub(crate) fn current() -> Self {
         let frame = effective_frame_threads();
         let background = STREAM_TOPOLOGY.get().map_or(0, |t| t.1);
-        let available = std::thread::available_parallelism().map_or(frame, |n| n.get());
+        let available = larp_core::processors().map_or(frame, |n| n.get());
         Self::new(frame, background, available)
     }
 

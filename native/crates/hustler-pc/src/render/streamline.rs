@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Keep accepted frame generation options on resize failure.
 //! NVIDIA Streamline: DLSS frame generation and Reflex, as larp-dilih 1.2.2 drives them (GPL-3.0; its way is Darner's).
 //!
 //! Streamline shows the frames: the window's buffers are its proxy, and one present of ours becomes the generated frames and the engine's own, at
@@ -136,9 +137,34 @@ static MOST: AtomicU32 = AtomicU32::new(1);
 struct Given {
     on: bool,
     count: u32,
+    // A rejected resize request leaves the old count active for the old buffers.
+    refresh: bool,
 }
 
-static GIVEN: Mutex<Given> = Mutex::new(Given { on: false, count: 0 });
+impl Given {
+    const OFF: Self = Self { on: false, count: 0, refresh: false };
+
+    fn needs(&self, count: u32) -> bool {
+        self.refresh || self.count != count
+    }
+
+    fn resized(&mut self, code: i32) -> bool {
+        let accepted = self.accepted(0, code);
+        self.refresh = !accepted;
+        accepted
+    }
+
+    // Keep the previous options until Streamline accepts their replacement.
+    fn accepted(&mut self, count: u32, code: i32) -> bool {
+        if !matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM) {
+            return false;
+        }
+        *self = Self { on: count > 0, count, refresh: false };
+        true
+    }
+}
+
+static GIVEN: Mutex<Given> = Mutex::new(Given::OFF);
 
 fn given() -> std::sync::MutexGuard<'static, Given> {
     GIVEN.lock().unwrap_or_else(|e| e.into_inner())
@@ -872,7 +898,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
     };
     let on = tagged && count > 0;
     let wanted = if on { count } else { 0 };
-    if on != given.on || wanted != given.count {
+    if given.needs(wanted) {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.num_back_buffers = buffers;
@@ -898,12 +924,8 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             result = abi::result_name(code),
             "Streamline frame generation switched"
         );
-        if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
-            given.on = on;
-            given.count = wanted;
-            if !on {
-                SHOWN.store(0, Relaxed);
-            }
+        if given.accepted(wanted, code) && !on {
+            SHOWN.store(0, Relaxed);
         }
     }
     if given.on {
@@ -947,9 +969,9 @@ pub(crate) fn presented() {
     }
 }
 
-/// The host's swap chain buffers are about to be made again: frame
-/// generation is off until the next present that tags a frame (Streamline
-/// asks so).
+/// Ask Streamline to stop generation before the swap chain buffers change.
+/// The next present must submit options for the new buffers even if the
+/// previous count stays active because Streamline declined the request.
 pub(crate) fn resizing() {
     // The next tagged frame starts anew.
     *SIZES.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -962,10 +984,12 @@ pub(crate) fn resizing() {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
         // SAFETY: filled options.
-        unsafe { (functions.dlssg_set_options)(&viewport, &options) };
-        given.on = false;
-        given.count = 0;
-        SHOWN.store(0, Relaxed);
+        let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
+        if given.resized(code) {
+            SHOWN.store(0, Relaxed);
+        } else {
+            once!(warn, "Streamline frame generation: resize could not switch it off: {} ({code})", abi::result_name(code));
+        }
     }
 }
 
@@ -1080,6 +1104,28 @@ pub(crate) fn line() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_resize_preserves_the_last_accepted_options_until_present() {
+        for count in 1..=3 {
+            for next in 0..=3 {
+                let mut given = Given::OFF;
+                assert!(given.accepted(count, abi::RESULT_OK));
+                assert!(!given.needs(count));
+                assert!(!given.resized(-1));
+                assert!(given.on && given.count == count);
+                assert!(given.needs(next));
+                assert!(!given.accepted(next, -1));
+                assert!(given.needs(next));
+                assert!(given.on && given.count == count);
+                assert!(given.accepted(next, abi::RESULT_OK));
+                assert!(!given.needs(next));
+                assert_eq!((given.on, given.count), (next != 0, next));
+                assert!(given.resized(abi::RESULT_WARN_OUT_OF_VRAM));
+                assert!(!given.needs(0) && !given.on);
+            }
+        }
+    }
 
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {

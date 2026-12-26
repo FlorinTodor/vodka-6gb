@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The objects as the engine uses them: by the places in their tables.
 use std::sync::atomic::AtomicU64;
 
@@ -27,6 +28,7 @@ pub(in super::super) use call;
 
 #[test]
 fn the_engine_finds_its_way_through_the_tables() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let s = Arc::new(Submission::new(&gpu.device, gpu.queue.clone(), Mapper::new(&gpu.device).unwrap()).unwrap());
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());

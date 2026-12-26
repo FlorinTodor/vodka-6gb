@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Samplers in programs, and the places the driver gives them (`docs/PC_RENDER.md`, "Samplers in programs").
 //!
 //! NVIDIA's driver has a table of all different ones, in the order it hears of them, which is when a root signature with one is made. What it compiles
@@ -339,6 +340,7 @@ mod tests {
     #[test]
     #[ignore = "a part of another test"]
     fn one_run() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Ok(asked) = std::env::var(ASKED) else { return };
         let (others, folder) = asked.split_once(';').unwrap();
         let gpu = Gpu::get().expect("a card");
@@ -354,6 +356,7 @@ mod tests {
 
     #[test]
     fn what_is_kept_is_used_only_with_the_same_places() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         if Gpu::get().is_none() {
             return;
         }

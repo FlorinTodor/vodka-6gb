@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What everybody who calls Direct3D needs here.
 
 /// An error of Windows' with what was tried.
@@ -17,12 +18,20 @@ pub(crate) mod tests {
 
     use super::err;
 
+    /// Tests with a device share its debug queue, the mapper registry and
+    /// renderer counters. Take this once at test entry. Setup, the body and
+    /// local teardown then share one turn, even with several devices.
+    pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static CARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        CARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn debugged() -> bool {
         std::env::var_os("HUSTLER_D3D_DEBUG").is_some()
     }
 
     /// A device (the process has one for all tests); `None` on a PC without. With `HUSTLER_D3D_DEBUG=1` the debug layer watches it ([`complaints`]):
-    /// run the tests on one thread then, or one hears what another did.
+    /// hold the test guard through the test body and local teardown.
     pub(crate) fn device() -> Option<ID3D12Device> {
         static DEBUG: std::sync::Once = std::sync::Once::new();
         DEBUG.call_once(|| {
@@ -112,6 +121,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_debug_layer_says_what_is_wrong_when_it_is_asked_for() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(device) = device() else { return };
         if !debugged() {
             return;

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1200, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1200 at 0f4d17c9f8fa694a5bf61d8f36d48641ece94bb4
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
@@ -560,6 +561,7 @@ fn persistent(d: &Desk) {
 
 #[test]
 fn table_words_reuse_only_their_own_fresh_buffer() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("word-buffer", &[], &[]) else { return };
     let object = api::buffer(HIGH + 256, 256);
     let entries = [0, 4].map(|first| {
@@ -592,6 +594,7 @@ fn table_words_reuse_only_their_own_fresh_buffer() {
 
 #[test]
 fn only_a_fresh_draw_buffer_is_reused_for_its_slot() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("direct-buffer", &[], &[]) else { return };
     let object = api::buffer(HIGH + 256, 256);
     let record = records::of_object(false, Name::of(object), None, records::NOWHERE).unwrap();
@@ -646,6 +649,7 @@ fn ready_entries_follow_current_slots_without_wrapping() {
 
 #[test]
 fn ready_entries_resolve_the_same_slot_and_bytes_as_the_record() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("ready-slots", &[], &[]) else { return };
     persistent(&d);
     d.rec.tables[0][0].run = 20;
@@ -665,6 +669,7 @@ fn ready_entries_resolve_the_same_slot_and_bytes_as_the_record() {
 
 #[test]
 fn ready_table_words_change_with_the_numbered_entries() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("table-word-groups", &[], &[]) else { return };
     persistent(&d);
     // Both 20 and 22 have short addresses. Each slot requires one of
@@ -743,6 +748,7 @@ fn view_runs_follow_root_slots_and_expire_with_the_list() {
 
 #[test]
 fn tables_that_change_places_show_what_they_hold_now() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let source = "
         Buffer<float4> a : register(t0, space2);
         Buffer<float4> b : register(t1, space2);
@@ -803,6 +809,7 @@ fn tables_that_change_places_show_what_they_hold_now() {
 /// a raw view's shift in a list, and those that find it in the table's word.
 #[test]
 fn a_dispatch_reads_everything_the_engine_bound() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     for (flags, raw) in [(0, "plain_raw"), (1, "packed_raw")] {
         let Some(code) = compiled("cs_6_6", &format!("#define raw {raw}\n{FINDS}{READS}")) else { return };
         if !reads(raw, flags, code) {
@@ -1048,6 +1055,7 @@ fn drawing(topology: u32, pixel: u64, writes: bool) -> Object {
 /// Draws of every kind into one picture, read by a dispatch after a barrier of the engine's.
 #[test]
 fn draws_of_every_kind_make_the_picture_they_should() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let quad = format!("#define QUAD\n{FINDS}{COLOURS}");
     let sources = [("vs_6_0", PLACES), ("ps_6_6", &format!("{FINDS}{COLOURS}")), ("ps_6_6", &quad), ("ps_6_0", SHOWS_DEPTH), ("cs_6_0", READS_PICTURE), ("cs_6_0", WRITES_PICTURE)];
     let code: Vec<_> = sources.iter().map_while(|(profile, source)| compiled(profile, source)).collect();
@@ -1362,6 +1370,7 @@ impl Desk {
 /// Clears, copies of every kind and queries.
 #[test]
 fn clears_copies_and_queries_do_what_the_engine_asks() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let sources = [("vs_6_0", PLACES.to_owned()), ("ps_6_6", format!("{FINDS}{COLOURS}")), ("cs_6_0", READS_PICTURE.to_owned())];
     let code: Vec<_> = sources.iter().map_while(|(profile, source)| compiled(profile, source)).collect();
     let Ok([places, colours, picture]) = <[Vec<u8>; 3]>::try_from(code) else { return };
@@ -1551,6 +1560,7 @@ fn clears_copies_and_queries_do_what_the_engine_asks() {
 /// Frames of a loading screen go by while another thread fills a list: what that may read stays until the card is through with it.
 #[test]
 fn what_is_given_back_waits_for_lists_that_are_older() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(d) = Desk::new("older", &[], &[]) else { return };
     const FAR: u64 = 0x7_0000_0000;
     const BYTES: u64 = 1 << 16;
@@ -1571,6 +1581,7 @@ fn what_is_given_back_waits_for_lists_that_are_older() {
 /// The engine copies into a texture that came with a file: what it does not copy into stays. One it only copies out of stays the file's.
 #[test]
 fn a_texture_of_the_files_keeps_what_is_not_copied_over() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     use super::super::handles::Loaded;
     let Some(mut d) = Desk::new("taken", &[], &[]) else { return };
     let files = d.r.views.files.clone();
@@ -1615,6 +1626,7 @@ fn a_texture_of_the_files_keeps_what_is_not_copied_over() {
 /// reads it; so is a level of any texture for an item of the engine's.
 #[test]
 fn the_titles_processor_finds_what_the_card_wrote() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     use windows::Win32::System::Memory::*;
     let Some(mut d) = Desk::new("in place", &[], &[]) else { return };
     // SAFETY: memory of our own, given back below.

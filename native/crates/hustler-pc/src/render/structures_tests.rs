@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Structures from the engine's records to what rays hit in them: built, brought up to date, made smaller, traced, and the corners of what was
 //! hit looked up.
 use super::super::super::rays::{ALLOW_COMPACTION, ALLOW_UPDATE, Inputs, TOP};
@@ -160,6 +161,7 @@ fn hit(what: u32, z: f32, all: u32, x: f32) -> Hit {
 
 #[test]
 fn rays_hit_what_the_engine_described() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut s) = Scene::new() else { return };
     // Nothing is shown, and then something nobody built: rays hit nothing.
     assert_eq!(s.hits(), [MISS; 8]);
@@ -284,6 +286,7 @@ const NUMBERED: &str = "
 
 #[test]
 fn a_program_finds_a_structure_by_the_number_of_its_view() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut s) = Scene::of(NUMBERED, [vec![], vec![253], vec![ROOT_UAV]], vec![]) else { return };
     let found = |s: &mut Scene| {
         s.d.raise(engine::DISPATCH_MASK);

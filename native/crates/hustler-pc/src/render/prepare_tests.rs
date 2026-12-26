@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
@@ -270,6 +271,7 @@ fn some_of(list: &Path, every: usize, most: usize, to: &Path) -> usize {
 /// any more, and the next one goes on there. What Windows has of it is known for as long as it is there.
 #[test]
 fn another_process_compiles_what_is_missing() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let pack = real();
     let engine = pack.with_extension("pipelines");
@@ -347,6 +349,7 @@ fn another_process_compiles_what_is_missing() {
 #[test]
 #[ignore = "a measurement"]
 fn what_a_pipeline_costs() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let variable = |name: &str| std::env::var(name).ok();
     let pack = Arc::new(Pack::open(&real()).unwrap());

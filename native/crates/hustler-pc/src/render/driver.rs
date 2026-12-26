@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! What the driver and Windows do about pipelines beside us (`docs/PC_RENDER.md`, "Pipelines before play").
@@ -456,6 +457,7 @@ mod tests {
 
     #[test]
     fn what_the_driver_learnt_may_be_thrown_away() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         // (Without Windows' developer mode. To keep it from learning at all would take that.)
         assert_eq!(learnt_nothing(&gpu.device), Ok(()));
@@ -545,6 +547,7 @@ mod tests {
     /// A new number is new to the driver; a known one is not compiled again.
     #[test]
     fn the_driver_compiles_what_it_is_woken_with() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let first = wake(&gpu.device).expect("a pipeline");
         let number = now();

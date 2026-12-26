@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The card's side of the files' textures (`docs/PC_RENDER.md`, "The files' textures"): memory for them, the textures ([`Tex`]), room in which the
 //! processor lays their rows out ([`Card::lay`]), and the queue that copies those ([`Worker`]).
 //!
@@ -1327,6 +1328,7 @@ mod tests {
     /// byte for byte, and their memory dealt out again; and the debug layer has nothing to say.
     #[test]
     fn textures_are_filled_and_read_back_as_they_were_painted() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         let mut worker = Worker::default();
@@ -1387,6 +1389,7 @@ mod tests {
     /// become empty, and goes when there are too many, or after a while.
     #[test]
     fn one_nobody_has_any_more_serves_as_the_next_of_its_kind() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         let mut worker = Worker::default();
@@ -1441,6 +1444,7 @@ mod tests {
 
     #[test]
     fn what_somebody_waits_for_goes_first() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let mut all: VecDeque<u32> = (0..8).collect();
         assert_eq!((to_the_front(&mut all, |n| n % 3 == 2), all.make_contiguous().to_vec()), (2, vec![2, 5, 0, 1, 3, 4, 6, 7]));
         assert_eq!(to_the_front(&mut all, |_| false), 0);
@@ -1460,6 +1464,7 @@ mod tests {
     /// it.
     #[test]
     fn what_goes_first_takes_along_what_it_is_made_of() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         let mut worker = Worker::default();
@@ -1492,6 +1497,7 @@ mod tests {
     /// Many textures, most of which go again: those that are left move together, are the same as before, and the memory goes back.
     #[test]
     fn what_is_left_in_many_heaps_moves_into_few() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         let mut worker = Worker::default();
@@ -1557,6 +1563,7 @@ mod tests {
     /// A texture has its place before the card fills it, and may have to leave that in between: what it is filled with then goes to where it lies next.
     #[test]
     fn one_that_moves_before_it_is_filled_is_filled_where_it_lies_then() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         let mut worker = Worker::default();
@@ -1590,6 +1597,7 @@ mod tests {
     /// Of an sRGB texture and one without a kind of numbers, views of every kind its bits are read as.
     #[test]
     fn a_texture_shows_as_any_of_its_family() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let card = Card::new(&gpu.device).expect("a card");
         for (format, views, not) in [(99, vec![98, 99, 0], 71), (70, vec![71, 72], 0), (29, vec![28, 29, 30], 24)] {

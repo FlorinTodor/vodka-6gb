@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1206 at d0f91604ddd00414ad240f88d6b1d25c5a5cac57 and 1778afb573cc374e8098aec8e16032d9e3d7ea4f
 //! The title's address space on the card (`docs/PC_RENDER.md`, "Memory").
@@ -1655,6 +1656,7 @@ mod tests {
 
     #[test]
     fn what_lies_high_has_a_short_address_with_the_same_bytes() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let gib = 1u64 << 30;
@@ -1700,6 +1702,7 @@ mod tests {
 
     #[test]
     fn what_the_processor_writes_the_card_reads_at_the_same_address_and_back() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let gib = 1u64 << 30;
@@ -1738,6 +1741,7 @@ mod tests {
     /// A buffer goes, another comes to its place and goes as well: lists in flight still read that one, however long ago the first one went.
     #[test]
     fn memory_that_was_left_twice_stays_as_long_as_after_the_second_time() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let a = 3u64 << 30;
@@ -1758,6 +1762,7 @@ mod tests {
 
     #[test]
     fn memory_goes_with_the_last_buffer_and_serves_the_next() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let (a, b) = (3u64 << 30, 40u64 << 30);
@@ -1793,6 +1798,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement"]
     fn what_a_heap_costs() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let window = space.window(9).expect("a window").resource.clone();
@@ -1871,6 +1877,7 @@ mod tests {
 
     #[test]
     fn heaps_with_nothing_in_them_go_back_and_nothing_leads_to_them() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         // So many stay in any case: they are used by something, and let go at the end only.
@@ -1939,6 +1946,7 @@ mod tests {
 
     #[test]
     fn heaps_are_made_ahead_and_let_go_by_another_thread() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         space.worker.store(true, Release);
@@ -1975,6 +1983,7 @@ mod tests {
 
     #[test]
     fn the_arena_is_the_cards_memory_in_one_piece() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         // The engine's own: 216 pages of 128 KiB.
@@ -2033,6 +2042,7 @@ mod tests {
 
     #[test]
     fn an_address_and_a_view_reach_the_same_bytes() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let gib = 1u64 << 30;
@@ -2084,6 +2094,7 @@ mod tests {
     /// Whatever comes first: the view, the memory, or other memory.
     #[test]
     fn texels_of_twelve_bytes_begin_on_any_four() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let gib = 1u64 << 30;
@@ -2128,6 +2139,7 @@ mod tests {
 
     #[test]
     fn mapping_costs_little_and_writing_is_fast() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let t = std::time::Instant::now();
@@ -2145,6 +2157,7 @@ mod tests {
     /// own speed.
     #[test]
     fn ordinary_memory_lies_behind_a_window_too() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).expect("the space");
         let size = 32u64 << 20;
@@ -2197,6 +2210,7 @@ mod tests {
 
     #[test]
     fn the_titles_own_memory_is_seen_from_both_sides() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         // A piece as the title's heaps are made of, and memory from somewhere else: a reservation with two committed runs in it.
         pieces::open_with(&gpu.device).expect("a device that opens memory");
@@ -2269,6 +2283,7 @@ mod tests {
     /// about to lie. (It was shown for good, and 16 MiB around it: then the engine's largest buffers lay behind the bus, one after the other.)
     #[test]
     fn a_buffer_gets_the_cards_memory_where_nobody_needs_the_titles() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         pieces::open_with(&gpu.device).expect("a device that opens memory");
         let piece = pieces::new(16 << 20, 0).expect("a piece") as u64;
@@ -2343,6 +2358,7 @@ mod tests {
     /// first bytes of its pages just then: a hundred and more of these counts for each block.)
     #[test]
     fn nothing_written_meanwhile_is_lost() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use std::sync::atomic::Ordering::AcqRel;
         let Some(gpu) = Gpu::get() else { return };
         const BYTES: usize = 16 << 20;
@@ -2384,6 +2400,7 @@ mod tests {
     /// PC then had less memory after each start of the game, until its own next one.)
     #[test]
     fn nothing_stays_behind_when_the_program_ends() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const ENDS: &str = "HUSTLER_TEST_ENDS";
         const BYTES: usize = 128 << 20;
         let Some(gpu) = Gpu::get() else { return };

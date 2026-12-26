@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What held a long frame up (`docs/PC_RENDER.md`, "Long frames").
 //!
 //! A player feels the few long frames, not the many usual ones. Whatever of ours may hold one up notes how long it did, each kind in a sum of its own
@@ -202,8 +203,9 @@ mod tests {
 
     #[test]
     fn a_long_frame_is_told_of_with_what_held_it_up() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let ms = Duration::from_millis;
-        // (The sums are everybody's: other tests may add to them, so only what is told of the kinds used here is looked at.)
+        // Device tests also charge the process-wide frame counters.
         let mut slow = Slow::default();
         slow.frame(1, ms(500), Duration::ZERO);
         assert!(slow.told().is_empty(), "nobody knows yet what is usual");

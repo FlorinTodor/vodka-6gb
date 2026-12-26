@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! A pipeline's root signature and the plan of what stands in it, made together from its programs' binding data, so that a parameter's
 //! number in the plan is its number in the signature.
 //!
@@ -650,6 +651,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs the pack and the list of the game's pipelines"]
     fn every_pipeline_of_the_game_has_a_signature() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let began = std::time::Instant::now();
         let pack = Pack::open(&real()).unwrap();
         let device = crate::d3d::tests::device().expect("a D3D12 device");

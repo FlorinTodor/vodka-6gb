@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 use super::super::rays::own_buffer;
 use super::super::testgpu::Gpu;
 use super::*;
@@ -72,6 +73,7 @@ impl Bench {
 
 #[test]
 fn lists_the_card_is_through_with_are_begun_anew_ahead() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     b.put(&[5, 0, 0]);
     let done = Arc::new(Word::default());
@@ -104,6 +106,7 @@ fn lists_the_card_is_through_with_are_begun_anew_ahead() {
 
 #[test]
 fn queues_wait_for_each_others_words_whichever_comes_first() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let words = [AtomicU64::new(0), AtomicU64::new(0)];
     let at = [words[0].as_ptr() as u64, words[1].as_ptr() as u64];
@@ -144,6 +147,7 @@ fn queues_wait_for_each_others_words_whichever_comes_first() {
 
 #[test]
 fn a_queue_waits_for_what_the_processor_writes() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     for which in [0, 3] {
         for_the_processor(which);
     }
@@ -187,6 +191,7 @@ fn for_the_processor(which: usize) {
 /// 110 ms instead of 20, two for every word.)
 #[test]
 fn a_word_in_a_large_heap_is_looked_at_in_no_time() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     use windows::Win32::System::Memory::*;
     const BYTES: usize = 256 << 20;
     let Some(b) = Bench::new() else { return };
@@ -228,6 +233,7 @@ fn a_word_in_a_large_heap_is_looked_at_in_no_time() {
 
 #[test]
 fn lists_are_used_again_when_their_batch_is_through() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let done: Arc<Word> = Arc::default();
     b.put(&[1, 2, 3]);
@@ -259,6 +265,7 @@ fn lists_are_used_again_when_their_batch_is_through() {
 
 #[test]
 fn who_sleeps_on_a_word_is_woken() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let waits = || super::WAITS.iter().map(|n| n.load(Relaxed)).collect::<Vec<_>>();
     let word: Arc<Word> = Arc::default();
     // (It counts in 56 bits: this is one before the count begins anew.)
@@ -287,6 +294,7 @@ fn who_sleeps_on_a_word_is_woken() {
 /// What lists use may go when none is begun that the card is not through with, and none is begun meanwhile.
 #[test]
 fn nothing_is_recorded_or_runs_while_something_goes() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let still = |f: &mut dyn FnMut()| {
         let (began, mut ran) = (Instant::now(), 0);
@@ -351,6 +359,7 @@ fn nothing_is_recorded_or_runs_while_something_goes() {
 /// Something a list may have in it goes when the card is through with all that were begun before that was taken away.
 #[test]
 fn it_is_known_when_all_lists_of_a_time_are_through() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     b.put(&[7, 0]);
     let early = Instant::now();
@@ -375,6 +384,7 @@ fn it_is_known_when_all_lists_of_a_time_are_through() {
 /// With the thread that follows them.
 #[test]
 fn a_thread_follows_the_queues() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let s = b.s.clone();
     // (It goes on until the test's process ends.)

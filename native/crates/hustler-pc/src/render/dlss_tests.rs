@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! DLSS on the card, through the recorder: a picture of one colour comes out as that colour, at the output's size.
 use super::sheet::fill;
 use super::*;
@@ -33,6 +34,7 @@ fn middle(d: &Desk, tex: &Tex, [width, height]: [u32; 2]) -> [f32; 4] {
 #[test]
 #[ignore = "wants NVIDIA's model (LARP_DLSS_PATH)"]
 fn a_plain_picture_comes_out_plain_and_larger() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("dlss", &[], &[]) else { panic!("no card") };
     println!("{}", dlss::ready(&d.gpu.device).expect("DLSS"));
     let shape = |[w, h]: [u32; 2], format, flags| [3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, flags, 0u32];

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Use the build compiler and shader source in the native tests.
 //! The engine's pipelines as pipelines of the card.
 //!
@@ -1576,6 +1577,7 @@ pub(crate) mod tests {
 
     #[test]
     fn equal_descriptions_are_one_pipeline() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("equal")) else { return };
         let pipelines = Pipelines::new(&device, pack, 0).unwrap();
         let mut g = depth_alone();
@@ -1597,6 +1599,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_draw_wants_is_made_first() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("order")) else { return };
         let pipelines = Pipelines::new(&device, pack, 0).unwrap();
         let with_mask = |sample_mask| described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() });
@@ -1737,6 +1740,7 @@ pub(crate) mod tests {
     /// Somebody who draws finds a thread, however much is made ahead.
     #[test]
     fn not_all_threads_make_things_ahead() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("ahead")) else { return };
         let pipelines = Pipelines::new(&device, pack, 3).unwrap();
         let with_mask = |sample_mask| described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() });
@@ -1749,6 +1753,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_nobody_wanted_for_long_goes_and_comes_again() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("idle")) else { return };
         // (One thread makes them in their order. Of those wanted at the same time the first made goes first.)
         let pipelines = Pipelines::new(&device, pack, 1).unwrap().at_most(3);
@@ -1793,6 +1798,7 @@ pub(crate) mod tests {
 
     #[test]
     fn of_those_nobody_drew_with_the_likeliest_stays_longest() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         // (The last turn it was wanted in, when it was made.)
@@ -1818,6 +1824,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_draw_that_comes_while_a_state_goes_has_one() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("meanwhile")) else { return };
         let pipelines = Arc::new(Pipelines::new(&device, pack, 2).unwrap().at_most(0));
         let of = described(V_TRIANGLE, None, depth_alone());
@@ -1867,6 +1874,7 @@ pub(crate) mod tests {
     /// Draws on several threads want pipelines while others go: none is left out, and none has a state that is gone.
     #[test]
     fn a_state_somebody_draws_with_does_not_go() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use std::collections::HashSet;
         use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 
@@ -1937,6 +1945,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_the_driver_made_once_it_is_given_back() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use super::super::compiled::{Compiled, card, tests::folder};
         let (Some(device), Some(pack)) = (device(), small_pack("kept")) else { return };
         let at = folder("kept");
@@ -1979,6 +1988,7 @@ pub(crate) mod tests {
     /// D3D12's own checks work on the software device as on the card: what the runs over the game's pipelines there are worth.
     #[test]
     fn the_software_device_refuses_what_is_wrong_too() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(card), Some(pack)) = (device(), small_pack("software")) else { return };
         for device in [card, software_device()] {
             let pipelines = Pipelines::new(&device, pack.clone(), 1).unwrap();
@@ -2002,6 +2012,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_cannot_be_made_says_why() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("why")) else { return };
         let pipelines = Pipelines::new(&device, pack.clone(), 2).unwrap();
         let why = |p: &Pipeline, quad| {
@@ -2150,6 +2161,7 @@ pub(crate) mod tests {
     /// pixels it should, behind each kind of first stage.
     #[test]
     fn rectangles_are_whole_and_the_quad_mask_leaves_pixels_out() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let (Some(device), Some(pack)) = (device(), small_pack("drawn")) else { return };
         complaints(&device);
         let pipelines = Pipelines::new(&device, pack, 2).unwrap();
@@ -2180,6 +2192,7 @@ pub(crate) mod tests {
     /// it faces as the three do. Three that are no such corners, or lie at different distances, stay the triangle they are.
     #[test]
     fn a_rectangles_fourth_corner_follows_from_any_three() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         // The word: which corner each vertex is, two bits a vertex; 256: the third lies further in; 512: it lies further away.
         const BOTH: &str = "cbuffer W : register(b0) { uint4 w[1]; };
             struct V { float4 at : SV_Position;
@@ -2291,6 +2304,7 @@ pub(crate) mod tests {
     /// where they lie in other places than they are taken from.
     #[test]
     fn values_are_matched_as_d3d12_matches_them() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         // Handed on: A in row 1, B and C side by side in row 2, a whole number in row 3.
         const CORNER: &str = "struct V { float4 at : SV_Position; float4 a : A; float2 b : B; float2 c : C; nointerpolation uint id : ID; };
             V corner(uint n) { V v; v.at = float4(n == 2 ? 3 : -1, n == 1 ? -3 : 1, 0.5, 1); v.a = float4(0.1, 0.2, 0.3, 0.4); v.b = float2(0.5, 0.55); v.c = float2(0.6, 0.65); v.id = 7; return v; }";
@@ -2485,6 +2499,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs the pack and the list of the game's pipelines"]
     fn what_does_not_fit_d3d12_refuses_too() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let device = chosen_device(true);
         let pack = Arc::new(Pack::open(&real()).unwrap());
         let pipelines = Pipelines::new(&device, pack.clone(), 0).unwrap();
@@ -2511,6 +2526,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs the pack and the list of the game's pipelines; about a minute of the card"]
     fn a_sample_of_the_games_pipelines_is_made() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const OF_EACH_KIND: usize = 24;
         let device = chosen_device(false);
         let pack = Arc::new(Pack::open(&real()).unwrap());
@@ -2550,6 +2566,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a pack with programs that trace rays (`HUSTLER_TEST_PACK`)"]
     fn the_programs_that_trace_rays_are_made() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let device = chosen_device(false);
         let pack = Arc::new(Pack::open(&real()).unwrap());
         let of = |hash| Pipeline { compute: Some(hash), mesh: None, vertex: None, pixel: None, graphics: None };
@@ -2574,6 +2591,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs the pack and the list of the game's pipelines; minutes of all processors"]
     fn every_pipeline_of_the_game_is_made() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         // (So many at a time: a state takes memory for as long as it is kept.)
         const AT_A_TIME: usize = 500;
         let asked = |name: &str| std::env::var(name).unwrap_or_default();

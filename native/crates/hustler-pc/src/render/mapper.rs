@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The queue that puts memory behind the card's addresses ([`Mapper`]).
 //!
 //! `UpdateTileMappings` is work of a queue, done some 0.1 ms after it was asked for. Nobody waits for it here: the processor writes through a
@@ -273,6 +274,7 @@ pub(super) mod tests {
 
     #[test]
     fn many_rows_at_once_lie_where_they_should_and_go_again() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const TILE: u64 = 65536;
         let Some(gpu) = Gpu::get() else { return };
         let m = Mapper::new(&gpu.device).expect("a mapper");

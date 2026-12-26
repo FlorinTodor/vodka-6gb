@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Frame generation and Reflex on the card, with a window on the screen for some seconds: how many frames it shows for each of ours.
 use std::sync::atomic::Ordering::*;
 use std::time::Duration;
@@ -44,6 +45,7 @@ extern "system" fn begins(token: u64) -> u64 {
 #[test]
 #[ignore = "shows a window, and wants LARP_PC_STREAMLINE=1 and NVIDIA's files"]
 fn the_window_shows_more_frames_than_there_are() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     streamline::generate(Some(2.0));
     card::make().unwrap();
     assert!(framegen::on(), "{:?}", streamline::offered());

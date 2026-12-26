@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The textures the game draws into and computes, as ordinary textures of the card (`docs/PC_RENDER.md`, "Textures").
 //!
 //! A texture object of the title that is a target, a depth texture or one shaders write gets a texture of its own here, made from the
@@ -942,6 +943,7 @@ mod tests {
     /// While one thread makes a texture others find theirs, and the same one if they want it: the first in stays.
     #[test]
     fn nobody_waits_while_a_texture_is_made() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let all = Arc::new(Textures::new(&gpu.device).expect("textures"));
         let born = Arc::new(Mutex::new(Vec::new()));
@@ -975,6 +977,7 @@ mod tests {
     /// against any (`HUSTLER_D3D_DEBUG=1`), and formats turn out as the views need them.
     #[test]
     fn textures_and_their_views_are_what_the_card_takes() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let all = Textures::new(&gpu.device).expect("textures");
         // SAFETY: heaps of our own; views of live textures.

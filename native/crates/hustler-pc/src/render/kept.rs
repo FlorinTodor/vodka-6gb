@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Constants the card cannot take where they lie, copied once (`docs/PC_RENDER.md`, "Constants").
 //!
 //! Blocks of constants in the game's files begin on 16 bytes, which was enough for the console; a card of a PC takes them from multiples of
@@ -229,6 +230,7 @@ mod tests {
 
     #[test]
     fn a_copy_serves_until_its_memory_is_written_again() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("the space"));
         let kept = Kept::new(space.clone());

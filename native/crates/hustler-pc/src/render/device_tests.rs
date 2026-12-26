@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The device as the engine uses it: by the places in its table, with the sizes, records and objects that the engine's own code goes on with.
 use std::alloc::Layout;
 use std::ffi::c_void;
@@ -86,6 +87,7 @@ fn picture(flags: u32) -> [u32; 14] {
 
 #[test]
 fn the_engine_hears_what_it_asks_the_device() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(d) = Desk::new("asked", &[], &[]) else { return };
     let its = device(&d);
     let device = its.address();
@@ -159,6 +161,7 @@ fn the_engine_hears_what_it_asks_the_device() {
 
 #[test]
 fn the_engines_memory_and_the_records_of_it_are_the_ones_we_draw_with() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("memory", &[], &[]) else { return };
     let its = device(&d);
     let device = its.address();
@@ -262,6 +265,7 @@ fn the_engines_memory_and_the_records_of_it_are_the_ones_we_draw_with() {
 
 #[test]
 fn what_the_engine_creates_is_what_it_described() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32_FLOAT;
     use windows::core::s;
     let Some(d) = Desk::new("created", &[], &[]) else { return };

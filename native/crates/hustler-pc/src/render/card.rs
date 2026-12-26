@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! The card this renderer draws with (`docs/PC_RENDER.md`, "The card"): which one, what it has to be able to do, its device.
@@ -322,6 +323,7 @@ mod tests {
 
     #[test]
     fn the_card_the_tests_draw_with_is_enough() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         if crate::render::testgpu::Gpu::get().is_none() {
             return;
         }

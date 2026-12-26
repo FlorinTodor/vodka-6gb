@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The card's time of our lists, by what they do (`LARP_PC_RENDER_TIMES`: 1 by programs of dispatches and by targets of draws, 2 by programs of
 //! draws too; without it there is no clock, and nothing of it is done). `1/10`: in every tenth stretch between two reports only, so that somebody can
 //! play meanwhile: the timestamps cost some of what they measure. `LARP_PC_RENDER_TIMES_NAMED=<n>`: so many kinds are named. 3: no time is taken; the
@@ -280,6 +281,7 @@ mod tests {
 
     #[test]
     fn names_go_into_a_list_in_place_of_timestamps() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let clock = Clock { names_only: true, ..Clock::new(&gpu.device).expect("a clock") };
         gpu.run(|list| {
@@ -307,6 +309,7 @@ mod tests {
     /// begins anew.
     #[test]
     fn a_list_says_how_long_the_card_took_for_each_kind_of_work() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let clock = Clock::new(&gpu.device).expect("a clock");
         let bytes = 32 << 20;

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Times for people: what the kinds of barriers cost on this card (a measurement, not a test of anything).
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -106,6 +107,7 @@ fn all(list: &ID3D12GraphicsCommandList7, from: Way, to: Way, texture: Option<&I
 #[test]
 #[ignore = "a measurement"]
 fn what_barriers_cost() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let d = &gpu.device;
     let Some(code) = compiled(
@@ -387,6 +389,7 @@ fn what_barriers_cost() {
 #[test]
 #[ignore = "a measurement"]
 fn whether_a_new_list_still_refuses_by_tiles() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let d = &gpu.device;
     let vs = "cbuffer c : register(b0) { float z; } float4 main(uint i : SV_VertexID) : SV_Position { float2 p = float2((i << 1) & 2, i & 2); return float4(p * float2(2, -2) + float2(-1, 1), z, 1); }";

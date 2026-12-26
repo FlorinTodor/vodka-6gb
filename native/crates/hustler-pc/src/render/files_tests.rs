@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What the engine, the storage queue and the slots see of the files' textures, with the card's own bytes read back.
 
 use std::sync::atomic::AtomicBool;
@@ -144,6 +145,7 @@ fn view_from(first: u32) -> [u32; 10] {
 
 #[test]
 fn a_texture_is_shown_when_its_last_byte_is_there() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 512, 256, 1, 10, 98), 1);
     let (p, f) = (&b.port, &b.port);
@@ -173,6 +175,7 @@ fn a_texture_is_shown_when_its_last_byte_is_there() {
 /// The engine asks for finer levels of a texture that lies in one place, and for fewer. What the card has already is not read again.
 #[test]
 fn a_texture_gets_finer_and_coarser_in_its_place() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 1024, 1024, 1, 11, 98), 2);
     let (p, f) = (&b.port, &b.port);
@@ -233,6 +236,7 @@ fn a_texture_gets_finer_and_coarser_in_its_place() {
 
 #[test]
 fn reads_that_fail_leave_what_was_there() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 512, 512, 1, 10, 71), 3);
     let (p, f) = (&b.port, &b.port);
@@ -283,6 +287,7 @@ fn read_levels(b: &Bench, handle: u64, file: &File, first: u32, end: u32) {
 /// A texture the card has no memory for waits until there is some, and the finer one that takes its levels over waits behind it.
 #[test]
 fn a_texture_without_memory_waits_for_some() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 512, 512, 1, 10, 71), 9);
     let f = &b.port;
@@ -309,6 +314,7 @@ fn a_texture_without_memory_waits_for_some() {
 /// and whoever asks again gets them.
 #[test]
 fn a_texture_that_came_to_nothing_is_nothing_to_build_on() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 512, 512, 1, 10, 71), 9);
     let f = &b.port;
@@ -345,6 +351,7 @@ fn a_texture_that_came_to_nothing_is_nothing_to_build_on() {
 /// What lies in the title's memory and came to nothing is read again without a word of the title's.
 #[test]
 fn a_texture_in_the_titles_memory_that_came_to_nothing_comes_again() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 300, 200, 1, 9, 28), 74);
     let f = &b.port;
@@ -365,6 +372,7 @@ fn a_texture_in_the_titles_memory_that_came_to_nothing_comes_again() {
 /// Slices are read one by one; some cubes are described as smaller ones when they have fewer levels; a volume's slices share their tiles.
 #[test]
 fn arrays_cubes_and_volumes_come_as_the_engine_reads_them() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let (p, f) = (&b.port, &b.port);
     let array = File::new(described(3, 512, 512, 3, 10, 98), 4);
@@ -416,6 +424,7 @@ fn arrays_cubes_and_volumes_come_as_the_engine_reads_them() {
 /// texture lives as long as something of the title's names it.
 #[test]
 fn a_loaded_texture_lives_as_long_as_something_names_it() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 256, 256, 1, 9, 99), 8);
     let (p, f) = (&b.port, &b.port);
@@ -463,6 +472,7 @@ fn a_loaded_texture_lives_as_long_as_something_names_it() {
 /// A texture in the title's own memory: it is what lies there when somebody asks for it, and again whenever the title says that it wrote it.
 #[test]
 fn a_texture_in_the_titles_memory_follows_what_the_title_writes() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let f = &b.port;
     let files: Vec<File> = (0..4).map(|n| File::new(described(3, 300, 200, 1, 9, 28), 70 + n)).collect();
@@ -573,6 +583,7 @@ impl Shows for Last {
 /// The title writes a texture again and again while threads bring it. Whenever it pauses, every slot shows what was written last and waits for nothing.
 #[test]
 fn the_last_word_is_the_last_write() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     const SLOTS: u32 = 6;
     let Some(gpu) = Gpu::get() else { return };
     let files = Files::new(&gpu.device).expect("the books");
@@ -639,6 +650,7 @@ fn the_last_word_is_the_last_write() {
 
 #[test]
 fn whoever_needs_a_texture_on_its_way_waits_for_it() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(b) = Bench::new() else { return };
     let file = File::new(described(3, 1024, 512, 1, 11, 98), 9);
     let (p, f) = (&b.port, &b.port);

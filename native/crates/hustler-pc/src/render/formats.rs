@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's formats as this card has them. Pipelines, textures and views must agree, so all of them ask here.
 //!
 //! Two kinds of the engine's formats are not to be had:
@@ -77,6 +78,7 @@ mod tests {
     /// Whatever stands in is a format every card of D3D12 both draws to and writes.
     #[test]
     fn the_stand_ins_can_be_drawn_to() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(device) = crate::d3d::tests::device() else { return };
         let formats = Formats::of(&device);
         for (format, _) in STAND_INS {

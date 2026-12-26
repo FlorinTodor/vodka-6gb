@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's frames as the rest of the program counts them: which one it is at, how many a second the player wants at the most, whether the world
 //! is drawn yet, and how fast they are shown.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -379,6 +380,7 @@ mod tests {
 
     #[test]
     fn who_waits_for_the_next_wakes_when_it_is_shown_or_late() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let shown = so_far();
         let began = Instant::now();
         assert_eq!(next(shown, Duration::from_millis(30)), None);
@@ -392,6 +394,7 @@ mod tests {
 
     #[test]
     fn the_world_is_a_frame_of_many_draws() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         for draws in [300, 900, 1899] {
             ends(draws);
             assert!(!world_drawn());

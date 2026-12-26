@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What the card's compiler made of pipelines, on disk (`docs/PC_RENDER.md`, "Pipelines before play").
 //!
 //! The compiler takes a fifth of a second for programs it has not seen, for some several seconds; given what came of them the last time it
@@ -373,6 +374,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_head_names_the_card_its_driver_and_the_build_of_direct3d() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = crate::render::testgpu::Gpu::get() else { return };
         let head = card(&gpu.device).unwrap();
         println!("{head:02x?}");

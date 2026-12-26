@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The contact sheet on the card: textures of known contents, and what the files say of them.
 use super::*;
 use crate::render::sheet::{Sheets, ask};
@@ -55,6 +56,7 @@ pub(super) fn fill(d: &Desk, list: &ID3D12GraphicsCommandList7, tex: &Tex, value
 
 #[test]
 fn a_contact_sheet_shows_what_is_in_the_textures() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(mut d) = Desk::new("sheet", &[], &[]) else { return };
     let shape = |dimension, width, height, depth: u32, format, samples, flags| [dimension, 0, 0, 0, width, 0, height, depth | 1 << 16, format, samples, 0, 0, flags, 0u32];
     // (Their sizes fall: the sheet has the large ones first.)

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1194, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1194 at 69d463b029de552d16c9d44233fd8d6751d39980
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1206, GPL-3.0-or-later.
@@ -1949,6 +1950,7 @@ mod tests {
     /// The heaps, the views every signature has, and buffer views of every kind, with the debug layer's agreement.
     #[test]
     fn the_heap_holds_views_the_card_accepts() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
         let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
@@ -1998,6 +2000,7 @@ mod tests {
     /// place of a depth texture's stencil took the card down, a buffer in place of a buffer would be shown as it.
     #[test]
     fn a_record_shows_nothing_of_what_came_after_its_object() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use crate::render::resources::tests::{another_at, buffer, plain};
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
@@ -2042,6 +2045,7 @@ mod tests {
     /// have to pass, if the card is through with the lists that may use them.
     #[test]
     fn what_was_given_up_makes_room_for_what_is_made() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
         let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
@@ -2113,6 +2117,7 @@ mod tests {
     /// What is said to be a format for buffers is one, and what is none is refused before the card hears of it.
     #[test]
     fn a_buffer_is_shown_in_the_formats_there_are_for_it() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
         let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
@@ -2143,6 +2148,7 @@ mod tests {
     /// reads the texels through the slot.
     #[test]
     fn a_slot_shows_what_its_handle_has() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use crate::render::files_tiles::{self as tiles, tests as painted};
         use crate::render::files::Landing;
         use crate::render::handles::{Kind, Range};
@@ -2263,6 +2269,7 @@ mod tests {
     /// Corners' positions begin on any four bytes of the game's buffers. A program reads two of them through each view.
     #[test]
     fn three_floats_are_read_wherever_they_begin() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const READS: &str = "Buffer<float3> of : register(t0); RWByteAddressBuffer o : register(u0);
             [RootSignature(\"DescriptorTable(SRV(t0)), UAV(u0)\")] [numthreads(1, 1, 1)] void main() { o.Store3(0, asuint(of[0])); o.Store3(12, asuint(of[1])); }";
         let (Some(gpu), Some(code)) = (Gpu::get(), crate::render::pipelines::tests::compiled("cs_6_6", READS)) else { return };
@@ -2313,6 +2320,7 @@ mod tests {
     /// The engine writes a buffer's views before it says that it made it. When it takes its time they show the title's memory until then.
     #[test]
     fn a_view_follows_its_buffer_to_the_cards_memory() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
         let Some(gpu) = Gpu::get() else { return };
         pieces::open_with(&gpu.device).expect("a device that opens memory");
@@ -2381,6 +2389,7 @@ mod tests {
     /// is another by now.
     #[test]
     fn a_ready_tables_place_names_the_view_it_has_a_copy_of() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
         let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));

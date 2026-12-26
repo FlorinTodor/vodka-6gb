@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! Pipelines made before they are drawn with (`docs/PC_RENDER.md`, "Pipelines before play").
 //!
 //! The engine creates every pipeline it has while it starts, some 84,000, and draws with a few thousand of them. Which, it says when it
@@ -254,6 +255,7 @@ mod tests {
     #[test]
     #[ignore = "needs the pack and the list a run of the game kept"]
     fn what_a_pipeline_costs_that_is_kept_alive() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let number = |name: &str, or: usize| std::env::var(name).map_or(or, |v| v.parse().expect("a number"));
         let gpu = crate::render::testgpu::Gpu::get().expect("a card");
         let (pipelines, drawn) = of_a_run(&gpu.device);

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's streaming of textures, where it names memory: the functions in which it does, replaced whole.
 //!
 //! For the levels of a texture the engine took a piece of its memory, had the file's bytes read into it, made its views at the address and gave the
@@ -2669,6 +2670,7 @@ mod row_tests {
 
     #[test]
     fn a_textures_rows_are_read_as_they_came() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         layer::HERE.set(Some(Files::new(&gpu.device).expect("the books")));
         let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's buffers: which bytes of the title's memory have a copy on the card (`docs/PC_RENDER.md`, "Memory").
 //!
 //! A buffer object of the engine's names bytes of the title's memory. Most are filled by the processor alone: once, when the object is
@@ -476,6 +477,7 @@ mod tests {
 
     #[test]
     fn the_card_has_what_the_processor_wrote_as_long_as_the_buffer_lives() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         const AT: usize = 0x9_4000_0000;
         let m = memory(AT, 1 << 20);

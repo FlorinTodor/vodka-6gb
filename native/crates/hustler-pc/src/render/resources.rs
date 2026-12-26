@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's resource objects (`docs/PC_RENDER.md`, "The device").
 //!
 //! The engine has its device make an object for each buffer and texture. With its graphics functions replaced it asks such an object for next to
@@ -325,6 +326,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_object_says_what_it_was_made_of_until_it_is_gone() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let heard = Arc::new(Heard(Mutex::default(), true));
         let hears: Arc<dyn Hears> = heard.clone();
         let said = || std::mem::take(&mut *heard.0.lock().unwrap());
@@ -362,12 +364,13 @@ pub(super) mod tests {
     /// Makes objects until one has the place of `gone`, as buffers of `bytes` at `address`.
     pub(in super::super) fn another_at(gone: usize, address: u64, bytes: u64) {
         assert!(what(gone).is_none());
-        // (Other tests make some meanwhile, but none of them for good, nor so many.)
+        // Keep other resource tests from consuming this place between allocations.
         assert!((0..1 << 20).any(|_| buffer(address, bytes) == gone), "the place is never used again");
     }
 
     #[test]
     fn a_name_is_not_that_of_the_next_in_its_place() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let o = plain(TEXTURE, 0x7000);
         let name = Name::of(o);
         assert_eq!((name.object, name.what()), (o, Some(What::Texture { desc: TEXTURE, address: 0x7000 })));
@@ -381,6 +384,7 @@ pub(super) mod tests {
 
     #[test]
     fn nothing_is_said_of_what_the_card_writes_and_of_names() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let heard = Arc::new(Heard::default());
         let hears: Arc<dyn Hears> = heard.clone();
         let mut target = TEXTURE;

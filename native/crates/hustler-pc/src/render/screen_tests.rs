@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! What the window shows, read back from its buffers, for a window nobody sees.
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_POPUP};
 use windows::core::w;
@@ -117,6 +118,7 @@ fn near(a: [i32; 3], b: [i32; 3], by: i32) -> bool {
 
 #[test]
 fn the_window_shows_the_picture_and_the_interface_over_it() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
     let every = Every::default();
@@ -187,6 +189,7 @@ fn the_window_shows_the_picture_and_the_interface_over_it() {
 
 #[test]
 fn presents_go_round_with_few_lists_and_let_go_of_what_they_showed() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
     let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(Never), hidden, |_| Vec::new()).unwrap();
@@ -213,6 +216,7 @@ fn presents_go_round_with_few_lists_and_let_go_of_what_they_showed() {
 /// A present that fails after its list was opened, or as that closes, costs one picture: those after it are shown.
 #[test]
 fn a_present_that_failed_half_way_is_not_the_last() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
     let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(Never), hidden, |_| Vec::new()).unwrap();
@@ -248,6 +252,7 @@ fn a_present_that_failed_half_way_is_not_the_last() {
 /// Buffers that could not be had in another size are asked for again.
 #[test]
 fn a_window_that_could_not_change_its_size_tries_again() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
     let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(Never), hidden, |_| Vec::new()).unwrap();
@@ -274,6 +279,7 @@ fn a_window_that_could_not_change_its_size_tries_again() {
 /// On a screen in HDR: the engine's picture is made for it, the interface is not.
 #[test]
 fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(gpu) = Gpu::get() else { return };
     const SIZE: [u32; 2] = [16, 4];
     const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R10G10B10A2_UNORM;

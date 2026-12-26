@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! How near the engine comes to the sizes it was given ("Sizes" in docs/PC_RENDER.md).
 //!
 //! What constants lie in fills up faster on a card of a PC than the game was measured for: they begin on 256 bytes there, and on the console
@@ -143,6 +144,7 @@ mod tests {
 
     #[test]
     fn the_most_of_each_heap_stays_and_the_pages_are_counted_anew_with_each_line() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         // What the engine has there: how far down each heap is taken from above, how far it is filled from below; in front of that where it
         // begins, and in front of that its size.
         const WORDS: usize = (rva::FRAME_HEAPS - rva::FRAME_HEAPS_BYTES) / 8;

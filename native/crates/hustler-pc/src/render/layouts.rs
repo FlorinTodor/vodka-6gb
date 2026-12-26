@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1191, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1191 at dfbda9677450976d766a3a41e59728d37e3bfb73
 //! The layouts of our textures in the list being recorded, and the barriers between its commands (`docs/PC_RENDER.md`, "Barriers").
@@ -595,6 +596,7 @@ mod tests {
 
     #[test]
     fn the_engines_short_ranges_and_barriers_name_the_same_parts() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let textures = Textures::new(&gpu.device).expect("textures");
         let t = texture(&textures, 5, 3, 28, TARGET);
@@ -629,6 +631,7 @@ mod tests {
 
     #[test]
     fn restoring_a_target_and_copy_keeps_each_requested_mip_across_lists() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let textures = Textures::new(&gpu.device).expect("textures");
         let tex = texture(&textures, 3, 2, 28, TARGET | UNORDERED);
@@ -661,6 +664,7 @@ mod tests {
     /// Goes through what a frame does to textures; the debug layer checks every barrier against the ones before it.
     #[test]
     fn textures_leave_home_and_come_back_with_barriers_the_card_takes() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         let Some(gpu) = Gpu::get() else { return };
         let textures = Textures::new(&gpu.device).expect("textures");
         let colour = texture(&textures, 4, 2, 28, TARGET | UNORDERED);
@@ -741,6 +745,7 @@ mod tests {
     /// The card has no depth texture that shaders write: the texels go to another one, and come back when something else is next.
     #[test]
     fn what_shaders_write_of_a_depth_texture_goes_there_and_comes_back() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const ROW: u64 = 256;
         const SLICE: u64 = 64 * ROW;
         let Some(gpu) = Gpu::get() else { return };
@@ -874,6 +879,7 @@ mod tests {
     /// Depth with a stencil: compute programs write each half on its own, and the other one keeps what it has.
     #[test]
     fn both_halves_of_depth_with_a_stencil_go_there_and_come_back() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
         const ROW: u64 = 256;
         const PART: u64 = 64 * ROW;
         let Some(gpu) = Gpu::get() else { return };

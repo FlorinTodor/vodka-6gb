@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's functions as the engine calls them: an image of the test's with a function at every place the hooks go to, each beginning as
 //! the engine's does; the hooks put in; calls through them.
 use std::sync::Mutex;
@@ -238,6 +239,7 @@ fn only_the_byte_of_a_yes_or_no_counts() {
 /// (One test: what the hooks lead to is there once in a process.)
 #[test]
 fn the_engines_calls_reach_the_recorder_and_its_own_functions_as_they_should() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some(code) = compiled("cs_6_6", ADDS) else { return };
     let data = Data {
         stage: COMPUTE,

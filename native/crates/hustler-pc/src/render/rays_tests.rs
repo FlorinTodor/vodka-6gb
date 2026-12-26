@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The memory of structures and its books, sizes, and the programs that unpack geometry against what a processor makes of the same bytes.
 //! (Builds and what rays hit: `structures_tests.rs`.)
 use super::*;
@@ -11,6 +12,7 @@ fn rays() -> Option<(Gpu, Rays)> {
 
 #[test]
 fn memory_goes_to_who_gives_it_back() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some((gpu, r)) = rays() else { return };
     let quiet = r.structures.bytes().0;
     let a = r.take(1000).unwrap();
@@ -54,6 +56,7 @@ pub(super) fn triangles(formats: [u32; 2], counts: [u32; 2], numbers_at: u64, co
 
 #[test]
 fn what_is_kept_beside_a_structure_follows_it() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some((_gpu, r)) = rays() else { return };
     let is = Built { flags: ALLOW_COMPACTION, sum: 7, small: false };
     let (a, b) = (r.take(4096).unwrap(), r.take(4096).unwrap());
@@ -77,6 +80,7 @@ fn what_is_kept_beside_a_structure_follows_it() {
 
 #[test]
 fn a_structure_is_as_big_as_what_the_card_takes_for_it() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some((gpu, r)) = rays() else { return };
     let size = |g: &[Geometry], flags| {
         let of = Inputs::new(BOTTOM, flags, g.len() as u32, g.as_ptr() as u64);
@@ -165,6 +169,7 @@ fn unpacked(bytes: &[u8], count: u32, most: u32, turned: bool) -> Vec<u16> {
 
 #[test]
 fn packed_triangles_come_out_as_they_were_put_in() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some((gpu, r)) = rays() else { return };
     let mut seed = 7;
     for (blocks, described, count, turned, shift) in [(3u32, 77u32, 77u32, false, 0usize), (9, 1001, 1001, true, 12), (2, 20, 31, false, 4), (300, 5000, 5000, false, 8), (0, 0, 5, true, 0)] {
@@ -201,6 +206,7 @@ fn packed_triangles_come_out_as_they_were_put_in() {
 
 #[test]
 fn small_corners_come_out_where_they_were() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
     let Some((gpu, r)) = rays() else { return };
     let mut seed = 11;
     for (order, stride, shift) in [(0u32, 8usize, 0usize), (1, 8, 4), (2, 12, 8), (77, 20, 12)] {

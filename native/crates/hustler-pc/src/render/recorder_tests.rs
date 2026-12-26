@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1191, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1191 at dfbda9677450976d766a3a41e59728d37e3bfb73
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! The recorder with a context a test makes up: the engine's memory by its offsets, stand-ins for its functions, small programs of the
@@ -17,6 +19,45 @@ use super::super::resources::tests as api;
 use super::super::testgpu::Gpu;
 use super::super::textures::{DEPTH, TARGET, UNORDERED};
 use super::*;
+
+#[test]
+fn barrier_storage_keeps_inbox_order_and_consumes_the_engine_block_once() {
+    let inbox = Inbox::default();
+    let first = Said::First { object: 9, range: [0; 3], written: true };
+    let mut out = Vec::with_capacity(4);
+    let spare = out.as_ptr();
+    inbox.put([first]);
+    inbox.take_into(&mut out);
+
+    // A memory group followed by a texture record at the engine's offsets.
+    let mut block_data = vec![0u64; block::GROUP_ROOM / 8 + 1];
+    let mut record = [0u64; 8];
+    record[3] = 17;
+    block_data[block::GROUP_COUNT / 8] = 2;
+    block_data[block::GROUP_ROOM / 8] = 12;
+    block_data[block::GROUPS / 8 + 2] = 1 | (1 << 32);
+    block_data[block::GROUPS / 8 + 3] = record.as_ptr() as u64;
+    let block = block_data.as_mut_ptr() as usize;
+    // SAFETY: both groups and their backing storage remain live and aligned.
+    unsafe { waiting_into(block, &mut out) };
+    assert_eq!(out, [first, Said::Memory, Said::Texture { layouts: [0; 2], object: 17, sub: [0; 6] }]);
+    assert_eq!(block_data[block::GROUP_ROOM / 8], 0);
+    // SAFETY: the same block, now empty.
+    assert!(unsafe { waiting(block) }.is_empty());
+    let original = out.as_ptr();
+    out.clear();
+    inbox.put([Said::Memory]);
+    inbox.take_into(&mut out);
+    assert_eq!(out, [Said::Memory]);
+    assert_eq!(out.as_ptr(), spare);
+    out.clear();
+    inbox.take_into(&mut out);
+    assert!(out.is_empty());
+    inbox.put([first]);
+    inbox.take_into(&mut out);
+    assert_eq!(out.as_ptr(), original);
+    assert_eq!(out, [first]);
+}
 
 #[test]
 fn root_parameters_require_a_first_write_after_each_reset() {

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1191, GPL-3.0-or-later.
+// https://git.gtahub.st/TrustNo1/Darner/pulls/1191 at dfbda9677450976d766a3a41e59728d37e3bfb73
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! What a context of the engine draws and dispatches, recorded into lists of ours (`docs/PC_RENDER.md`, "The recorder").
@@ -109,8 +111,12 @@ impl Inbox {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(said);
         self.1.store(true, Release);
     }
-    fn take(&self) -> Vec<Said> {
-        if self.1.swap(false, Acquire) { std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() }
+    /// Swap empty storage back to the producers without copying records under the lock.
+    fn take_into(&self, out: &mut Vec<Said>) {
+        debug_assert!(out.is_empty());
+        if self.1.swap(false, Acquire) {
+            std::mem::swap(out, &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        }
     }
 }
 
@@ -119,12 +125,22 @@ impl Inbox {
 /// # Safety
 /// `b` is a block of a context of the engine's, on the thread that records into it.
 pub(crate) unsafe fn waiting(b: usize) -> Vec<Said> {
+    let mut said = Vec::new();
+    // SAFETY: the caller's.
+    unsafe { waiting_into(b, &mut said) };
+    said
+}
+
+/// The same into a list that may already have room.
+///
+/// # Safety
+/// As [`waiting`].
+unsafe fn waiting_into(b: usize, said: &mut Vec<Said>) {
     // SAFETY: the caller's; groups and records as the engine wrote them ([`block`]).
     unsafe {
         let groups = get::<u32>(b + block::GROUP_COUNT);
-        let mut said = Vec::new();
         if groups == 0 {
-            return said;
+            return;
         }
         for g in 0..groups as usize {
             let group = b + block::GROUPS + 16 * g;
@@ -140,7 +156,6 @@ pub(crate) unsafe fn waiting(b: usize) -> Vec<Said> {
         }
         ((b + block::GROUP_COUNT) as *mut [u64; 2]).write([0; 2]);
         ((b + block::GROUP_ROOM) as *mut u64).write(0);
-        said
     }
 }
 
@@ -601,6 +616,7 @@ pub(crate) struct Recorder {
     number: u64,
     calls: u32,
     inbox: Arc<Inbox>,
+    said: Vec<Said>,
     /// Something was recorded that is worth running.
     worked: bool,
     pub(crate) tracker: Tracker,
@@ -675,6 +691,7 @@ impl Recorder {
             number: 0,
             calls: 0,
             inbox,
+            said: Vec::new(),
             worked: false,
             tracker: Tracker::default(),
             tally: Tally::default(),
@@ -993,16 +1010,22 @@ impl Recorder {
     /// See [`Self::begin`].
     pub(crate) unsafe fn barriers(&mut self) {
         // (What was written down came before any barrier that waits now.)
-        let mut said = self.inbox.take();
+        self.inbox.take_into(&mut self.said);
         // SAFETY: the caller's.
-        said.extend(unsafe { waiting(self.block) });
-        for s in said {
+        unsafe { waiting_into(self.block, &mut self.said) };
+        if self.said.is_empty() {
+            return;
+        }
+        let mut said = std::mem::take(&mut self.said);
+        for &s in &said {
             match s {
                 Said::First { object, range, written } => self.first_use(object, range, written),
                 Said::Texture { layouts, object, sub } => self.texture_barrier(layouts, object, sub),
                 Said::Memory => self.tracker.memory(),
             }
         }
+        super::layouts::clear_scratch(&mut said);
+        self.said = said;
     }
 
     /// One texture barrier of the engine's: its layouts before and after, the texture, the part.

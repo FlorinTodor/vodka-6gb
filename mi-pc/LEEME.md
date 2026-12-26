@@ -26,6 +26,18 @@ Ruta fija de VIrage, sin generación de fotogramas. FPS en carretera / centro de
 - XeSS 2x mantuvo unos 30 FPS reales y 60 en pantalla. FSR no llegó a generar fotogramas, así que no se pudo comparar.
 - Sin comprobar: si los 20 arreglos reducen los tirones con la memoria de vídeo llena.
 
+## Partidas reales
+
+Rutas distintas en cada una, así que la comparación es orientativa.
+
+| Partida | Juego | FPS reales | Tirones por hora |
+|---|---|---|---|
+| 25-12, tarde: ajustes iniciales + DLSS INT8 | 48 min | 25,3 | 1499 |
+| 25-12, noche: ajustes actuales | 34 min | 26,3 | 582 |
+| 25/26-12, madrugada: ajustes actuales y PC sin programas de fondo | 91 min | 25,3 | 374 |
+
+En la última, los primeros 80 minutos de sesión tuvieron unos 2 tirones por minuto y el resto unos 13. Al final, la memoria de vídeo va al límite del presupuesto que da Windows (unos 5,05 GB).
+
 ## Americas Launcher
 
 `launcher/enlazar-launcher.ps1` enlaza una entrada propia llamada «Vodka 6GB» con este repositorio y le pone las órdenes de compilación correctas. Guarda una copia de lo que cambia y no toca partidas ni ajustes. Con el juego y el launcher cerrados:

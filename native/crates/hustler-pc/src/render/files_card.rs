@@ -689,7 +689,8 @@ impl Card {
                 continue;
             }
             // (Some is lost where the others have it in short stretches.)
-            let fits = |h: &Heap| h.used <= h.bytes / 4 * 3 && h.used + h.used / 4 <= free - (h.bytes - h.used);
+            let full = if short { 7 } else { 6 };
+            let fits = |h: &Heap| h.used <= h.bytes / 8 * full && h.used + h.used / 4 <= free - (h.bytes - h.used);
             let rested = |h: &Heap| h.rests.is_none_or(|r| r.elapsed() >= REST);
             if let Some(h) = heaps.iter_mut().flatten().filter(|h| h.closing.is_none() && h.used > 0 && fits(h) && rested(h)).min_by_key(|h| h.used) {
                 h.closing = Some(Instant::now());

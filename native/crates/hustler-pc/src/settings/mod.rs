@@ -569,9 +569,12 @@ unsafe fn interface(block: Block, output: (u32, u32)) {
         if output == (3840, 2160) {
             block.put(OWN, Kind::Bool, 0.0);
         } else {
+            // (A trial: as large as the output.)
+            let small = std::env::var("LARP_PC_UI_PLANE").is_ok_and(|v| v.trim() == "output");
+            let (w, h) = if small { output } else { (3840, 2160) };
             block.put(OWN, Kind::Bool, 1.0);
-            block.put(WIDTH, Kind::U32, 3840.0);
-            block.put(HEIGHT, Kind::U32, 2160.0);
+            block.put(WIDTH, Kind::U32, w.into());
+            block.put(HEIGHT, Kind::U32, h.into());
         }
     }
 }

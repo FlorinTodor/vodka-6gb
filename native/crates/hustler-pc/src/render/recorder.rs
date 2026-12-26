@@ -311,6 +311,8 @@ counts! {
     clears,
     /// Those of a depth or stencil through a view that only tests it: nothing is cleared.
     kept,
+    /// Those to noughts of textures nothing was done with yet: they are not made for that.
+    noughts,
     copies,
     lists,
     wasted,
@@ -526,7 +528,7 @@ impl Renderer {
         whys.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         whys.truncate(16);
         format!(
-            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} of them because the engine has no pipeline for them yet) and {} by \
+            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept; {} more to noughts of textures without memory), {} copies in {} lists ({} with nothing in them); left out {} ({} of them because the engine has no pipeline for them yet) and {} by \
              their quad mask; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
              many; {whys:?}",
             n(&c.draws),
@@ -534,6 +536,7 @@ impl Renderer {
             n(&c.indirect),
             n(&c.clears),
             n(&c.kept),
+            n(&c.noughts),
             n(&c.copies),
             n(&c.lists),
             n(&c.wasted),

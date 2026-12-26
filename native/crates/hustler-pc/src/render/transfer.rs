@@ -14,6 +14,7 @@ use super::super::files::FileTexture;
 use super::super::files;
 use super::super::layouts::{Layout, Range};
 use super::super::resources::{self, What};
+use super::super::targets;
 use super::super::textures::{Rows, Shape, Tex};
 use super::*;
 
@@ -234,12 +235,28 @@ impl Recorder {
             let count = ctx!(self, at::TARGET_COUNT, u32).min(8);
             let targets: Vec<usize> =
                 (0..count).filter(|i| targets_of >> i & 1 != 0).map(|i| ctx!(self, at::TARGETS + 8 * i as usize)).filter(|&v| v != 0).collect();
-            if targets.is_empty() && !depth && !stencil || !self.begin() {
+            if targets.is_empty() && !depth && !stencil {
+                return;
+            }
+            let r = self.shared();
+            let value = |view: usize| {
+                let texture = get::<usize>(view + 8);
+                let tracker = get::<usize>(get::<usize>(r.engine.trackers) + 8 * usize::from(get::<u16>(texture + 0x12)) - 8);
+                tracker + 0x84 + 0x60 * usize::from(get::<u16>(tracker + 0x80))
+            };
+            // A texture nothing was done with yet has no memory: it is shown as noughts, and has noughts in it when it is made. The engine clears
+            // many to those that it never draws into, and they would lie there for nothing.
+            let noughts = |view: usize| targets::object(view, false).is_some_and(|o| r.textures.get(o).is_none()) && get::<[u32; 4]>(value(view)) == [0; 4];
+            let deep = || targets::object(of_depth, true).is_some_and(|o| r.textures.get(o).is_none()) && (get::<u32>(value(of_depth)), get::<u8>(value(of_depth) + 4)) == (0, 0);
+            if targets.iter().all(|&v| noughts(v)) && (!depth && !stencil || deep()) {
+                r.counts.noughts.fetch_add(1, Relaxed);
+                return;
+            }
+            if !self.begin() {
                 return;
             }
             self.put(at::WORKED, 1u8);
             self.barriers();
-            let r = self.shared();
             if let Err(why) = self.bind_targets() {
                 r.why(&format!("a clear: {why}"));
                 return;
@@ -247,11 +264,6 @@ impl Recorder {
             self.mark(clock::CLEARS, || "clears".into());
             let list = commands(&self.open);
             self.tracker.emit(list);
-            let value = |view: usize| {
-                let texture = get::<usize>(view + 8);
-                let tracker = get::<usize>(get::<usize>(r.engine.trackers) + 8 * usize::from(get::<u16>(texture + 0x12)) - 8);
-                tracker + 0x84 + 0x60 * usize::from(get::<u16>(tracker + 0x80))
-            };
             for view in targets {
                 match self.targets.get(&r.textures, view, false) {
                     Ok((_, t)) => list.ClearRenderTargetView(t.at, &get::<[f32; 4]>(value(view)), None),

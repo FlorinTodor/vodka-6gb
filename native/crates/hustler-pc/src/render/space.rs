@@ -69,9 +69,10 @@ pub(crate) const STEP: u64 = 2 << 30;
 pub(crate) const GRANULE: u64 = 64 << 10;
 /// Granules between the beginnings of two windows.
 const PER: u64 = STEP / GRANULE;
-/// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. (In the city a tenth of 2.2 GiB in heaps of
-/// 1 MiB had nothing in it.) To make one takes 0.3 ms and 0.3 more for each MiB of memory the processor sees: a thread does it ahead of need.
-const HEAP: u64 = 256 << 10;
+/// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. (Memory of the card that the processor sees
+/// takes 0.3 ms to make and 0.3 more for each MiB.) And no smaller: with 256 KiB a tenth of them had nothing in it instead of a sixth, but the card
+/// got its lists up to 60 ms late, for Windows looks after each heap at each of them, and the city lost 5 % of its frames.
+const HEAP: u64 = 1 << 20;
 /// Frames such a heap stays with nothing in it.
 const KEPT: u64 = 300;
 /// With fewer free granules than this, heaps are made ahead of need ...
@@ -79,12 +80,9 @@ const LOW: usize = (32 << 20) / GRANULE as usize;
 /// ... and so many heaps with nothing in them stay for good (No less than [`LOW`], or what goes back is made ahead again at once.)
 const SPARE: usize = (48 << 20) / HEAP as usize;
 
-/// [`LOW`] and [`SPARE`], half of either while the card is short of memory.
-fn low() -> usize {
-    if card::short() { LOW / 2 } else { LOW }
-}
+/// [`SPARE`], and no more than [`LOW`] while the card is short of memory.
 fn spare() -> usize {
-    if card::short() { SPARE / 2 } else { SPARE }
+    if card::short() { LOW * GRANULE as usize / HEAP as usize } else { SPARE }
 }
 /// The most blocks of the title's memory that the card is shown.
 const SHOWS: usize = 4096;
@@ -1266,7 +1264,7 @@ impl Space {
         }
         self.heaps_go(&mut b, now);
         if self.worker.load(Acquire) {
-            let to_do = b.free.len() < low() || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
+            let to_do = b.free.len() < LOW || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
             drop(b);
             if to_do {
                 self.called.notify_one();
@@ -1296,7 +1294,7 @@ impl Space {
         let (gone, more) = {
             let mut b = self.lock();
             loop {
-                let (gone, more) = (self.past(&mut b), b.free.len() < low());
+                let (gone, more) = (self.past(&mut b), b.free.len() < LOW);
                 if more || !gone.is_empty() {
                     break (gone, more);
                 }
@@ -1440,7 +1438,7 @@ impl Space {
             }
         }
         self.map(b, runs.0)?;
-        if b.free.len() < low() && self.worker.load(Acquire) {
+        if b.free.len() < LOW && self.worker.load(Acquire) {
             self.called.notify_one();
         }
         self.counts.backed.fetch_add(fresh.len() as u64 * GRANULE, Relaxed);

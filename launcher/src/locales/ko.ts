@@ -687,6 +687,8 @@ export default {
   "Could not download {0}. {1}": "{0} 다운로드 실패. {1}",
   "HTTP error {0}.": "HTTP 오류 {0}.",
   "Certificate verification failed.": "인증서를 확인할 수 없습니다.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "네트워크 필터나 백신이 보안 연결을 차단하는지 확인하세요.",
+  "release metadata": "릴리스 메타데이터",
   "Connection timed out.": "연결 시간이 초과되었습니다.",
   "DNS lookup failed.": "DNS 조회에 실패했습니다.",
   "Connection failed.": "연결할 수 없습니다.",

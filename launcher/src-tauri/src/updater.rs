@@ -8,7 +8,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use reqwest::{Url, blocking::Client, redirect::Policy};
+use reqwest::{
+    Url,
+    blocking::{Client, Response},
+    redirect::Policy,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
@@ -16,6 +20,7 @@ use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
 use crate::config::Config;
+use crate::transfer::download_error;
 
 mod history;
 mod install;
@@ -38,6 +43,7 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
 }
 
 const RELEASE_HOST: &str = "git.gtahub.st";
+const REFUSED_REDIRECT: &str = "Refusing unexpected or excessive release redirect";
 // This fork's own releases. The original's would replace its fixes.
 const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/ClemEsBot1/vodka-continued/releases";
 const RELEASE_PAGE: &str = "https://git.gtahub.st/ClemEsBot1/vodka-continued/releases";
@@ -277,7 +283,7 @@ fn http_client(timeout: Duration) -> Result<Client> {
             if allowed_redirect(attempt.previous(), attempt.url()) {
                 attempt.follow()
             } else {
-                attempt.error("Refusing unexpected or excessive release redirect")
+                attempt.error(REFUSED_REDIRECT)
             }
         }))
         .connect_timeout(Duration::from_secs(15))
@@ -360,6 +366,29 @@ fn retry_interrupted_get_with<T, E: std::error::Error + 'static>(
     }
 }
 
+fn download_response(
+    sent: std::result::Result<Response, reqwest::Error>,
+    name: &str,
+) -> Result<Response> {
+    let response = sent
+        .and_then(Response::error_for_status)
+        .map_err(|error| {
+            if error.is_redirect() {
+                anyhow!("{REFUSED_REDIRECT}")
+            } else {
+                download_error(name, &error)
+            }
+        })?;
+    // error_for_status accepts redirects without a usable Location header.
+    let status = response.status();
+    ensure!(
+        status.is_success(),
+        "Could not download {name}. HTTP error {}.",
+        status.as_u16()
+    );
+    Ok(response)
+}
+
 fn download_verified_zip(
     app: &AppHandle,
     client: &Client,
@@ -391,14 +420,11 @@ fn download_verified_zip(
         0,
         info.asset_size,
     );
-    let sums_resp = retry_interrupted_get(|| client.get(checksums_url).send())
-        .context("Downloading SHA256SUMS.txt")?;
-    ensure!(
-        sums_resp.status().is_success(),
-        "SHA256SUMS.txt download returned HTTP {}",
-        sums_resp.status()
-    );
-    let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
+    let sums_resp = download_response(
+        retry_interrupted_get(|| client.get(checksums_url).send()),
+        CHECKSUMS_NAME,
+    )?;
+    let sums_text = history::response_text(sums_resp, 64 * 1024, CHECKSUMS_NAME)?;
     let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
         .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
 
@@ -409,13 +435,10 @@ fn download_verified_zip(
         0,
         info.asset_size,
     );
-    let mut response = retry_interrupted_get(|| client.get(asset_url).send())
-        .context("Downloading vodka-continued-win64.zip")?;
-    ensure!(
-        response.status().is_success(),
-        "Update download returned HTTP {}",
-        response.status()
-    );
+    let mut response = download_response(
+        retry_interrupted_get(|| client.get(asset_url).send()),
+        ASSET_NAME,
+    )?;
     ensure!(
         allowed_response_url(response.url()),
         "Unexpected download host"
@@ -435,7 +458,7 @@ fn download_verified_zip(
     loop {
         let n = response
             .read(&mut buffer)
-            .context("Reading update archive")?;
+            .map_err(|error| download_error(ASSET_NAME, &error))?;
         if n == 0 {
             break;
         }
@@ -844,6 +867,99 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 
 #[cfg(test)]
 mod tests {
+    fn transfer_fixture(
+        scheme: &str,
+        handle: impl FnOnce(&mut std::net::TcpStream) + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!(
+            "{scheme}://{}/download?private=fixture",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            assert_ne!(stream.read(&mut [0; 8192]).unwrap(), 0);
+            handle(&mut stream);
+            // Let the client receive the response even if part of its request is still unread.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn plaintext_block_page_during_tls_is_reported_without_its_url() {
+        let (url, server) = transfer_fixture("https", |stream| {
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\n\r\nBlocked")
+                .unwrap();
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let error = client.get(url).send().unwrap_err();
+        assert!(error.is_connect());
+        assert_eq!(
+            format!("{:#}", download_response(Err(error), CHECKSUMS_NAME).unwrap_err()),
+            "Could not download SHA256SUMS.txt. Check whether your network filter or antivirus is blocking the secure connection."
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn download_response_reports_status_codes_including_unfollowed_redirects() {
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for (name, code) in [
+            ("release metadata", 302),
+            (CHECKSUMS_NAME, 403),
+            (ASSET_NAME, 503),
+        ] {
+            let (url, server) = transfer_fixture("http", move |stream| {
+                write!(
+                    stream,
+                    "HTTP/1.1 {code} Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            });
+            let error = download_response(client.get(url).send(), name).unwrap_err();
+            assert_eq!(
+                format!("{error:#}"),
+                format!("Could not download {name}. HTTP error {code}.")
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn blocking_body_read_timeout_has_a_localizable_reason() {
+        let (finished, wait) = std::sync::mpsc::channel();
+        let (url, server) = transfer_fixture("http", move |stream| {
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n").unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let mut response = download_response(client.get(url).send(), ASSET_NAME).unwrap();
+        let error = response.read(&mut [0]).unwrap_err();
+        drop(response);
+        finished.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            format!("{:#}", download_error(ASSET_NAME, &error)),
+            format!("Could not download {ASSET_NAME}. Connection timed out.")
+        );
+    }
+
     #[test]
     fn only_gtahub_can_supply_release_metadata_and_assets() {
         assert!(allowed_update_url(RELEASE_API));
@@ -1680,7 +1796,7 @@ mod tests {
         let client = http_client(Duration::from_secs(20)).unwrap();
         let sums = client.get(info.checksums_url.unwrap()).send().unwrap();
         assert!(sums.status().is_success());
-        let text = history::response_text(sums, 64 * 1024).unwrap();
+        let text = history::response_text(sums, 64 * 1024, CHECKSUMS_NAME).unwrap();
         assert!(parse_checksum(&text, ASSET_NAME).is_some());
         let zip = client.head(info.asset_url.unwrap()).send().unwrap();
         assert!(zip.status().is_success());

@@ -13,6 +13,8 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
+use crate::transfer::download_error;
+
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
 const NR_DLL: &str = "nvngx_dlssnr.dll";
@@ -522,37 +524,6 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
         .collect()
 }
 
-// reqwest's outer display often contains only the URL. Classify the causes
-// without sending network details or URL parameters to the UI (#819).
-fn transfer_problem(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut cause = Some(error);
-    let mut connection = false;
-    while let Some(err) = cause {
-        if let Some(request) = err.downcast_ref::<reqwest::Error>() {
-            if let Some(code) = request.status() {
-                return format!("HTTP error {}.", code.as_u16());
-            }
-            if request.is_timeout() {
-                return "Connection timed out.".into();
-            }
-            connection |= request.is_connect();
-        } else {
-            let text = err.to_string().to_ascii_lowercase();
-            if text.contains("certificate") || text.contains("unknownissuer") {
-                return "Certificate verification failed.".into();
-            }
-            if text.contains("dns") || text.contains("failed to lookup address") {
-                return "DNS lookup failed.".into();
-            }
-            if err.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
-                return "Connection timed out.".into();
-            }
-        }
-        cause = err.source();
-    }
-    if connection { "Connection failed." } else { "Network request failed." }.into()
-}
-
 #[derive(Debug)]
 pub(crate) struct InstallCancelled;
 
@@ -603,16 +574,14 @@ fn download(
     name: &str,
     batch: &InstallBatch,
 ) -> Result<NamedTempFile> {
-    let problem = |error: &reqwest::Error| {
-        anyhow::anyhow!("Could not download {}. {}", package.title, transfer_problem(error))
-    };
+    let problem = |error: reqwest::Error| download_error(package.title, &error);
     // Cancel even a stalled connection/read. Dropping the future also drops its
     // temporary file. Disk work runs on the existing blocking installer thread.
     let transfer = async {
         let request = client.get(url).timeout(batch.remaining()?);
         let mut response = request.send().await
             .and_then(reqwest::Response::error_for_status)
-            .map_err(|error| problem(&error))?;
+            .map_err(problem)?;
         let total = response.content_length();
         let limit = package.download_limit();
         ensure!(total.is_none_or(|bytes| bytes <= limit), "{name} exceeds the download size limit");
@@ -620,7 +589,7 @@ fn download(
         let mut bytes = 0;
         let mut last = Instant::now();
         report(name, 0, total);
-        while let Some(chunk) = response.chunk().await.map_err(|error| problem(&error))? {
+        while let Some(chunk) = response.chunk().await.map_err(problem)? {
             batch.remaining()?;
             bytes += chunk.len() as u64;
             ensure!(bytes <= limit, "{name} exceeds the download size limit");
@@ -1158,16 +1127,6 @@ mod tests {
         assert!(error.to_string().contains("canceled"));
         server.join().unwrap();
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn download_errors_show_a_stable_reason_without_network_details() {
-        use std::io::{Error, ErrorKind};
-        let tls = Error::other(Error::other("invalid peer certificate: UnknownIssuer"));
-        assert_eq!(transfer_problem(&tls), "Certificate verification failed.");
-        assert_eq!(transfer_problem(&Error::other("DNS error for private-host")), "DNS lookup failed.");
-        assert_eq!(transfer_problem(&Error::from(ErrorKind::TimedOut)), "Connection timed out.");
-        assert_eq!(transfer_problem(&Error::other("transport details")), "Network request failed.");
     }
 
     #[test]

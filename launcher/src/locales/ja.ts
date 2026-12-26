@@ -681,6 +681,8 @@ export default {
   "Could not download {0}. {1}": "{0} をダウンロードできませんでした。{1}",
   "HTTP error {0}.": "HTTP エラー {0}。",
   "Certificate verification failed.": "証明書の検証に失敗しました。",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "ネットワークフィルターやウイルス対策ソフトが安全な接続をブロックしていないか確認してください。",
+  "release metadata": "リリースのメタデータ",
   "Connection timed out.": "接続がタイムアウトしました。",
   "DNS lookup failed.": "DNS の名前解決に失敗しました。",
   "Connection failed.": "接続に失敗しました。",

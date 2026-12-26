@@ -42,31 +42,27 @@ fn older_release(tag: &str, current: &str) -> Result<SemVer> {
     Ok(version)
 }
 
-pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
+pub(super) fn response_text(response: Response, limit: u64, name: &str) -> Result<String> {
     ensure!(allowed_response_url(response.url()), "Unexpected release host");
-    let mut text = String::new();
-    response.take(limit + 1).read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| download_error(name, &error))?;
     ensure!(
-        text.len() as u64 <= limit,
+        bytes.len() as u64 <= limit,
         "Release response exceeds size limit"
     );
-    Ok(text)
+    String::from_utf8(bytes).context("Response body is not valid UTF-8")
 }
 
 fn fetch<T: DeserializeOwned>(suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
     let request = client.get(format!("{RELEASE_API}{suffix}")).header("Accept", "application/json");
-    let name = RELEASE_HOST;
-    let response = request
-        .send()
-        .with_context(|| format!("Checking {name} for releases"))?;
-    ensure!(
-        response.status().is_success(),
-        "{name} returned HTTP {}",
-        response.status()
-    );
-    serde_json::from_str(&response_text(response, 8 * 1024 * 1024)?)
-        .with_context(|| format!("Parsing {name} release metadata"))
+    let name = "release metadata";
+    let response = download_response(request.send(), name)?;
+    serde_json::from_str(&response_text(response, 8 * 1024 * 1024, name)?)
+        .with_context(|| format!("Parsing {RELEASE_HOST} release metadata"))
 }
 
 fn info(release: ReleaseMetadata, requested: Option<&str>) -> Result<UpdateInfo> {
@@ -141,7 +137,7 @@ fn info(release: ReleaseMetadata, requested: Option<&str>) -> Result<UpdateInfo>
     })
 }
 
-pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
+fn fetch_release(tag: Option<&str>) -> Result<ReleaseMetadata> {
     // Used, so that the linker keeps it in one piece.
     std::hint::black_box(RELEASE_MARK);
     let suffix = match tag {
@@ -151,14 +147,19 @@ pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
         }
         None => "/latest".to_owned(),
     };
-    info(fetch(&suffix)?, tag)
+    fetch(&suffix)
+}
+
+pub(super) fn release(tag: Option<&str>) -> Result<UpdateInfo> {
+    info(fetch_release(tag)?, tag)
 }
 
 /// `version` is what the launcher's list shows, after a `v`.
 pub(super) fn rollback(version: &str) -> Result<UpdateInfo> {
     let tag = tag_of(version);
     rollback_version(&tag)?;
-    release(Some(&tag)).with_context(|| format!("Could not verify {version}"))
+    info(fetch_release(Some(&tag))?, Some(&tag))
+        .with_context(|| format!("Could not verify {version}"))
 }
 
 fn eligible(releases: Vec<ReleaseMetadata>, current: &str) -> Vec<UpdateInfo> {

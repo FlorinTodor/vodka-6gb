@@ -24,7 +24,7 @@ registerHooks({
   },
 })
 const { groups } = await import('../src/pages/settings/sections.ts')
-const { backendText } = await import('../src/backend-text.ts')
+const { backendDownloadText, backendText } = await import('../src/backend-text.ts')
 const { esc, renderChoices, renderSwitch } = await import('../src/ui.ts')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const languages = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => !['en', 'auto'].includes(code))
@@ -1488,6 +1488,28 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
   }
 })
 
+test('secure download failures give actionable guidance in all 15 languages', async () => {
+  const reason = 'Check whether your network filter or antivirus is blocking the secure connection.'
+  const locales = ['en', ...languages]
+  assert.equal(locales.length, 15)
+  for (const code of locales) {
+    await setLanguage(code, null)
+    const localized = t(reason)
+    if (code !== 'en') {
+      assert.notEqual(localized, reason, code)
+      assert.notEqual(t('release metadata'), 'release metadata', code)
+    }
+    for (const name of ['SDL3 3.4.20', 'SHA256SUMS.txt', 'vodka-continued-win64.zip', 'release metadata']) {
+      const source = 'Could not download ' + name + '. ' + reason
+      const message = backendText(source)
+      assert.equal(message, t('Could not download {0}. {1}', t(name), localized), code)
+      assert.equal(backendDownloadText(source), message, code)
+      assert.doesNotMatch(message, /\u2014|https?:\/\/|InvalidContentType/i, code)
+    }
+  }
+  await setLanguage('en', null)
+})
+
 test('PC Setup guides and reviewed-change details are translated in every catalog', async () => {
   // Guide steps reach tx() through a lookup table, so the literal scan above cannot see them.
   const file = ts.createSourceFile('setup-review.ts', read('../src/pages/setup-review.ts'), ts.ScriptTarget.Latest, true)
@@ -1646,16 +1668,15 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 })
 
 test('Updater: a failed download is not shown as a download in progress', async () => {
-  // main.rs formats the context chain as "outer: cause" in its IPC reply.
-  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vodka-continued-win64.zip'))
-  const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)
-    for (const context of contexts) {
-      const message = context + ': ' + cause
-      assert.equal(backendText(message), message, code)
-      assert.equal(backendText(context), t('Downloading {0}', context.slice('Downloading '.length)), code)
+    for (const name of ['SHA256SUMS.txt', 'vodka-continued-win64.zip']) {
+      const progress = 'Downloading ' + name
+      const legacyError = progress + ': error sending request'
+      assert.equal(backendText(legacyError), legacyError, code)
+      assert.equal(backendText(progress), t('Downloading {0}', name), code)
+      assert.equal(backendText('Could not download ' + name + '. HTTP error 503.'),
+        t('Could not download {0}. {1}', name, t('HTTP error {0}.', '503')), code)
     }
   }
 })

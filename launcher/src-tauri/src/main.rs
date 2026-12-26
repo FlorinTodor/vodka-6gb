@@ -23,6 +23,7 @@ mod runtimes;
 mod save_import;
 mod settings;
 mod shortcut;
+mod transfer;
 mod updater;
 mod window_state;
 

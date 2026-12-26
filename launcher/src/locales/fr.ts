@@ -684,6 +684,8 @@ export default {
   "Could not download {0}. {1}": "Échec du téléchargement de {0}. {1}",
   "HTTP error {0}.": "Erreur HTTP {0}.",
   "Certificate verification failed.": "Échec de la vérification du certificat.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Vérifiez si votre filtre réseau ou votre antivirus bloque la connexion sécurisée.",
+  "release metadata": "métadonnées de la version",
   "Connection timed out.": "Délai de connexion dépassé.",
   "DNS lookup failed.": "Échec de la résolution DNS.",
   "Connection failed.": "Échec de la connexion.",

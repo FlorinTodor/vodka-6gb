@@ -688,6 +688,8 @@ export default {
   "Could not download {0}. {1}": "無法下載 {0}。{1}",
   "HTTP error {0}.": "HTTP 錯誤 {0}。",
   "Certificate verification failed.": "憑證驗證失敗。",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "請檢查網路篩選器或防毒軟體是否封鎖了安全連線。",
+  "release metadata": "版本中繼資料",
   "Connection timed out.": "連線逾時。",
   "DNS lookup failed.": "DNS 查詢失敗。",
   "Connection failed.": "連線失敗。",

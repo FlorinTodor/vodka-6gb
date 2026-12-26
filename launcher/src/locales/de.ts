@@ -687,6 +687,8 @@ export default {
   "Could not download {0}. {1}": "Download von {0} fehlgeschlagen. {1}",
   "HTTP error {0}.": "HTTP-Fehler {0}.",
   "Certificate verification failed.": "Zertifikatsprüfung fehlgeschlagen.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Prüfe, ob dein Netzwerkfilter oder Virenschutz die sichere Verbindung blockiert.",
+  "release metadata": "Versionsdaten",
   "Connection timed out.": "Zeitüberschreitung bei der Verbindung.",
   "DNS lookup failed.": "DNS-Abfrage fehlgeschlagen.",
   "Connection failed.": "Verbindung fehlgeschlagen.",

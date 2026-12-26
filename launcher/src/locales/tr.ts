@@ -687,6 +687,8 @@ export default {
   "Could not download {0}. {1}": "{0} indirilemedi. {1}",
   "HTTP error {0}.": "HTTP hatası {0}.",
   "Certificate verification failed.": "Sertifika doğrulanamadı.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Ağ filtrenizin veya antivirüs yazılımınızın güvenli bağlantıyı engelleyip engellemediğini kontrol edin.",
+  "release metadata": "Sürüm bilgileri",
   "Connection timed out.": "Bağlantı zaman aşımına uğradı.",
   "DNS lookup failed.": "DNS sorgusu başarısız oldu.",
   "Connection failed.": "Bağlantı kurulamadı.",

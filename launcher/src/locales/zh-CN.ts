@@ -687,6 +687,8 @@ export default {
   "Could not download {0}. {1}": "无法下载 {0}。{1}",
   "HTTP error {0}.": "HTTP 错误 {0}。",
   "Certificate verification failed.": "证书验证失败。",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "请检查网络过滤器或杀毒软件是否阻止了安全连接。",
+  "release metadata": "版本元数据",
   "Connection timed out.": "连接超时。",
   "DNS lookup failed.": "DNS 查询失败。",
   "Connection failed.": "连接失败。",

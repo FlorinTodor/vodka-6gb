@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! From Windows' first call into our library to the engine's own entry point (`docs/PC_SYSTEM.md`, "The start").
 //!
 //! The game's program starts like any other: Windows maps it and calls its entry point. In the PC version of the file that one is ours
@@ -171,6 +173,7 @@ fn set_up() -> Result<Option<usize>, String> {
     }
     if !render::only_collects() {
         render::check_drawn(&places, None)?;
+        render::before_the_card(&places);
     }
     // (Others' changes go into the program as it is, before ours.)
     mods::load_mods();

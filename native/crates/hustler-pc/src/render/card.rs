@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! The card this renderer draws with (`docs/PC_RENDER.md`, "The card"): which one, what it has to be able to do, its device.
 //!
 //! A console has one chip, and the game was built for it. A PC has any card or several, so what the game takes for granted is asked here, once and
@@ -8,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -22,6 +25,7 @@ include!("capabilities.rs");
 pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
+    amd: bool,
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
@@ -111,6 +115,37 @@ fn cards() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
     }
 }
 
+const AMD: u32 = 0x1002;
+
+pub(super) fn is_amd() -> bool {
+    get().is_some_and(|card| card.amd)
+}
+
+#[cfg(test)]
+pub(super) fn test_amd(device: &ID3D12Device) -> bool {
+    // SAFETY: test devices are created independently of the global card.
+    let id = unsafe { device.GetAdapterLuid() };
+    cards().unwrap().iter().any(|(_, desc)| desc.AdapterLuid == id && desc.VendorId == AMD)
+}
+
+fn adapter_id(luid: LUID) -> String {
+    format!("{:08x}{:08x}", luid.HighPart as u32, luid.LowPart)
+}
+
+/// Only the launcher-pinned GPU can be identified before D3D12 capability checks.
+fn pinned_amd<T>(cards: Vec<(T, DXGI_ADAPTER_DESC1)>, requested: &str) -> Option<(T, DXGI_ADAPTER_DESC1)> {
+    cards.into_iter().find(|(_, desc)| desc.VendorId == AMD && adapter_id(desc.AdapterLuid) == requested)
+}
+
+pub(super) fn amd_before_device() -> Option<(Vec<u8>, LUID)> {
+    let requested = std::env::var("VODKA_NATIVE_ADAPTER").ok()?;
+    let (card, said) = pinned_amd(cards().ok()?, &requested)?;
+    // SAFETY: a DXGI query on the selected adapter. No device has been created.
+    let driver = unsafe { card.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok()?;
+    let words = [said.VendorId, said.DeviceId, said.SubSysId, said.Revision].map(u32::to_le_bytes).concat();
+    Some(([&words[..], &driver.to_le_bytes()].concat(), said.AdapterLuid))
+}
+
 /// What is to watch over the device has to be there before it: the debug layer (`LARP_D3D12_DEBUG`) and the record of what the card was at when
 /// it stopped (`LARP_D3D12_DRED`, [`crash`]). Both cost speed.
 fn watched() {
@@ -195,7 +230,7 @@ pub(super) fn make() -> Result<(), String> {
     let mut refused = Vec::new();
     let requested = std::env::var("VODKA_NATIVE_ADAPTER").ok();
     for (card, said) in cards()? {
-        let id = format!("{:08x}{:08x}", said.AdapterLuid.HighPart as u32, said.AdapterLuid.LowPart);
+        let id = adapter_id(said.AdapterLuid);
         if requested.as_ref().is_some_and(|expected| *expected != id) {
             refused.push(format!("skipping {id}, a different GPU prepared the shaders"));
             continue;
@@ -245,7 +280,7 @@ pub(super) fn make() -> Result<(), String> {
         };
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
-        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
@@ -254,6 +289,21 @@ pub(super) fn make() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_uses_only_the_pinned_amd_adapter() {
+        let desc = |vendor, low| DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            AdapterLuid: LUID { HighPart: -2, LowPart: low },
+            ..Default::default()
+        };
+        let pick = |id| pinned_amd(vec![(1, desc(AMD, 1)), (2, desc(0x10de, 2)), (3, desc(AMD, 3))], id).map(|(n, _)| n);
+        assert_eq!(pick("fffffffe00000003"), Some(3));
+        assert_eq!(pick("fffffffe00000001"), Some(1));
+        for id in ["fffffffe00000002", "fffffffe00000004", "0000000000000003", "3", ""] {
+            assert_eq!(pick(id), None);
+        }
+    }
 
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {

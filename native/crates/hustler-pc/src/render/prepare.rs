@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! Everything compiled before play (`docs/PC_RENDER.md`, "Pipelines before play").
 //!
 //! What the driver makes of a pipeline is of use to that driver alone. So in a first start, with a new driver or with new programs, the game would
@@ -18,10 +20,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LUID, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::Memory::{
@@ -41,6 +43,8 @@ use super::start::{Places, folder, kept, known};
 use super::{card, collect, created, driver, trial};
 use crate::panels::waiting::{self, Wish};
 use crate::system::{gone, roomy};
+
+static PREPARED: OnceLock<LUID> = OnceLock::new();
 
 /// So many threads do it (1: all of the processor's but two), and then the process ends.
 const COMPILES: &str = "LARP_PC_RENDER_COMPILE";
@@ -110,7 +114,9 @@ impl Ready {
         let have = have.strip_prefix(if first { Self::FIRST } else { Self::TAG })?;
         let (numbers, name) = have.strip_prefix(&self.of.to_le_bytes())?.split_first_chunk::<24>()?;
         let [len, made, bytes] = [0, 8, 16].map(|at| u64::from_le_bytes(numbers[at..at + 8].try_into().expect("eight bytes")));
-        Some((len, Place { name: String::from_utf8_lossy(name).into_owned(), made, bytes }, first))
+        let mut place = Place { name: String::from_utf8_lossy(name).into_owned(), made, bytes, ..Default::default() };
+        place.read_sizes(&self.folder)?;
+        Some((len, place, first))
     }
 
     /// Nothing is missing, and where Windows keeps its half. (Somebody may have deleted what is kept: then the list is shorter than it was, or Windows'
@@ -130,6 +136,9 @@ impl Ready {
 
     /// `place`: where Windows keeps its half, if that is known.
     fn say(&self, place: Option<&Place>) -> std::io::Result<()> {
+        if let Some(place) = place {
+            place.remember_sizes(&self.folder)?;
+        }
         let (name, made, bytes) = place.map_or(("", 0, 0), |p| (&*p.name, p.made, p.bytes));
         let numbers = [self.kept(), made, bytes].map(u64::to_le_bytes).concat();
         std::fs::write(&self.file, [&Self::TAG[..], &self.of.to_le_bytes(), &numbers, name.as_bytes()].concat())
@@ -272,19 +281,44 @@ pub(super) fn looks() -> bool {
     !std::env::var(LOOKS).is_ok_and(|v| v.trim() == "0")
 }
 
-/// Before the game begins: has everything compiled that is missing for this card, its driver and these programs. Whatever comes of it, the game can
-/// begin behind this; what is not kept is compiled when it is first drawn with.
+/// AMD numbers cache files by concurrent process. Let the compiler open
+/// the primary cache before the game creates its own D3D12 device.
+pub(crate) fn before_the_card(places: &Places) {
+    if !looks() || folder(places).is_none() {
+        return;
+    }
+    let Some((head, card)) = card::amd_before_device() else { return };
+    compiled_for(&head, places, true, true);
+    let _ = PREPARED.set(card);
+}
+
 pub(super) fn before_play(device: &ID3D12Device, places: &Places) {
-    let Some(folder) = folder(places) else { return };
-    // (Why there is no card to name is said where what is kept is opened.)
+    // SAFETY: querying the live device. A changed adapter must get its own preparation.
+    if PREPARED.get() == Some(&unsafe { device.GetAdapterLuid() }) {
+        return;
+    }
     let Ok(head) = compiled::card(device) else { return };
-    // (The process that is there for the list is not for playing.)
+    compiled_for(&head, places, card::is_amd(), false);
+}
+
+fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
+    let Some(folder) = folder(places) else { return };
     if !looks() || collect::only_collects() {
         return;
     }
+    let _ = std::fs::create_dir_all(&folder);
     let Ok(program) = std::env::current_exe() else { return };
-    let ready = Ready::new(&folder, &program, &head, &depends(places));
-    if let Some(place) = ready.is() {
+    let mut files = depends(places);
+    if early {
+        // Without a device compiled::card cannot inspect the loaded runtime.
+        let Some(dir) = program.parent() else { return };
+        files.push(dir.join(r"D3D12\D3D12Core.dll"));
+    }
+    let ready = Ready::new(&folder, &program, head, &files);
+    if let Some(place) = ready.is().filter(|p| amd == p.is_amd() && !(amd && collect::just_collected())) {
+        if amd {
+            return;
+        }
         let read = move || {
             let began = Instant::now();
             match place.read_ahead() {
@@ -338,7 +372,10 @@ pub(super) fn before_play(device: &ID3D12Device, places: &Places) {
     match came {
         Ok((true, names)) => {
             tracing::info!("PC renderer: everything is compiled before play: {missing} pipelines, {minutes:.1} minutes");
-            if let Err(why) = ready.say(Place::among(&names).as_ref()) {
+            let place = Place::among(&names, amd);
+            if amd && place.is_none() {
+                tracing::warn!("PC renderer: the primary AMD pipeline cache could not be confirmed, checking again next start");
+            } else if let Err(why) = ready.say(place.as_ref()) {
                 tracing::warn!("PC renderer: {}: {why}; the next start looks again", folder.display());
             }
         }
@@ -483,23 +520,29 @@ pub fn compile_everything(places: &Places, threads: usize) -> Result<(), String>
     let card::Card { device, graphics, .. } = card::get().ok_or("PC renderer: there is no device")?;
     let (compiled, _, drawn) = kept(device, graphics, folder(places).as_deref());
     let compiled = compiled.ok_or("PC renderer: pipelines cannot be kept")?;
-    let finished = finished(device, folder(places).as_deref());
+    let (finished, tracked) = completion_index(device, folder(places).as_deref(), card::is_amd());
     let pack = Pack::open(&places.programs)?.with_others(std::env::var_os("LARP_PC_RENDER_SWAP").map(Into::into));
     pack.read_ahead();
     let pipelines = Pipelines::with(device, Arc::new(pack), 0, Some(compiled))?.finishing(finished);
     if let Some(over) = trial::asked(&pipelines, &drawn, &known(places), threads) {
         return over;
     }
-    work(pipelines, &known(places), drawn, threads, ByGame::handed())
+    work(pipelines, &known(places), drawn, threads, ByGame::handed(), tracked)
 }
 
-/// What Windows has finished of what is kept in `folder`, for this program.
-fn finished(device: &ID3D12Device, folder: Option<&Path>) -> Option<Finished> {
+fn completion_index(device: &ID3D12Device, folder: Option<&Path>, amd: bool) -> (Option<Finished>, bool) {
+    let index = finished(device, folder, amd);
+    let tracked = !amd || index.is_some();
+    (index, tracked)
+}
+
+/// Which of the kept pipelines the driver has finished for this program.
+fn finished(device: &ID3D12Device, folder: Option<&Path>, amd: bool) -> Option<Finished> {
     let folder = folder?;
     // (It is opened when something is compiled.)
     driver::wake(device).inspect_err(|why| tracing::warn!(why, "PC renderer: the driver's compiler")).ok()?;
-    let Some(place) = Place::among(&driver::files()) else {
-        tracing::info!("PC renderer: Windows keeps nothing for this driver");
+    let Some(place) = Place::among(&driver::files(), amd) else {
+        tracing::info!("PC renderer: no pipeline cache was identified for this driver");
         return None;
     };
     let opened = compiled::card(device).and_then(|head| Finished::open(folder, &head, &place).map_err(|e| e.to_string()));
@@ -512,7 +555,7 @@ fn is_whole(through: bool, another_time: u64, not_kept: u64) -> bool {
     through && another_time == 0 && not_kept == 0
 }
 
-fn work(pipelines: Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, game: Option<ByGame>) -> Result<(), String> {
+fn work(pipelines: Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, game: Option<ByGame>, tracked: bool) -> Result<(), String> {
     let (said, through) = all(&pipelines, lists, drawn, threads, &|far| game.as_ref().is_none_or(|g| g.goes_on(far)))?;
     // (While they are open.)
     let files = driver::files();
@@ -521,7 +564,10 @@ fn work(pipelines: Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
     drop(pipelines);
     let whole = is_whole(through, another_time, not_kept());
     if let Some(game) = &game {
-        game.sheet.write(&files);
+        // A late mapping alone cannot prove which cached pipelines were checked.
+        if tracked {
+            game.sheet.write(&files);
+        }
         game.sheet.whole.store(whole.into(), Release);
     }
     tracing::info!("PC renderer: the driver and Windows have something of it in: {}", files.join("; "));

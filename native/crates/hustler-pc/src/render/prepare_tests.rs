@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 use super::*;
 use crate::render::compiled::Compiled;
 use crate::render::compiled::tests::folder as test_folder;
@@ -16,7 +18,7 @@ fn what_the_first_version_said_counts_only_if_windows_file_can_have_it() {
     std::fs::write(folder.join(compiled::LIST), vec![1; compiled::HEAD + 2000 * compiled::ENTRY]).unwrap();
     let ready = Ready::new(&folder, Path::new("larp.exe"), b"a card", &[]);
     for (bytes, first) in [(20 << 20, true), (4096, false)] {
-        ready.say(Some(&Place { name: "a1".into(), made: 7, bytes })).unwrap();
+        ready.say(Some(&Place { name: "a1".into(), made: 7, bytes, ..Default::default() })).unwrap();
         assert!(ready.is_where(|_| true).is_some(), "this version's own word");
         assert!(ready.is_where(|_| false).is_none(), "Windows' file is gone");
         let mut said = std::fs::read(&ready.file).unwrap();
@@ -65,7 +67,7 @@ fn nothing_is_missing_only_for_what_was_looked_at() {
     ready(b"a card").no_longer();
     assert!(!ready(b"a card").is().is_some());
     // Where Windows keeps its half there is nothing any more.
-    ready(b"a card").say(Some(&Place { name: "0".into(), made: 5, bytes: 7 })).unwrap();
+    ready(b"a card").say(Some(&Place { name: "0".into(), made: 5, bytes: 7, ..Default::default() })).unwrap();
     assert!(!ready(b"a card").is().is_some());
     // Cut short, or something else.
     let name = ready(b"a card").file.file_name().unwrap().to_string_lossy().into_owned();
@@ -232,8 +234,8 @@ fn another_process_compiles_what_is_missing() {
     if let Some(folder) = std::env::var_os(OTHER).map(PathBuf::from) {
         let (kept, list) = work_in(&folder);
         let pipelines = Pipelines::with(&gpu.device, Arc::new(Pack::open(&pack).unwrap()), 0, Some(open(&kept).unwrap())).unwrap();
-        let pipelines = pipelines.finishing(finished(&gpu.device, Some(&kept)));
-        let ended = work(pipelines, &[list], Vec::new(), 4, ByGame::handed());
+        let (index, tracked) = completion_index(&gpu.device, Some(&kept), card::test_amd(&gpu.device));
+        let ended = work(pipelines.finishing(index), &[list], Vec::new(), 4, ByGame::handed(), tracked);
         gone(if ended.is_ok() { 0 } else { 5 });
     }
     if !pack.is_file() || !engine.is_file() {
@@ -276,7 +278,7 @@ fn another_process_compiles_what_is_missing() {
     // (Also then it says that it is at work.)
     assert_eq!((made(far), far.looked), ((0, 0), n));
     // Somebody emptied Windows' folder, as far as this knows: the other half is made of all of them, and no first one.
-    if let Some(place) = Place::among(&names) {
+    if let Some(place) = Place::among(&names, card::test_amd(&gpu.device)) {
         assert!(place.is_there() && place.bytes > 0);
         let list = || std::fs::read_dir(&kept).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|f| f.starts_with("finished-"));
         assert_eq!(list().collect::<Vec<_>>(), [format!("finished-{}.bin", place.name)]);

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
+// https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! The renderer: what draws the game's frame (`docs/PC_RENDER.md`).
 //!
 //! The engine's own graphics functions are replaced as a whole: what they would have written as console commands is read from the
@@ -104,6 +106,7 @@ mod barriers_cost;
 
 pub(crate) use files::Landing;
 pub use collect::{Then, before_all, only_collects};
+pub(crate) use prepare::before_the_card;
 pub use prepare::{compile_everything, only_compiles};
 pub use start::{Places, install};
 

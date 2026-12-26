@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* Adapted [cryptical1864's Hustler PR #7](https://git.gtahub.st/skodar/CoinTosser/pulls/7) at [9db0484506c152a78df407e1802ec41949fca086](https://git.gtahub.st/skodar/CoinTosser/src/commit/9db0484506c152a78df407e1802ec41949fca086) under GPL-3.0-or-later. The compiler runs before the game opens a device for a pinned AMD adapter. The port checks the launcher selection, keeps the driver cache enabled and validates the primary archives and completion records. See `hustler-pc/src/start.rs` and `render/{card,driver,finished,mod,prepare,prepare_tests,start}.rs`.
 * The native texture tracker restores per-subresource layouts directly from the engine requests. A regression test covers target changes, copies and list boundaries.
 * The native recorder stages short descriptor tables in local storage before upload. The accompanying test covers the inline limit and longer tables.
 * The isolated Cargo workspace retains Hustler's game program builder, startup library, native runtime, graphics, sound, input and offline tools. Text files use LF and have trailing whitespace removed. Shared libdeflate, Opus and BCPack inputs resolve to the parent source tree. D3D12 Memory Allocator and its notices stay with the offline GPU crate.

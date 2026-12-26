@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Record each short alias owner for direct retirement.
 // VODKA Continued, 2026-12-26. Adapted from tikD1337, Darner #1237, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1237 at e3c3a52c8ab0b47fc9d4be765072500416adc971
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
@@ -224,6 +225,14 @@ impl ShortRanges {
     }
 }
 
+/// One granule of an alias. Its index and length identify the owner in [`Second::of`]
+/// without searching all live aliases when this granule retires.
+struct Alias {
+    slot: u16,
+    index: u16,
+    count: u16,
+}
+
 /// Second addresses, below [`SHORT`].
 struct Second {
     /// Our stretch of addresses: its beginning and its granules.
@@ -232,7 +241,7 @@ struct Second {
     /// The first of them for some granules in a row (the first one's number and how many).
     of: HashMap<(u64, u32), u32>,
     /// All of them that show a granule.
-    at: HashMap<u64, Vec<u32>>,
+    at: HashMap<u64, Vec<Alias>>,
     /// Contiguous runs in granules, shared by aliases and permanent copies.
     free: ShortRanges,
 }
@@ -472,6 +481,8 @@ impl Drop for Second {
 
 impl Second {
     fn new(from: u64, granules: u32) -> Self {
+        // Even the entire address space below SHORT fits in 16-bit granule offsets.
+        assert!(u16::try_from(granules).is_ok());
         Self {
             from,
             granules,
@@ -489,26 +500,29 @@ impl Second {
         let n = self.free.take(count)?;
         self.of.insert((first, count), n);
         for k in 0..count {
-            self.at.entry(first + u64::from(k)).or_default().push(n + k);
+            // take succeeded, so the length, index and last slot all fit in the reservation.
+            let alias = Alias { slot: (n + k) as u16, index: k as u16, count: count as u16 };
+            self.at.entry(first + u64::from(k)).or_default().push(alias);
         }
         Some(n)
     }
 
     /// The memory behind a granule is gone: so are the second addresses with it. How many granules of them.
     fn forget(&mut self, granule: u64) -> u64 {
+        let Some(aliases) = self.at.remove(&granule) else { return 0 };
         let mut gone = 0;
-        while let Some(&n) = self.at.get(&granule).and_then(|all| all.last()) {
-            let Some((&(first, count), &from)) = self.of.iter().find(|((first, count), from)| {
-                (**from..**from + count).contains(&n) && (*first..first + u64::from(*count)).contains(&granule)
-            }) else {
-                self.at.remove(&granule);
-                break;
-            };
-            self.of.remove(&(first, count));
+        for alias in aliases.into_iter().rev() {
+            let first = granule - u64::from(alias.index);
+            let count = u32::from(alias.count);
+            let Some(from) = self.of.remove(&(first, count)) else { continue };
+            debug_assert_eq!(from + u32::from(alias.index), u32::from(alias.slot));
             self.free.give(from, count);
             for (k, g) in (first..first + u64::from(count)).enumerate() {
+                if g == granule {
+                    continue;
+                }
                 if let Some(all) = self.at.get_mut(&g) {
-                    all.retain(|&m| m != from + k as u32);
+                    all.retain(|m| u32::from(m.slot) != from + k as u32);
                     if all.is_empty() {
                         self.at.remove(&g);
                     }
@@ -1352,8 +1366,8 @@ impl Space {
                 }
                 runs.add(g / PER, 0, (g % PER) as u32, b.places[&g]);
                 if let Some(second) = &b.second {
-                    for &n in second.at.get(&g).into_iter().flatten() {
-                        runs.add(second.from / STEP, 0, (second.from % STEP / GRANULE) as u32 + n, b.places[&g]);
+                    for alias in second.at.get(&g).into_iter().flatten() {
+                        runs.add(second.from / STEP, 0, (second.from % STEP / GRANULE) as u32 + u32::from(alias.slot), b.places[&g]);
                     }
                 }
                 for (step, earlier, to) in self.seen_earlier(g) {
@@ -2701,5 +2715,42 @@ mod tests {
         assert_eq!(Second::new(0, 0).permanent(1), None);
         assert_eq!(s.free.take(0), None);
         assert_eq!(s.free.take(15), Some(1));
+    }
+
+    #[test]
+    fn short_ranges_retire_only_aliases_covering_the_lost_granule() {
+        let mut s = Second::new(0, 12);
+        assert_eq!(s.name(10, 4), Some(0));
+        assert_eq!(s.name(10, 2), Some(4));
+        assert_eq!(s.name(11, 3), Some(6));
+        assert_eq!(s.name(12, 1), Some(9));
+        assert_eq!(s.name(13, 2), Some(10));
+        let slots = |s: &Second, g| s.at[&g].iter().map(|a| a.slot).collect::<Vec<_>>();
+        assert_eq!(slots(&s, 12), [2, 7, 9]);
+        assert_eq!(s.forget(12), 8);
+        assert_eq!(s.forget(12), 0);
+        assert_eq!(slots(&s, 10), [4]);
+        assert_eq!(slots(&s, 11), [5]);
+        assert_eq!(slots(&s, 13), [10]);
+        assert_eq!(s.of[&(10, 2)], 4);
+        assert_eq!(s.of[&(13, 2)], 10);
+        assert_eq!(s.name(10, 4), Some(0));
+        assert_eq!(s.forget(10), 6);
+        assert_eq!(s.forget(14), 2);
+        assert!(s.of.is_empty() && s.at.is_empty());
+        assert_eq!(s.permanent(12), Some(0));
+    }
+
+    #[test]
+    fn short_ranges_retire_at_the_end_of_the_largest_reservation() {
+        let n = (SECOND[0] / GRANULE) as u32;
+        let mut s = Second::new(0, n);
+        let first = SPAN / GRANULE - u64::from(n);
+        assert_eq!(s.name(first, n), Some(0));
+        let last = SPAN / GRANULE - 1;
+        assert_eq!(u32::from(s.at[&last][0].slot), n - 1);
+        assert_eq!(s.forget(last), u64::from(n));
+        assert!(s.of.is_empty() && s.at.is_empty());
+        assert_eq!(s.permanent(u64::from(n)), Some(0));
     }
 }

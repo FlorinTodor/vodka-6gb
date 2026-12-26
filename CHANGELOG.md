@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 Beta 2 - More FPS when the processor is the limit
 
+- **About 7% more FPS on 6 cores, with the same picture.** The game program is built with training data from recorded play, as the original's releases were. Three flights each, limited to 6 cores (1080p, DLSS Performance, Series S): 69.6 instead of 64.8 FPS. On 12 cores we measured 2 to 3%.
 - **Better advice when the processor is the limit.** The game said that lower graphics won't help. It now names what does: draw distance and traffic. On 6 cores (1080p, DLSS Performance, Series S), 70% draw distance with half the people and traffic made 74 instead of about 60 FPS.
 - The launcher marks the **Performance** preset as **Recommended for your CPU** on processors with up to 12 threads.
 - **Crash reports** name the place when a driver or a library stops the game without a word (`0xC0000409`). The launcher reads the file name and position from Windows' own log.

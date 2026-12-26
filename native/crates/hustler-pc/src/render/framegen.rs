@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Finish the resize pause when switching Off.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
 //! What frame generation ([`super::streamline`]) has to know of each of the engine's frames, from its upscaler's call to its present.
 //!
@@ -250,9 +251,9 @@ static EARLIER: Mutex<Option<View>> = Mutex::new(None);
 pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) -> bool {
     let count = streamline::count();
     if count == 0 {
-        // The last accepted options can still be On. Send empty tags and Off before
-        // presenting. Retry until accepted, even if there is no new upscaler input.
-        if !streamline::ready() || streamline::generating() == 0 {
+        // Finish the resize pause or retry Off while the last accepted options
+        // are still On, even if there is no new upscaler input.
+        if !streamline::ready() || !streamline::needs_off() {
             return false;
         }
         *held(&EARLIER) = None;

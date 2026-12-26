@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Keep accepted resize Off through the first present.
 // VODKA Continued, 2026-12-26. Track the frame count accepted by Streamline.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Keep accepted frame generation options on resize failure.
@@ -159,29 +160,45 @@ static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// last said (1 until it says).
 static MOST: AtomicU32 = AtomicU32::new(1);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resize {
+    Stable,
+    // Off was accepted before ResizeBuffers. Present once before asking for On again.
+    HoldOff,
+    // Off was refused. Options still refer to the old buffers.
+    Retry,
+}
+
 /// Last accepted request and its driver-limited extra frames (0 off).
 /// A later capability report does not change the options already given.
 struct Given {
     requested: u32,
     applied: u32,
-    // A rejected resize request leaves the old count active for the old buffers.
-    refresh: bool,
+    resize: Resize,
 }
 
 impl Given {
-    const OFF: Self = Self { requested: 0, applied: 0, refresh: false };
+    const OFF: Self = Self { requested: 0, applied: 0, resize: Resize::Stable };
 
     fn on(&self) -> bool {
         self.applied != 0
     }
 
     fn needs(&self, count: u32) -> bool {
-        self.refresh || self.requested != count
+        self.resize == Resize::Retry || self.requested != count
+    }
+
+    fn hold_off(&mut self) -> bool {
+        if self.resize != Resize::HoldOff {
+            return false;
+        }
+        self.resize = Resize::Stable;
+        true
     }
 
     fn resized(&mut self, code: i32) -> bool {
         let accepted = self.accepted(0, 0, code);
-        self.refresh = !accepted;
+        self.resize = if accepted { Resize::HoldOff } else { Resize::Retry };
         accepted
     }
 
@@ -190,7 +207,7 @@ impl Given {
         if !matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM) {
             return false;
         }
-        *self = Self { requested, applied, refresh: false };
+        *self = Self { requested, applied, resize: Resize::Stable };
         true
     }
 }
@@ -824,12 +841,18 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         return false;
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return false };
-    let Some(token) = token(number) else {
+    let token = token(number);
+    let mut given = given();
+    // Off already used this present's options. Leave SIZES empty so the
+    // next tagged frame resets history, even if this one lacks a token.
+    if given.hold_off() {
+        return false;
+    }
+    let Some(token) = token else {
         once!(warn, number, "Streamline: no frame token; frames are presented as they are");
         return false;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT);
-    let mut given = given();
     // A frame whose numbers are not fit ([`fit`]) is not tagged: frame
     // generation is off for it, as in a menu.
     let frame = frame.filter(|f| {
@@ -1006,8 +1029,8 @@ pub(crate) fn presented() {
 }
 
 /// Ask Streamline to stop generation before the swap chain buffers change.
-/// The next present must submit options for the new buffers even if the
-/// previous count stays active because Streamline declined the request.
+/// If accepted, show the first frame without interpolation. If refused,
+/// refresh the options at present even when the requested count is unchanged.
 pub(crate) fn resizing() {
     // The next tagged frame starts anew.
     *SIZES.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1052,6 +1075,12 @@ pub(crate) fn shown_for_one() -> Option<f32> {
     let (_, ours, all) = seen[0];
     let of = now.1.checked_sub(ours).filter(|&n| n > 0)?;
     Some(now.2.saturating_sub(all) as f32 / of as f32)
+}
+
+/// Even with the setting switched Off, finish a pending resize at present.
+pub(crate) fn needs_off() -> bool {
+    let given = given();
+    given.on() || given.resize == Resize::HoldOff
 }
 
 /// Extra frames in the last accepted options (0 off). See [`shown_each`] for actual output.
@@ -1166,6 +1195,25 @@ mod tests {
         assert!(!given.needs(3));
         assert!(given.resized(abi::RESULT_OK));
         assert_eq!(given.applied, 0);
+    }
+
+    #[test]
+    fn only_an_accepted_resize_holds_off_one_present() {
+        for code in [abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM, -1] {
+            for next in 0..=3 {
+                let mut given = Given::OFF;
+                assert!(!given.hold_off());
+                assert!(given.accepted(3, 2, abi::RESULT_OK));
+                let disabled = code != -1;
+                assert_eq!(given.resized(code), disabled);
+                assert_eq!(given.hold_off(), disabled);
+                assert!(!given.hold_off());
+                assert_eq!(given.applied, if disabled { 0 } else { 2 });
+                assert_eq!(given.needs(next), !disabled || next != 0);
+                assert!(given.accepted(next, next, abi::RESULT_OK));
+                assert!(!given.needs(next));
+            }
+        }
     }
 
     #[test]

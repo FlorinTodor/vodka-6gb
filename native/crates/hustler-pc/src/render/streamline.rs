@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Retry rejected higher multipliers on later presents.
 // VODKA Continued, 2026-12-26. Keep accepted resize Off through the first present.
 // VODKA Continued, 2026-12-26. Track the frame count accepted by Streamline.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
@@ -175,17 +176,28 @@ struct Given {
     requested: u32,
     applied: u32,
     resize: Resize,
+    // A refused high request and the next lower count to try for it.
+    retry: Option<(u32, u32)>,
 }
 
 impl Given {
-    const OFF: Self = Self { requested: 0, applied: 0, resize: Resize::Stable };
+    const OFF: Self = Self { requested: 0, applied: 0, resize: Resize::Stable, retry: None };
 
     fn on(&self) -> bool {
         self.applied != 0
     }
 
-    fn needs(&self, count: u32) -> bool {
+    // Changing the request cancels any pending fallback, even if the last
+    // accepted state already matches (e.g. Off during the very first retry).
+    fn needs(&mut self, count: u32) -> bool {
+        if self.retry.is_some_and(|(requested, _)| requested != count) {
+            self.retry = None;
+        }
         self.resize == Resize::Retry || self.requested != count
+    }
+
+    fn proposal(&self, count: u32, most: u32) -> u32 {
+        self.retry.map_or(count, |(_, next)| next).min(most)
     }
 
     fn hold_off(&mut self) -> bool {
@@ -205,9 +217,14 @@ impl Given {
     // Keep the previous options until Streamline accepts their replacement.
     fn accepted(&mut self, requested: u32, applied: u32, code: i32) -> bool {
         if !matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM) {
+            // If a high count is refused, try a lower one on a later
+            // present. Never turn a refused Off into an On request.
+            if applied > 1 && matches!(code, abi::RESULT_INVALID_PARAMETER | abi::RESULT_FEATURE_NOT_SUPPORTED) {
+                self.retry = Some((requested, applied - 1));
+            }
             return false;
         }
-        *self = Self { requested, applied, resize: Resize::Stable };
+        *self = Self { requested, applied, resize: Resize::Stable, retry: None };
         true
     }
 }
@@ -970,7 +987,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
             let most = if code == abi::RESULT_OK { state.num_frames_to_generate_max.max(1) } else { 1 };
             MOST.store(most, Relaxed);
-            options.num_frames_to_generate = count.min(most);
+            options.num_frames_to_generate = given.proposal(count, most);
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
         let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
@@ -1039,6 +1056,7 @@ pub(crate) fn resizing() {
     }
     let Some(functions) = FUNCTIONS.get() else { return };
     let mut given = given();
+    given.retry = None;
     if given.on() {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
@@ -1079,8 +1097,9 @@ pub(crate) fn shown_for_one() -> Option<f32> {
 
 /// Even with the setting switched Off, finish a pending resize at present.
 pub(crate) fn needs_off() -> bool {
-    let given = given();
-    given.on() || given.resize == Resize::HoldOff
+    let mut given = given();
+    // Cancel a pending lower trial even when no On request has succeeded.
+    given.needs(0) || given.resize == Resize::HoldOff
 }
 
 /// Extra frames in the last accepted options (0 off). See [`shown_each`] for actual output.
@@ -1175,6 +1194,37 @@ mod tests {
         for (code, why) in [(2, UpdateDriver), (3, UpdateWindows), (4, Scheduling), (6, Unsupported), (7, Unsupported), (32, Unsupported), (-1, InitFailed)] {
             assert_eq!(failure(code), why);
         }
+    }
+
+    #[test]
+    fn lower_the_count_only_on_explicit_refusal() {
+        let mut given = Given::OFF;
+        assert!(given.needs(3));
+        assert_eq!(given.proposal(3, 3), 3);
+        assert!(!given.accepted(3, 3, -1));
+        assert_eq!(given.proposal(3, 3), 3);
+        assert!(!given.accepted(3, 3, abi::RESULT_INVALID_PARAMETER));
+        assert!(given.needs(3));
+        assert_eq!(given.proposal(3, 3), 2);
+        assert_eq!(given.proposal(3, 1), 1);
+        assert!(!given.on());
+        assert!(!given.accepted(3, 2, abi::RESULT_FEATURE_NOT_SUPPORTED));
+        assert!(given.needs(3));
+        assert_eq!(given.proposal(3, 3), 1);
+        assert!(given.accepted(3, 1, abi::RESULT_OK));
+        assert!(!given.needs(3));
+        assert_eq!(given.applied, 1);
+        assert!(given.needs(0));
+        assert!(!given.accepted(0, 0, abi::RESULT_INVALID_PARAMETER));
+        assert!(given.on() && given.needs(0));
+        assert!(given.accepted(0, 0, abi::RESULT_OK));
+        assert!(!given.on());
+        assert!(given.needs(3));
+        assert_eq!(given.proposal(3, 3), 3);
+        assert!(!given.accepted(3, 3, abi::RESULT_INVALID_PARAMETER));
+        assert!(!given.needs(0));
+        assert!(given.needs(3));
+        assert_eq!(given.proposal(3, 3), 3);
     }
 
     #[test]

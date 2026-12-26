@@ -115,6 +115,8 @@ struct Tiles {
     heap: Option<Heap>,
     /// How many of its tiles are dealt out.
     used: u32,
+    /// Entries for this heap still in the empty queue, including stale ones.
+    queued: usize,
     /// For each tile the places in the windows it was mapped to; some show another one by now. None for a heap that is somebody's as a whole:
     /// that stays for good.
     shows: Vec<Vec<Place>>,
@@ -122,10 +124,14 @@ struct Tiles {
 
 impl Tiles {
     fn whole(heap: Heap) -> Tiles {
-        Tiles { heap: Some(heap), used: 0, shows: Vec::new() }
+        Tiles { heap: Some(heap), used: 0, queued: 0, shows: Vec::new() }
     }
     fn dealt(heap: Heap) -> Tiles {
-        Tiles { heap: Some(heap), used: 0, shows: vec![Vec::new(); (HEAP / GRANULE) as usize] }
+        Tiles { heap: Some(heap), used: 0, queued: 0, shows: vec![Vec::new(); (HEAP / GRANULE) as usize] }
+    }
+    fn emptied(&mut self, now: u64, n: u32) -> (u64, u32, Instant) {
+        self.queued += 1;
+        (now, n, Instant::now())
     }
     fn there(&self) -> &Heap {
         self.heap.as_ref().expect("a heap something lies in is there")
@@ -1076,7 +1082,8 @@ impl Space {
                 let heap = &mut b.heaps[tile.0 as usize];
                 heap.used -= 1;
                 if heap.used == 0 {
-                    b.empty.push_back((now, tile.0, Instant::now()));
+                    let entry = heap.emptied(now, tile.0);
+                    b.empty.push_back(entry);
                 }
                 // Its old place in the window still shows the tile until the address is used again: nothing reads there.
                 self.set_granule(g, 0);
@@ -1171,20 +1178,26 @@ impl Space {
     /// Heaps nothing was in for [`KEPT`] frames, or for too long by the clock ([`card::is_done_with`]), go back to the card, but for [`SPARE`].
     fn heaps_go(&self, b: &mut Backing, now: u64) {
         let (mut going, mut spared) = (Vec::new(), Vec::new());
+        let idle = |t: &Tiles| t.used == 0 && t.heap.is_some() && !t.shows.is_empty();
+        // Under the backing lock only the heaps retired below can change this count.
+        let mut remaining = None;
         while let Some(&(since, n, at)) = b.empty.front()
             && (since + KEPT <= now || card::is_done_with(at))
         {
             b.empty.pop_front();
-            let idle = |t: &Tiles| t.used == 0 && t.heap.is_some() && !t.shows.is_empty();
-            // (Used again since: if it ran empty again, that is written down behind this one.)
-            if !idle(&b.heaps[n as usize]) || b.empty.iter().any(|e| e.1 == n) {
+            let tiles = &mut b.heaps[n as usize];
+            tiles.queued -= 1;
+            // Only the last return can retire a heap that ran empty more than once.
+            if tiles.queued != 0 || !idle(tiles) {
                 continue;
             }
-            if b.heaps.iter().filter(|t| idle(t)).count() <= SPARE {
-                spared.push((now, n, Instant::now()));
-                continue;
+            let left = remaining.get_or_insert_with(|| b.heaps.iter().filter(|t| idle(t)).count());
+            if *left <= SPARE {
+                spared.push(b.heaps[n as usize].emptied(now, n));
+            } else if let Some(heap) = self.nothing_leads_to(b, n) {
+                going.push(heap);
+                *left -= 1;
             }
-            going.extend(self.nothing_leads_to(b, n));
         }
         b.empty.extend(spared);
         if !going.is_empty() {
@@ -1910,6 +1923,35 @@ mod tests {
             (0..32).for_each(|n| drop(textures.of(0x1000 * (n + 1), &shape).expect("a texture")));
             println!("{name}: {:.0} us each; {}", began.elapsed().as_secs_f64() * 1e6 / 32.0, textures.line().chars().take(40).collect::<String>());
         }
+    }
+
+    #[test]
+    fn only_the_last_empty_entry_can_retire_a_heap() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let mut b = space.lock();
+        for _ in 0..SPARE + 2 {
+            Space::deal(&mut b, space.heap(HEAP).expect("a heap"));
+        }
+        // Heap zero ran empty twice. Its first entry must yield to heaps one and two.
+        for n in (0..SPARE as u32 + 2).chain([0]) {
+            let entry = b.heaps[n as usize].emptied(0, n);
+            b.empty.push_back(entry);
+        }
+        space.heaps_go(&mut b, KEPT);
+        assert_eq!(b.vacant.iter().copied().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(b.gone.len(), 2);
+        assert_eq!(b.empty.len(), SPARE);
+        assert_eq!(b.empty.back().unwrap().1, 0);
+        // Spare entries are counted again. A reused heap number starts with no entries.
+        Space::deal(&mut b, space.heap(HEAP).expect("a replacement"));
+        assert_eq!(b.heaps[1].queued, 0);
+        space.heaps_go(&mut b, 2 * KEPT);
+        assert!(b.heaps[3].heap.is_none());
+        assert_eq!(b.gone.len(), 3);
+        assert_eq!(b.empty.len(), SPARE - 1);
+        assert!(b.empty.iter().all(|&(_, n, _)| b.heaps[n as usize].queued == 1));
     }
 
     #[test]

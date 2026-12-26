@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-26
 
+* In hustler-pc's render/space.rs, VODKA tracks queued returns per heap and counts idle heaps once per retirement batch. A test covers repeated returns, spare heaps and reused heap numbers.
 * In hustler-pc's system/streamed.rs, VODKA processes retained page flags one word at a time. Tests in system/streamed_tests.rs cover partial reuse, word boundaries and stale returns.
 * In hustler-pc's render/files.rs, VODKA batches released file texture slots by frame. The tests in render/files_tests.rs check timing, release order and storage reuse.
 * In hustler-pc's render/views.rs, VODKA counts reused draw buffers by ring block and adds them to both diagnostic totals when reporting. The recorder tests read the combined count.

@@ -33,6 +33,33 @@ impl Drop for Folder {
 }
 
 #[test]
+fn play_stages_late_ray_reconstruction_only_when_missing() {
+    for hosted in [false, true] {
+        let folder = Folder::new("rr");
+        let mut session = folder.session("play", &["--nvidia"]).unwrap();
+        session.hosted = hosted;
+        session.bin = folder.0.join("install/native");
+        let sdk = if hosted { folder.0.join("install") } else { session.root.join("sdk") };
+        let dir = session.root.join("generation");
+        let dll = "dlss/nvngx_dlssd.dll";
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        fs::create_dir_all(sdk.join("dlss")).unwrap();
+        fs::write(sdk.join(dll), b"fixture").unwrap();
+        let cmd = session.ray_reconstruction_stage(&dir).unwrap();
+        assert_eq!(cmd.get_program(), session.bin.join("shadermaker.exe"));
+        assert!(cmd.get_args().eq([
+            OsStr::new("stage"), sdk.as_os_str(), dir.as_os_str(), OsStr::new("dlss-rr")
+        ]));
+        session.nvidia = false;
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        session.nvidia = true;
+        fs::create_dir_all(dir.join("dlss")).unwrap();
+        fs::write(dir.join(dll), b"staged").unwrap();
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+    }
+}
+
+#[test]
 fn no_implicit_download_or_launch() {
     let dir = Folder::new("flags");
     assert!(dir.session("default", &[]).is_err());

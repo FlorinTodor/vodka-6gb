@@ -2,15 +2,15 @@
 //! DLSS on the card, through the recorder: a picture of one colour comes out as that colour, at the output's size.
 use super::sheet::fill;
 use super::*;
-use crate::render::dlss;
+use crate::render::{dlss, rr};
 use crate::render::textures::Tex;
 
 /// The middle texel of a texture of four halves, which is at home.
-fn middle(d: &Desk, tex: &Tex, [width, height]: [u32; 2]) -> [f32; 4] {
+fn middle(d: &Desk, tex: &ID3D12Resource, [width, height]: [u32; 2]) -> [f32; 4] {
     let row = (width * 8).next_multiple_of(256);
     let bytes = u64::from(row) * u64::from(height);
     let to = crate::render::testgpu::committed(&d.gpu.device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE);
-    let mut from = D3D12_TEXTURE_COPY_LOCATION { pResource: unsafe { std::mem::transmute_copy(&tex.resource) }, ..Default::default() };
+    let mut from = D3D12_TEXTURE_COPY_LOCATION { pResource: unsafe { std::mem::transmute_copy(tex) }, ..Default::default() };
     from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     let mut into = D3D12_TEXTURE_COPY_LOCATION { pResource: unsafe { std::mem::transmute_copy(&to) }, ..Default::default() };
     into.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -24,6 +24,7 @@ fn middle(d: &Desk, tex: &Tex, [width, height]: [u32; 2]) -> [f32; 4] {
     let half = |b: &[u8]| {
         let h = u16::from_le_bytes([b[0], b[1]]);
         let (e, m) = (i32::from(h >> 10 & 31), f32::from(h & 1023));
+        if e == 31 { return f32::NAN; }
         let v = if e == 0 { m / 1024.0 * 2f32.powi(-14) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) };
         if h >> 15 == 1 { -v } else { v }
     };
@@ -55,8 +56,8 @@ fn a_plain_picture_comes_out_plain_and_larger() {
             assert!(rec.aside(&textures, |list| textures.iter().zip(&these).for_each(|(t, (_, value))| fill(&d, list, t, *value))));
             for _ in 0..8 {
                 let mut result = Err("nothing was recorded".to_owned());
-                rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], |list, given| {
-                    result = dlss::tests::picture(context, list, given, [render, output]);
+                rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], None, |list, given| {
+                    result = dlss::tests::picture(context, list, given, [render, output], false);
                 })
                 .unwrap();
                 result.unwrap();
@@ -64,9 +65,251 @@ fn a_plain_picture_comes_out_plain_and_larger() {
             rec.end();
             d.rec = rec;
         }
-        let got = middle(&d, &textures[3], output);
+        dlss::tests::finish(context);
+        let got = middle(&d, &textures[3].resource, output);
         println!("{render:?} to {output:?}: {got:?}, of {want:?}");
         assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.03), "{got:?}");
     }
+    d.quiet();
+}
+
+// A real MRT bind. Slot zero is typeless storage seen through an sRGB RTV.
+struct Scene {
+    objects: [usize; 5],
+    targets: [usize; 6],
+    views: [usize; 6],
+    depth: usize,
+    render: [u32; 2],
+    output: [u32; 2],
+}
+
+fn shape([w, h]: [u32; 2], format: u32, flags: u32) -> [u32; 14] {
+    [3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, flags, 0]
+}
+
+impl Scene {
+    fn new(d: &mut Desk, render: [u32; 2], output: [u32; 2]) -> Self {
+        let make = |size, format, flags| {
+            let desc = shape(size, format, flags);
+            let object = api::plain(desc, 0);
+            d.r.textures.of(object, &desc).unwrap();
+            object
+        };
+        let objects = [make(render, 10, TARGET), make(render, 40, DEPTH), make(render, 34, TARGET), 0, make(output, 10, UNORDERED | TARGET)];
+        let targets = [27, 28, 28, 28, 34, 28].map(|f| make(render, f, TARGET));
+        let views = targets.map(|t| d.onto(0, t, false, (t == targets[0]).then_some([29, 4, 0, 0, 0, 0])));
+        let depth = d.onto(0, objects[1], true, None);
+        Self { objects, targets, views, depth, render, output }
+    }
+
+    fn paint(&self, d: &Desk, sky: bool, color: [f32; 4]) {
+        let [color_id, depth, motion, _, output] = self.objects;
+        d.gpu.run(|list| {
+            let clear = |id, value| fill(d, list, &d.r.textures.get(id).unwrap(), value);
+            clear(color_id, color);
+            clear(depth, [0.25, 0.0, 0.0, 0.0]);
+            clear(motion, [0.0; 4]);
+            clear(output, [0.0; 4]);
+            // Little-endian oct24, x = 3072, y = 2048.
+            let material = |bytes: [u8; 4]| if sky { [0.0; 4] } else { bytes.map(|b| f32::from(b) / 255.0) };
+            clear(self.targets[1], material([64, 0, 12, 128]));
+            clear(self.targets[2], material([128, 64, 0, 255]));
+        });
+        // Upload actual encoded bytes to avoid a compensating sRGB clear.
+        let [width, height] = self.render;
+        let pitch = (width * 4).next_multiple_of(256);
+        let count = (height * pitch) as usize;
+        let upload = crate::render::testgpu::committed(&d.gpu.device, D3D12_HEAP_TYPE_UPLOAD, count as u64, D3D12_RESOURCE_FLAG_NONE);
+        let albedo = d.r.textures.get(self.targets[0]).unwrap();
+        // SAFETY: the mapped allocation covers the padded rows. The copy runs to completion.
+        unsafe {
+            let mut ptr = std::ptr::null_mut();
+            upload.Map(0, None, Some(&mut ptr)).unwrap();
+            ptr.cast::<u8>().write_bytes(if sky { 0 } else { 128 }, count);
+            upload.Unmap(0, None);
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&upload), Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R8G8B8A8_UNORM, Width: width, Height: height, Depth: 1, RowPitch: pitch },
+                } },
+            };
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&albedo.resource), Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, ..Default::default()
+            };
+            d.gpu.run(|list| list.CopyTextureRegion(&to, 0, 0, 0, &from, None));
+        }
+    }
+
+    fn bind(&self, d: &mut Desk, depth: bool) {
+        d.set(at::TARGET_COUNT, 6u32);
+        d.set(at::TARGETS, self.views);
+        d.set(at::DEPTH, if depth { self.depth } else { 0 });
+        // SAFETY: the test owns the context and all seven views.
+        unsafe {
+            assert!(d.rec.begin());
+            d.rec.bind_targets().unwrap();
+            d.rec.tracker.emit(&d.rec.list());
+            d.rec.worked = true;
+            d.rec.end();
+        }
+    }
+
+    fn guides(&self, d: &mut Desk, size: [u32; 2]) -> Option<Arc<rr::Guides>> {
+        let mut guides = None;
+        // SAFETY: a live test context and its own objects.
+        unsafe { d.rec.upscale(self.objects, Some(rr::Request { size, reset: false }), |_, given| guides = given.guides.clone()) }.unwrap();
+        guides
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        dlss::choose_rr(None);
+        for object in self.objects.into_iter().chain(self.targets).filter(|&o| o != 0) {
+            assert_eq!(crate::render::objects::tests::call!(object, 0x10), 0);
+        }
+    }
+}
+
+fn nvidia(d: &Desk) -> bool {
+    use windows::Win32::Graphics::Dxgi::*;
+    // SAFETY: the adapter belongs to the device that will actually execute the lists.
+    let adapter = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        factory.EnumAdapterByLuid::<IDXGIAdapter1>(d.gpu.device.GetAdapterLuid()).unwrap().GetDesc1().unwrap()
+    };
+    println!("RR device {}, debug queue {}", String::from_utf16_lossy(&adapter.Description).trim_end_matches('\0'),
+        d.gpu.device.cast::<ID3D12InfoQueue>().is_ok());
+    adapter.VendorId == 0x10de
+}
+
+#[test]
+fn rr_guides_read_back_material_sky_and_sanitized_hdr() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(mut d) = Desk::new("rr_guides", &[], &[]) else { return };
+    nvidia(&d);
+    let size = [643, 361];
+    let scene = Scene::new(&mut d, size, [960, 540]);
+    dlss::choose_rr(Some(1.0));
+    scene.paint(&d, false, [f32::NAN, f32::INFINITY, 3.5, 1.0]);
+    scene.bind(&mut d, false);
+    assert!(scene.guides(&mut d, size).is_none());
+    scene.bind(&mut d, true);
+    assert!(scene.guides(&mut d, [640, 360]).is_none());
+    let first = scene.guides(&mut d, size).expect("matching G-buffer");
+    let values = first.resources.each_ref().map(|t| middle(&d, t, size));
+    println!("RR guide readback {values:?}");
+    let expected = [
+        [0.21586, 0.21586, 0.21586, 1.0],
+        [0.292289, 0.086493, 0.007636, 1.0],
+        [0.7078, 0.000345, 0.7064, 1.0 - 64.0 / 255.0],
+        [0.0, 0.0, 3.5, 1.0],
+    ];
+    for (got, want) in values.into_iter().zip(expected) {
+        assert!(got.into_iter().zip(want).all(|(g, w)| (g - w).abs() < 0.002), "{got:?} vs {want:?}");
+    }
+    scene.paint(&d, true, [f32::NEG_INFINITY, -1.0, 65504.0, 1.0]);
+    let sky = scene.guides(&mut d, size).unwrap();
+    assert!(Arc::ptr_eq(&first, &sky));
+    let [a, s, n, c] = sky.resources.each_ref().map(|t| middle(&d, t, size));
+    assert_eq!([a, s, n], [[0.5, 0.5, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+    assert_eq!([c[0], c[1], c[3]], [0.0, 0.0, 1.0]);
+    assert!((c[2] - 65000.0).abs() <= 32.0);
+    // The old Arc is deliberately still alive when its object address is reused.
+    let object = scene.targets[1];
+    let old = d.r.textures.get(object).unwrap();
+    d.r.textures.let_go(object, 0);
+    let new = d.r.textures.of(object, &shape(size, 28, TARGET)).unwrap();
+    assert_ne!(old.id, new.id);
+    assert!(scene.guides(&mut d, size).is_none());
+
+    let small = Scene::new(&mut d, [639, 360], [960, 540]);
+    small.bind(&mut d, true);
+    assert!(small.guides(&mut d, small.render).is_none());
+    let resized = Scene::new(&mut d, [640, 360], [960, 540]);
+    resized.paint(&d, false, [1.0; 4]);
+    resized.bind(&mut d, true);
+    let second = resized.guides(&mut d, resized.render).unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(middle(&d, &second.resources[3], resized.render), [1.0; 4]);
+    d.quiet();
+}
+
+#[test]
+fn rr_ngx_switches_history_on_fallback_and_live_toggle() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    if !dlss::rr_runtime_present(&dlss::folder()) {
+        println!("Skipping NGX RR without nvngx_dlssd.dll");
+        return;
+    }
+    // NGX is process-global and keeps device allocations after the last evaluation. Don't
+    // occupy addresses that the renderer's fixed-address memory tests need in this process.
+    const CHILD: &str = "HUSTLER_TEST_RR_NGX";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "render::recorder::tests::dlss_tests::rr_ngx_switches_history_on_fallback_and_live_toggle", "--nocapture"])
+            .env(CHILD, "1").env("LARP_PC_DLSS", "1").env_remove("LARP_RR").env_remove("LARP_RR_GBUFFER")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        println!("{stdout}");
+        assert!(result.status.success() && stdout.contains("1 passed"), "{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let Some(mut d) = Desk::new("rr_ngx", &[], &[]) else { return };
+    if !nvidia(&d) { return; }
+    let dir = std::env::temp_dir().join(format!("hustler-rr-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let ini = dir.join("settings.ini");
+    std::fs::write(&ini, "ray_reconstruction = on\nray_reconstruction_preset = auto\n").unwrap();
+    crate::settings::load(ini.clone());
+    std::fs::remove_file(ini).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    dlss::ready(&d.gpu.device).expect("DLSS with the installed models");
+    assert!(crate::settings::shown().iter().any(|o| o.def.key == "ray_reconstruction"));
+    assert!(dlss::rr_on(), "NGX must advertise feature 13");
+    let scene = Scene::new(&mut d, [1280, 720], [1920, 1080]);
+    scene.paint(&d, false, [0.5, 0.25, 0.125, 1.0]);
+    let context = dlss::tests::begins(scene.render);
+    let step = |d: &mut Desk, rr, reset, cut| {
+        let mut result = Err("no recording".to_owned());
+        let request = dlss::rr_on().then_some(rr::Request { size: scene.render, reset: cut });
+        // SAFETY: the test context is live and this thread owns the list.
+        unsafe {
+            d.rec.upscale(scene.objects, request, |list, given| {
+                result = dlss::tests::picture(context, list, given, [scene.render, scene.output], cut);
+            }).unwrap();
+        }
+        result.unwrap();
+        let actual = dlss::tests::last_picture(context);
+        println!("NGX (RR, Reset) = {actual:?}");
+        assert_eq!(actual, (rr, reset));
+        let out = d.r.textures.get(scene.objects[4]).unwrap();
+        let pixel = middle(d, &out.resource, scene.output);
+        assert!(pixel[..3].iter().all(|c| c.is_finite() && *c > 0.0), "{pixel:?}");
+    };
+    step(&mut d, false, 1, false);
+    scene.bind(&mut d, true);
+    step(&mut d, true, 1, true);
+    step(&mut d, true, 0, false);
+    step(&mut d, true, 1, true);
+    for _ in 0..4 { d.r.frame(); }
+    step(&mut d, true, 0, false);
+    d.r.frame();
+    step(&mut d, false, 1, false);
+    step(&mut d, false, 0, false);
+    scene.bind(&mut d, true);
+    step(&mut d, true, 1, false);
+    d.r.frame();
+    step(&mut d, false, 1, true);
+    step(&mut d, false, 0, false);
+    scene.bind(&mut d, true);
+    step(&mut d, true, 1, false);
+    crate::settings::try_out("ray_reconstruction", "off").unwrap();
+    step(&mut d, false, 1, false);
+    crate::settings::try_out("ray_reconstruction", "on").unwrap();
+    scene.bind(&mut d, true);
+    step(&mut d, true, 1, false);
+    dlss::tests::finish(context);
     d.quiet();
 }

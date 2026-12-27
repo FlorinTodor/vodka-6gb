@@ -142,7 +142,8 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     }
     for e in file.entries() {
         let at = format!("{} line {}", path.display(), e.line);
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+        let key = if e.key == "rr_preset" { "ray_reconstruction_preset" } else { e.key };
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else {
             if before::says(e.key, e.value) == before::Says::Unknown {
                 tracing::warn!("settings: {at}: nobody knows `{}`", e.key);
             }
@@ -287,6 +288,8 @@ fn tell(o: &Opt) {
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
         Target::FrameGeneration => streamline::generate(value),
         Target::Upscaler => dlss::choose(value),
+        Target::RayReconstruction => dlss::choose_rr(value),
+        Target::RayReconstructionPreset => dlss::choose_rr_preset(value),
         Target::UpscalerScale => dlss::choose_scale(value),
         Target::Reflex => streamline::hold_back(value),
         _ => {}
@@ -374,9 +377,10 @@ fn idle(of: &Setting) -> bool {
         Reflex => return !streamline::there(),
         FrameGeneration => return !(streamline::there() && dlss::there()),
         Upscaler | UpscalerScale => return !dlss::there(),
+        RayReconstruction | RayReconstructionPreset => return !dlss::rr_there(),
         _ => {}
     }
-    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
+    let later = [FrameWarp, Sharpening, Sharpener, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
     later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
@@ -773,6 +777,18 @@ mod tests {
         for (key, text, want) in all {
             assert_eq!(meant(setting(key), text), want, "{key}={text}");
         }
+    }
+
+    #[test]
+    fn rr_settings_accept_live_switch_and_startup_presets() {
+        assert_eq!(meant(setting("ray_reconstruction"), "1"), Some(1.0));
+        for (name, n) in [("auto", 0.0), ("d", 4.0), ("E", 5.0), ("F", 6.0), ("6", 6.0)] {
+            assert_eq!(meant(setting("ray_reconstruction_preset"), name), Some(n));
+        }
+        let options = opts("ray_reconstruction = on\nrr_preset = E\nray_reconstruction_preset = F\n");
+        let value = |key| options.iter().find(|o| o.def.key == key).unwrap().value();
+        assert_eq!(value("ray_reconstruction"), Some(1.0));
+        assert_eq!(value("ray_reconstruction_preset"), Some(6.0));
     }
 
     #[test]

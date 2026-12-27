@@ -904,7 +904,7 @@ impl Views {
         }
     }
 
-    fn texture(&self, slot: u32, resource: &ID3D12Resource, words: Option<&[u32; 10]>, unordered: bool) {
+    pub(super) fn texture(&self, slot: u32, resource: &ID3D12Resource, words: Option<&[u32; 10]>, unordered: bool) {
         for h in [&self.plain, &self.seen] {
             // SAFETY: a view of a live texture (the slot keeps it), in our own heap.
             unsafe {

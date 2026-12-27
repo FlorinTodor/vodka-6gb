@@ -33,6 +33,12 @@ struct Package {
     files: &'static [Wanted],
 }
 
+// Installed separately by the launcher, outside the Streamline archive.
+const DLSS_RR: (&str, &str) = (
+    "dlss/nvngx_dlssd.dll",
+    "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+);
+
 const PACKAGES: [Package; 2] = [
     Package {
         name: "direct3d",
@@ -89,23 +95,37 @@ pub fn there(bin: &Path, name: &str) -> Result<bool> {
     }))
 }
 
-/// Stage only pinned dependencies and their licenses into a fresh generation.
+/// Play can add just Ray Reconstruction to an already verified generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
-    for Wanted(_, relative, digest) in package(name)?.files {
+    let files = if name == "dlss-rr" { &[][..] } else { package(name)?.files };
+    stage_files(source, bin, name, files, DLSS_RR)
+}
+
+fn stage_files(source: &Path, bin: &Path, name: &str, files: &[Wanted], rr: (&str, &str)) -> Result<()> {
+    for Wanted(_, relative, digest) in files {
         let path = source.join(relative);
         // (An installation of VODKA's keeps some licenses elsewhere, or none beside files the player fetched.)
         if relative.ends_with(".txt") && !path.exists() {
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(at(&path))?;
-        if sha256(&bytes) != *digest {
-            return Err(format!("{} is not the pinned file", path.display()));
+        stage_file(&path, &bin.join(relative), digest)?;
+    }
+    if matches!(name, "nvidia" | "dlss-rr") {
+        let path = source.join(rr.0);
+        if path.is_file() && stage_file(&path, &bin.join(rr.0), rr.1).is_err() {
+            eprintln!("Warning: could not verify or stage nvngx_dlssd.dll. Skipping Ray Reconstruction.");
         }
-        let to = bin.join(relative);
-        std::fs::create_dir_all(to.parent().expect("package subdirectory")).map_err(at(&to))?;
-        put(&to, |new| std::fs::write(new, &bytes).map_err(at(new)))?;
     }
     Ok(())
+}
+
+fn stage_file(path: &Path, to: &Path, digest: &str) -> Result<()> {
+    let bytes = std::fs::read(path).map_err(at(path))?;
+    if sha256(&bytes) != digest {
+        return Err(format!("{} is not the pinned file", path.display()));
+    }
+    std::fs::create_dir_all(to.parent().expect("package subdirectory")).map_err(at(to))?;
+    put(to, |new| std::fs::write(new, &bytes).map_err(at(new)))
 }
 
 /// Fetches package `name` and puts its files below `bin`. A file with one of their names that is another one is kept as `<name>.before`.
@@ -244,6 +264,40 @@ fn unzip(data: &[u8], name: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvidia_stages_only_verified_optional_ray_reconstruction() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("shadermaker-rr-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let sdk = root.join("sdk");
+        let bin = root.join("generation");
+        fs::create_dir_all(sdk.join("dlss")).unwrap();
+        let sr = "dlss/nvngx_dlss.dll";
+        let files = [Wanted("", sr, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")];
+        fs::write(sdk.join(sr), b"abc").unwrap();
+        let rr = DLSS_RR.0;
+        let pin = sha256(b"verified fixture");
+        let stage_nvidia = || stage_files(&sdk, &bin, "nvidia", &files, (rr, &pin)).unwrap();
+
+        stage_nvidia();
+        assert!(!bin.join(rr).exists());
+        fs::write(sdk.join(rr), b"unverified").unwrap();
+        stage_nvidia();
+        assert!(!bin.join(rr).exists());
+        assert_eq!(fs::read(bin.join(sr)).unwrap(), b"abc");
+        fs::write(sdk.join(rr), b"verified fixture").unwrap();
+        stage_nvidia();
+        assert_eq!(fs::read(bin.join(rr)).unwrap(), b"verified fixture");
+        assert!(!bin.join(rr).with_extension("new").exists());
+
+        fs::write(sdk.join(rr), b"unverified").unwrap();
+        stage(&sdk, &bin, "dlss-rr").unwrap();
+        assert_eq!(fs::read(bin.join(rr)).unwrap(), b"verified fixture");
+        fs::write(sdk.join(sr), b"unverified").unwrap();
+        assert!(stage_files(&sdk, &bin, "nvidia", &files, DLSS_RR).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_file_is_known_by_its_sha256() {

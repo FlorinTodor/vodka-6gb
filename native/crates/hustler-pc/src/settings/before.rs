@@ -13,7 +13,6 @@ pub(super) const LATER: &[&str] = &[
     "trainer_opacity",
     "trainer_scale",
     "language",
-    "rr_preset",
     "exposure",
     "borderless",
     "live_drop_late",

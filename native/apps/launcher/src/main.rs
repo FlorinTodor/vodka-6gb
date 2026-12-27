@@ -226,6 +226,17 @@ impl Session {
         self.tool("shadermaker.exe").arg("has").arg(folder).arg(package).status().is_ok_and(|s| s.success())
     }
 
+    fn ray_reconstruction_stage(&self, dir: &Path) -> Option<Command> {
+        const DLL: &str = "dlss/nvngx_dlssd.dll";
+        let sdk = self.sdk();
+        if !self.nvidia || dir.join(DLL).is_file() || !sdk.join(DLL).is_file() {
+            return None;
+        }
+        let mut cmd = self.tool("shadermaker.exe");
+        cmd.arg("stage").arg(sdk).arg(dir).arg("dlss-rr");
+        Some(cmd)
+    }
+
     fn runtime(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         cmd.env("LARP_GAME_DIR", &self.game)
@@ -394,6 +405,11 @@ impl Session {
                 .arg(&dir)
                 .arg(package))
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
+        }
+        if let Some(mut stage) = self.ray_reconstruction_stage(&dir) {
+            if run(&mut stage).is_err() {
+                eprintln!("Warning: could not stage optional DLSS Ray Reconstruction.");
+            }
         }
         let mut game = self.runtime(&dir, false);
         game.env("VODKA_NATIVE_ADAPTER", adapter);

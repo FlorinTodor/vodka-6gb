@@ -320,6 +320,12 @@ fn camera() -> Option<Camera> {
     }
 }
 
+/// NGX uses the same row-vector convention. Supply only a validated camera from this dispatch.
+pub(super) fn rr_matrices(said: &Said) -> Option<[[[f32; 4]; 4]; 2]> {
+    let view = View::of(&camera()?, said.planes, said.fov, said.depth_inverted)?;
+    Some([single(&view.from_world), single(&view.to_clip)])
+}
+
 fn for_streamline(view: &View, before: &View) -> streamline::Camera {
     let [right, up, forward, position] = view.axes();
     streamline::Camera {

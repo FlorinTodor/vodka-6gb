@@ -251,8 +251,13 @@ fn barrier(resource: usize, from: Layout, to: Layout, range: Option<Range>) -> D
 
 /// A whole texture that is at home becomes one that shaders write (`begins`), or comes home from that.
 pub(crate) fn to_write(list: &ID3D12GraphicsCommandList7, tex: &Tex, begins: bool) {
+    writable(list, &[&tex.resource], begins);
+}
+
+/// Private compute outputs return to COMMON, the renderer's shader-readable layout.
+pub(super) fn writable<const N: usize>(list: &ID3D12GraphicsCommandList7, resources: &[&ID3D12Resource; N], begins: bool) {
     let (from, to) = if begins { (Layout::Home, Layout::Written) } else { (Layout::Written, Layout::Home) };
-    put(list, false, &[barrier(windows::core::Interface::as_raw(&tex.resource) as usize, from, to, None)]);
+    put(list, false, &resources.map(|r| barrier(windows::core::Interface::as_raw(r) as usize, from, to, None)));
 }
 
 /// One call's barriers: everything written so far is seen (`memory`), and these layouts change.

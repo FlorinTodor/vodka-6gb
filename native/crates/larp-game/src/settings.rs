@@ -47,6 +47,7 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
+    RayReconstructionPreset,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
@@ -106,6 +107,7 @@ impl Target {
             Target::UpscalerScale => Some("quality"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
+            Target::RayReconstructionPreset => Some("auto"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
@@ -138,6 +140,7 @@ impl Target {
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
+            | Target::RayReconstructionPreset
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
@@ -341,7 +344,7 @@ pub struct Setting {
 impl Setting {
     /// Parsed and preserved in settings.ini, never listed by either settings UI.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp)
+        matches!(self.target, Target::FrameWarp | Target::RayReconstructionPreset)
     }
 
 
@@ -595,6 +598,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_RR"),
+    },
+    Setting {
+        key: "ray_reconstruction_preset",
+        page: Page::Picture,
+        label: "Ray Reconstruction preset",
+        about: "DLSS Ray Reconstruction model hint. Auto selects D.",
+        target: Target::RayReconstructionPreset,
+        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0)],
+        when: When::Start("the preset is chosen at DLSS initialization"),
+        env: Some("LARP_RR_PRESET"),
     },
     Setting {
         key: "neural_rendering",

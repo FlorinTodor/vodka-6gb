@@ -71,6 +71,7 @@ mod framepace;
 pub mod pictures;
 mod present;
 pub(crate) mod dlss;
+mod rr;
 mod framegen;
 pub(crate) mod reflex;
 pub(crate) mod streamline;

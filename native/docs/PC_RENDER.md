@@ -686,9 +686,22 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `driver_profile.rs` | NVIDIA's profile for the program: room for all of its shaders; how busy the card is |
 | `src/panels/` | what of ours lies over a picture |
 
+## DLSS Ray Reconstruction
+
+Enable DLSS in the native launcher (or set `LARP_PC_DLSS=1`) and select DLSS as the upscaler. When the pinned `nvngx_dlssd.dll` is present in the installation's or `sdk`'s `dlss` folder, preparation and play stage it automatically alongside `nvngx_dlss.dll` (`LARP_DLSS_PATH` also works). The native NVIDIA fetch does not
+install the optional RR model. F10 exposes Ray Reconstruction when NGX reports support and the model is present.
+Use `ray_reconstruction = on` in settings.ini or `LARP_RR=1`. The default is off. The startup hint `ray_reconstruction_preset`
+(also `rr_preset`) or `LARP_RR_PRESET` accepts D, E, F or auto. Auto uses D to avoid the night lighting flicker reported in #380.
+
+`render/rr.rs` tracks the six color views bound with depth. Override the layout with `LARP_RR_GBUFFER`, for example
+`pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss`. Only matching live textures at render size
+are eligible for four frames after capture. The helper shader converts the material guides and cleans HDR color in the upscaler's
+list. Missing guides or an unavailable feature fall back to Super Resolution. The first evaluation after each switch resets history.
+The build embeds the helper DXIL independently of the offline render pack.
+
 ## Not done yet
 
-* Ray reconstruction, and the upscalers and frame generation of AMD and Intel.
+* The upscalers and frame generation of AMD and Intel.
 * HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.
 
 ## The first start

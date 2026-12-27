@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Test saved settings and explicit overrides.
 // VODKA Continued, 2026-12-27. Check cache controls and inherited environment isolation.
 // VODKA Continued, 2026-12-27. Check memory overrides and isolation.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
@@ -293,7 +294,8 @@ fn crash_details_are_explicit_and_only_for_play() {
         );
         for invalid in [
             &["--dred"][..],
-            &["--dred", "off"],
+            &["--dred", "invalid"],
+            &["--dred", "off", "--dred", "full"],
             &["--dred", "--nvidia"],
             &["--dred", "faults", "--dred", "full"],
         ] {
@@ -374,4 +376,119 @@ fn texture_cache_limit_only_applies_to_play() {
             assert_eq!(default.packages(), session.packages());
         }
     }
+}
+
+#[test]
+fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
+    let dir = Folder::new("profile with spaces");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    fs::write(
+        &path,
+        r#"{"launch":{"resolution":"3440x1440","streamBudget":1024,"cardBudget":4096,
+        "dstorageCacheGb":4,"gpuCrashDiagnostics":true,"allowNvidiaProfile":true,"nvidia":true}}"#,
+    )
+    .unwrap();
+    for action in ["plan", "play"] {
+        let plain = dir.session(action, &[]).unwrap();
+        assert_eq!(plain.resolution, "auto");
+        assert!(plain.dred.is_none());
+        assert!(dir.session(action, &config).is_err());
+        let overrides = [
+            "--resolution",
+            "1280x720",
+            "--card-budget",
+            "8192",
+            "--dstorage-cache-gb",
+            "0",
+            "--dred",
+            "off",
+        ];
+        for flags in [
+            [&config[..], &overrides].concat(),
+            [&overrides[..], &config].concat(),
+        ] {
+            let session = dir.session(action, &flags).unwrap();
+            assert_eq!(session.resolution, "1280x720");
+            assert_eq!(session.card_budget, Some(8192));
+            assert_eq!(session.stream_budget, Some(1024));
+            assert_eq!(session.dstorage_gb, 0);
+            assert!(session.dred.is_none());
+            assert!(!session.profile && !session.nvidia);
+        }
+    }
+}
+
+#[test]
+fn invalid_desktop_profiles_fail_before_preparation_or_play() {
+    let dir = Folder::new("bad-profile");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    assert!(dir.session("plan", &config).is_err());
+    fs::write(&path, r#"{"launch":{}}"#).unwrap();
+    assert_eq!(dir.session("plan", &config).unwrap().resolution, "auto");
+    assert!(dir.session("prepare", &config).is_err());
+    assert!(dir.session("plan", &config[..1]).is_err());
+    assert!(dir.session("play", &[config, config].concat()).is_err());
+    for bad in [
+        "{",
+        "{}",
+        r#"{"profiles":{}}"#,
+        r#"{"launch":[]}"#,
+        r#"{"launch":{"resolution":null}}"#,
+        r#"[{"resolution":"auto"}]"#,
+        r#"{"launch":{"cardBudget":511}}"#,
+        r#"{"launch":{"streamBudget":17592186044416}}"#,
+        r#"{"launch":{"dstorageCacheGb":17179869184}}"#,
+        r#"{"launch":{"gpuCrashDiagnostics":"private-value"}}"#,
+        r#"{"launch":{"resolution":"private-value"}}"#,
+        r#"{"launch":{"cardBudget":512,"cardBudget":1024}}"#,
+    ] {
+        fs::write(&path, bad).unwrap();
+        let error = dir.session("play", &config).err().unwrap().to_string();
+        assert!(!error.contains("private-value"));
+    }
+    File::create(&path).unwrap().set_len((8 << 20) + 1).unwrap();
+    assert!(dir.session("plan", &config).is_err());
+    assert!(!dir.0.join("player files").exists());
+}
+
+#[test]
+fn only_supported_values_follow_the_current_profile() {
+    let dir = Folder::new("active");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let data = concat!(
+        "\u{feff}\u{feff}",
+        r#"{
+        "activeProfile":"Playing",
+        "profiles":{"Other":{"launch":{"resolution":"3840x2160","cardBudget":999}}},
+        "launch":{"resolution":"1920x1080","cardBudget":6144,"streamBudget":2048,
+                  "dstorageCacheGb":0,"gpuCrashDiagnostics":true,"console":"series-s",
+                  "customEnv":"LARP_UNRELATED=ignored"}
+    }"#
+    );
+    fs::write(&path, data).unwrap();
+    for action in ["plan", "play"] {
+        let first = dir.session(action, &config).unwrap();
+        assert_eq!(first.resolution, "1920x1080");
+        assert_eq!(first.card_budget, Some(6144));
+        assert_eq!(first.stream_budget, Some(2048));
+        assert_eq!(first.dstorage_gb, 0);
+        assert_eq!(first.dred, Some("1"));
+        let game = first.runtime(&dir.0, false);
+        for key in ["LARP_UNRELATED", "LARP_CONSOLE"] {
+            assert!(!game.get_envs().any(|(k, v)| k == key && v.is_some()));
+        }
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), data);
+    fs::write(
+        &path,
+        r#"{"launch":{"resolution":"default","gpuCrashAuto":true}}"#,
+    )
+    .unwrap();
+    let next = dir.session("play", &config).unwrap();
+    assert_eq!(next.resolution, "auto");
+    assert_eq!(next.dstorage_gb, DEFAULT_DSTORAGE_GB);
+    assert!(next.card_budget.is_none() && next.stream_budget.is_none() && next.dred.is_none());
 }

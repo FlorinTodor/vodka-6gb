@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Read selected launch values from an explicit desktop configuration.
 // VODKA Continued, 2026-12-27. Accept the DirectStorage texture cache limit for native play.
 // VODKA Continued, 2026-12-27. Forward the original launcher's memory budgets to native play.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
@@ -11,7 +12,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
 const DEFAULT_DSTORAGE_GB: u64 = 15;
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -53,15 +54,74 @@ struct Session {
     dstorage_gb: u64,
 }
 
-// Match the desktop launcher's range and require a lossless conversion to bytes.
-fn budget_mb(value: Option<&str>) -> Result<u64> {
-    value
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&mb| (512..=(u64::MAX >> 20)).contains(&mb))
-        .ok_or_else(|| {
-            "Expected a memory budget in whole MB, at least 512 and small enough to fit in bytes."
-                .into()
-        })
+// The active profile lives in launch. The profiles map only holds inactive
+// snapshots. Never take paths, arbitrary environment variables or permissions
+// from the desktop configuration.
+#[derive(serde::Deserialize)]
+struct Desktop<'a> {
+    #[serde(borrow)]
+    launch: &'a serde_json::value::RawValue,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Launch {
+    resolution: String,
+    card_budget: Option<u64>,
+    stream_budget: Option<u64>,
+    dstorage_cache_gb: Option<u64>,
+    gpu_crash_diagnostics: bool,
+}
+
+impl Default for Launch {
+    fn default() -> Self {
+        Self {
+            resolution: "default".into(),
+            card_budget: None,
+            stream_budget: None,
+            dstorage_cache_gb: None,
+            gpu_crash_diagnostics: false,
+        }
+    }
+}
+
+fn desktop_launch(path: &str) -> Result<Launch> {
+    const LIMIT: u64 = 8 << 20;
+    let file = File::open(path).map_err(|_| "Cannot open launcher-config.json.")?;
+    if !file.metadata()?.is_file() {
+        return Err("Choose a regular launcher-config.json file.".into());
+    }
+    let mut data = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > LIMIT {
+        return Err("Launcher configuration exceeds 8 MiB.".into());
+    }
+    // Accept the same Windows byte order marks as the desktop launcher.
+    // Require objects at both levels. Serde also accepts positional arrays
+    // for structs, which could give unrelated values a meaning here.
+    let invalid =
+        "Invalid launcher-config.json. Save the active profile in the desktop launcher first.";
+    let json = std::str::from_utf8(&data)
+        .map_err(|_| invalid)?
+        .trim_start_matches('\u{feff}');
+    if !json.trim_start().starts_with('{') {
+        return Err(invalid.into());
+    }
+    let desktop: Desktop = serde_json::from_str(json).map_err(|_| invalid)?;
+    if !desktop.launch.get().starts_with('{') {
+        return Err(invalid.into());
+    }
+    // Never echo the contents of a private configuration in a parse error.
+    serde_json::from_str(desktop.launch.get()).map_err(|_| invalid.into())
+}
+
+const BUDGET_ERROR: &str =
+    "Expected a memory budget in whole MB, at least 512 and small enough to fit in bytes.";
+const CACHE_ERROR: &str = "Expected a whole DirectStorage cache size in GiB from 0 to 17179869183.";
+
+fn number(text: Option<&str>, error: &'static str) -> Result<u64> {
+    text.and_then(|v| v.parse().ok())
+        .ok_or_else(|| error.into())
 }
 
 fn child(exe: &Path, cwd: &Path) -> Command {
@@ -214,6 +274,7 @@ impl Session {
             _ => return Err(USAGE.into()),
         };
         let mut resolution = None;
+        let mut config = None;
         let mut profile = false;
         let mut skip_nvidia = false;
         let mut warmup = false;
@@ -227,22 +288,23 @@ impl Session {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
+                "--launcher-config" if config.is_none() && action != Action::Prepare => {
+                    config = Some(args.next().ok_or(USAGE)?);
+                }
                 "--dstorage-cache-gb" if dstorage_gb.is_none() && action != Action::Prepare => {
-                    let gb = args.next().and_then(|value| value.parse::<u64>().ok());
-                    dstorage_gb = Some(gb.filter(|&gb| gb <= u64::MAX >> 30).ok_or(
-                        "Expected a whole DirectStorage cache size in GiB from 0 to 17179869183.",
-                    )?);
+                    dstorage_gb = Some(number(args.next(), CACHE_ERROR)?);
                 }
                 "--card-budget" if card_budget.is_none() && action != Action::Prepare => {
-                    card_budget = Some(budget_mb(args.next())?);
+                    card_budget = Some(number(args.next(), BUDGET_ERROR)?);
                 }
                 "--stream-budget" if stream_budget.is_none() && action != Action::Prepare => {
-                    stream_budget = Some(budget_mb(args.next())?);
+                    stream_budget = Some(number(args.next(), BUDGET_ERROR)?);
                 }
                 "--dred" if dred.is_none() && action != Action::Prepare => {
                     dred = Some(match args.next() {
-                        Some("faults") => "faults",
-                        Some("full") => "1",
+                        Some("off") => None,
+                        Some("faults") => Some("faults"),
+                        Some("full") => Some("1"),
                         _ => return Err(USAGE.into()),
                     });
                 }
@@ -251,26 +313,53 @@ impl Session {
                     skip_nvidia = true
                 }
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
-                "--resolution" if resolution.is_none() => match args.next() {
-                    Some(
-                        value @ ("auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440"
-                        | "3840x2160"),
-                    ) => resolution = Some(value),
-                    _ => return Err(USAGE.into()),
-                },
+                "--resolution" if resolution.is_none() => {
+                    resolution = Some(args.next().ok_or(USAGE)?);
+                }
                 _ => return Err(USAGE.into()),
             }
         }
         if (profile && !nvidia) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
             return Err(USAGE.into());
         }
+        // Merge once so explicit options always win, in either order. Apply
+        // the same native range checks to saved and command-line values.
+        let saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
+        let resolution = resolution.unwrap_or(match saved.resolution.as_str() {
+            "default" => "auto",
+            other => other,
+        });
+        if !matches!(
+            resolution,
+            "auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440" | "3840x2160"
+        ) {
+            return Err(
+                "Unsupported native resolution. Use --resolution auto or a listed size.".into(),
+            );
+        }
+        let card_budget = card_budget.or(saved.card_budget);
+        let stream_budget = stream_budget.or(saved.stream_budget);
+        if [card_budget, stream_budget]
+            .into_iter()
+            .flatten()
+            .any(|mb| !(512..=(u64::MAX >> 20)).contains(&mb))
+        {
+            return Err(BUDGET_ERROR.into());
+        }
+        let dstorage_gb = dstorage_gb
+            .or(saved.dstorage_cache_gb)
+            .unwrap_or(DEFAULT_DSTORAGE_GB);
+        if dstorage_gb > u64::MAX >> 30 {
+            return Err(CACHE_ERROR.into());
+        }
+        let dred = dred.unwrap_or(saved.gpu_crash_diagnostics.then_some("1"));
         let game = fs::canonicalize(game)?;
         Ok(Self {
             action,
             bin,
             root,
             game,
-            resolution: resolution.unwrap_or("auto").into(),
+            resolution: resolution.into(),
             nvidia,
             skip_nvidia,
             profile,
@@ -278,7 +367,7 @@ impl Session {
             dred,
             card_budget,
             stream_budget,
-            dstorage_gb: dstorage_gb.unwrap_or(DEFAULT_DSTORAGE_GB),
+            dstorage_gb,
             fetch,
         })
     }
@@ -449,6 +538,7 @@ impl Session {
         let current = Generation::read(&self.root)?;
         self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
         if self.action == Action::Plan {
+            println!("Native Series X resolution: {}", self.resolution);
             if self.dstorage_gb == 0 {
                 println!("DirectStorage texture disk cache: off");
             } else {

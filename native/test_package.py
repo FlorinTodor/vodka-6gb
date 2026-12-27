@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Check the active desktop profile across launches.
 # VODKA Continued, 2026-12-27. Verify cache requests across native launches.
 # VODKA Continued, 2026-12-27. Check the prepared launcher passes memory budgets only to the game.
 # VODKA Continued, 2026-12-26. Check opt-in crash details across child processes.
 # VODKA Continued, 2026-12-26. Verify NVIDIA selection through the launcher.
 """Portable package checks and an optional Unix process fixture for the real native launcher."""
+import json
 import os
 from pathlib import Path
 from shutil import copyfile
@@ -49,6 +51,7 @@ action = args[0]
 with open("actions", "a") as log:
     print(me.name, action, file=log)
 assert "LARP_PC_RENDER_SWAP" not in os.environ
+assert "LARP_CONSOLE" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
 playing = action == "-skipToIIS" and "VODKA_NATIVE_VALIDATE" not in os.environ
 assert os.environ.get("LARP_D3D12_DRED") == (os.environ.get("EXPECT_DRED") if playing else None)
@@ -175,10 +178,34 @@ class Launch(unittest.TestCase):
             run("prepare")
             run("play")
             run("play", "--nvidia", success=False)
+            # Only the top-level launch values are active. Read them again on each invocation.
+            config = base / "launcher-config.json"
+            profile = ("--launcher-config", config)
+            one = dict(resolution="2560x1440", cardBudget=4096, streamBudget=1536, dstorageCacheGb=0,
+                       gpuCrashDiagnostics=True, console="series-s", customEnv="LARP_PC_RENDER_SWAP=1")
+            two = dict(resolution="default", cardBudget=None, streamBudget=None, dstorageCacheGb=None,
+                       gpuCrashAuto=True)
+            for active, inactive in ((one, two), (two, one)):
+                data = "\ufeff" + json.dumps(dict(launch=active, profiles={"Other": {"launch": inactive}},
+                                       paths={"gameDir": "ignored"}))
+                config.write_text(data)
+                preview = run("plan", *profile)
+                if active is one:
+                    self.assertEqual(preview.count("Native Series X resolution: 2560x1440"), 1)
+                    self.assertIn("texture disk cache: off", preview)
+                    self.assertIn(f"{details}: full", preview)
+                    run("play", *profile, EXPECT_DRED="1", EXPECT_CACHE_GB="0",
+                        EXPECT_CARD_MB="4096", EXPECT_STREAM_MB="1536")
+                    run("play", "--resolution", "auto", *profile, "--dred", "off",
+                        EXPECT_CACHE_GB="0", EXPECT_CARD_MB="4096", EXPECT_STREAM_MB="1536")
+                else:
+                    self.assertNotIn(details, preview)
+                    run("play", *profile)
+                self.assertEqual(config.read_text(), data)
             # The package key must reject an extra marker on a plain generation.
             current.write_text(current.read_text() + "nvidia\n")
             run("play", success=False, EXPECT_NVIDIA="1")
-            self.assertEqual((root / "played").read_text(), "1920x1080\n" + "auto\n" * 6)
+            self.assertEqual((root / "played").read_text(), "1920x1080\n" + "auto\n" * 6 + "2560x1440\nauto\nauto\n")
             self.assertEqual((root / "actions").read_text().count(" fetch\n"), 1)
             self.assertEqual(len(list(game.iterdir())), 2)
 

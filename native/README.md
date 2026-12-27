@@ -20,7 +20,7 @@ Copy the resulting dist/native directory beside the launcher and command line bi
 
 ## Prepare and play
 
-Run these commands from the test installation. Replace the example directory with your own game folder. The launcher accepts the same explicit --native arguments. The standalone native/vodka-native.exe accepts them without --native. All normal launch, preparation and F10 settings remain independent.
+Run these commands from the test installation. Replace the example directory with your own game folder. The launcher accepts the same explicit --native arguments. The standalone native/vodka-native.exe accepts them without --native. Normal launch, preparation and F10 settings remain independent by default.
 
 ```powershell
 .\vodka-continued.exe --native plan "D:\My game"
@@ -30,6 +30,12 @@ Run these commands from the test installation. Replace the example directory wit
 
 Plan prints a preview and writes nothing. Only prepare with --fetch requests external files. It downloads the pinned Direct3D runtime from Microsoft. Review the vendors' terms before downloading. To work offline, put the exact files listed in apps/shadermaker/src/fetch.rs under the native sdk folder with their licenses and omit --fetch. No network access is needed for ordinary launches.
 
+To use the active desktop profile, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.
+
+- Only the resolution, VRAM and streaming budgets, texture cache limit and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
+- Native stays on Series X. The default resolution uses native `auto`. For a size outside the native list, add `--resolution auto` or choose a listed size. Preview the result with `plan`.
+- Other desktop settings, custom variables, paths, automatic crash tracking and inactive profiles stay separate. Preparation, the saved NVIDIA choice and driver permissions are unchanged.
+
 For optional NVIDIA support, add --nvidia to prepare. A successful preparation remembers the choice for plan and play. To skip NVIDIA features for one launch use play --no-nvidia. This still checks the prepared files. To clear the choice, prepare again without --nvidia. An older NVIDIA preparation still needs play --nvidia until you prepare again. No driver profile permission is saved.
 
 Use plan to preview the requested features. The game checks the device and driver at startup. Look in F10 under Picture for the upscaler and mode when DLSS is available. Frame generation defaults to off and also requires working Streamline support.
@@ -38,14 +44,14 @@ Shader preparation and play check the same GPU capabilities and use the same ada
 
 The launcher does not change NVIDIA driver profiles by default. Adding --allow-nvidia-profile to play with --nvidia allows a persistent change to the NVIDIA shader memory setting for larp.exe, which may affect other installations using that profile. The setting can outlast uninstall. Record the previous profile first. Preparation never requests this change.
 
-Use `--card-budget 6144` and `--stream-budget 2048` together or separately with `plan` or `play`. Both take whole MB (minimum 512, one MB is 1,048,576 bytes). They apply to one launch. Omit them for automatic behavior. Neither changes shader preparation or a saved profile.
+Use `--card-budget 6144` and `--stream-budget 2048` together or separately with `plan` or `play`. Both take whole MB (minimum 512, one MB is 1,048,576 bytes). They apply to one launch. Each omitted budget uses its saved value with `--launcher-config`. For automatic budgets, leave both unset in the profile or omit the profile and budget flags. Neither changes shader preparation or a saved profile.
 
 - The VRAM budget guides trimming and reuse. F9 shows usage against the lower of the requested and Windows local budgets. A missing Windows reading stays unavailable. Required allocations can exceed this target.
 - The streaming target lowers the game's texture and geometry category budgets when below its pool size. Required loads retain the full pool. An explicit target replaces the automatic small-card choice. Lower targets can reduce visible detail or cause more reloads.
 
 Use `--dstorage-cache-gb 4` with `plan` or `play` to limit new writes to the DirectStorage texture cache for one launch. The native launcher defaults to 15 GiB. Use whole GiB or `0` to skip reading and writing the cache. Lowering the limit keeps existing valid textures readable, even if their data already exceeds the limit. The index takes extra space. A smaller cache can mean more unpacking on later loads. If the cache directory is unavailable, play continues without this cache. Shader preparation and saved profiles stay unchanged.
 
-For one diagnostic launch, add `--dred full` to native play. This requests Direct3D device removal details, including page faults and the last recorded GPU commands where available. Use `--dred faults` to request only page fault information. Full checks can slow rendering. Leave both options out of performance comparisons. Plan accepts the same options for preview. Neither mode changes preparation or the next launch. Keep logs private and remove personal details before sharing any excerpts.
+For one diagnostic launch, add `--dred full` to native play. This requests Direct3D device removal details, including page faults and the last recorded GPU commands where available. Use `--dred faults` to request only page fault information. Full checks can slow rendering. For performance comparisons with a saved profile, use `--dred off` to override any saved diagnostics. Otherwise omit `--dred`. Plan accepts the same options for preview. Neither mode changes preparation or the next launch. Keep logs private and remove personal details before sharing any excerpts.
 
 Add --warmup-learned to native play to check locally discovered pipelines before play. Use the same flag with plan to preview the command. The launcher leaves this off by default. The first opted-in launch with a local list, and later changes to that list, can extend startup. The normal preparation window still lets you continue early. Unchanged lists can reuse their own readiness record. The normal background work and on-demand compilation remain available. Missing shader programs still require another prepare. This option does not wait for every resident pipeline or guarantee hitch-free play.
 

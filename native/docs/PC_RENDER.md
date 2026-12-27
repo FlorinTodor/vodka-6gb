@@ -568,7 +568,10 @@ What this brought: the frames of a still camera follow each other within 0.1 ms 
 `present.rs` knows when a frame ends, `screen.rs` shows it. When the engine calls its queue's present, on the thread that feeds the queues, one small list
 draws a triangle into the next buffer of the window: the engine's picture, its interface over it, the panels, and for a test scene a copy to read back.
 Then the window's present (`screen.rs`; the window itself is `system/window.rs`). The picture's
-buffers are ours, three of them. HDR is the player's setting and changes the buffers' format and the last step of the shader (`shaders/screen.hlsl`).
+buffers are ours, three of them. With `hdr = on` and Windows HDR active on the window's display, a ten-bit picture or PQ plane uses HDR10.
+The last draw brings the interface and panels to `hdr_paper_white` (150 nits by default). Both options respond to F10. The title may need
+a restart to begin sending PQ pictures. The environment can fix either option with `LARP_HDR` or `LARP_HDR_PAPER_WHITE` (80 to 500 nits).
+`LARP_HDR_MAX_NITS` overrides the display peak (200 to 10000 nits). On an SDR display or after a refusal, the shader converts remaining PQ pictures to SDR.
 A present that fails costs its picture only: a list it left open is closed and used again, and buffers that could not be had in another size are asked for
 again with the next one.
 
@@ -689,7 +692,6 @@ may make the same one at once; the first in stays), and each of the engine's sha
 ## Not done yet
 
 * Ray reconstruction, and the upscalers and frame generation of AMD and Intel.
-* HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.
 
 ## The first start
 

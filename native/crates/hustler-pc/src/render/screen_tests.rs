@@ -354,9 +354,16 @@ fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
         std::array::from_fn(|i| (nits(wide[i] * 100.0) * covers * 1023.0 + f64::from(under_it[i]) * (1.0 - covers)).round() as i32);
     assert!(near(ten(at(&shot, 4, 2)), want, 2), "{:?} for {want:?}", ten(at(&shot, 4, 2)));
     // A picture that is not made for such a screen (its menus while it starts) is brought there as well.
+    let shot = drawn(300.0, &over, false, None);
+    assert!(near(ten(at(&shot, 0, 0)), [636; 3], 2));
     let shot = drawn(100.0, &over, false, None);
     assert_eq!(ten(at(&shot, 0, 0)), [520; 3]);
-    // And on an ordinary screen nothing is done to anything.
+    // PQ still coming after a refusal must be decoded before an SDR present.
+    let shot = drawn(0.0, &under, true, None);
+    let pq = ten(scene(7, 3)).map(|c| f64::from(c) / 1023.0);
+    let expected = dimmed(pq, 150.0).map(|c| (c * 1023.0).round() as i32);
+    assert!(near(ten(at(&shot, 7, 3)), expected, 2));
+    // An ordinary picture goes through as it is.
     let shot = drawn(0.0, &under, false, None);
     assert_eq!(at(&shot, 7, 3), scene(7, 3));
     let said = gpu.complaints();
@@ -369,6 +376,58 @@ fn a_picture_that_waits_for_the_screen_never_goes_past_it() {
     assert_eq!([(0, true), (0, false)].map(|(n, past)| presented(n, past)), [(0, tears), (0, DXGI_PRESENT(0))]);
     // (Windows refuses a present that waits and may tear.)
     assert!((1..=4).all(|n| [true, false].iter().all(|&past| presented(n, past) == (n, DXGI_PRESENT(0)))));
+}
+
+#[test]
+fn hdr_window_follows_the_display_and_live_paper_white() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(gpu) = Gpu::get() else { return };
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            hdr::enable(false);
+            hdr::set_white(None);
+        }
+    }
+    let _reset = Reset;
+    let textures = Arc::new(Textures::new(&gpu.device).unwrap());
+    let every = Every::default();
+    let pane = |_| vec![Arc::new(Pane { at: [0, 0], size: [2, 2], texels: vec![0xffffffff; 4] })];
+    let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(every.clone()), hidden, pane).unwrap();
+    let (scene, menu) = (0x100usize, 0x200usize);
+    let _held = [
+        texture(&gpu, &textures, scene, [16, 8], 24, |_, _| 0xc0000000),
+        texture(&gpu, &textures, menu, [16, 8], 28, |_, _| 0xffffffff),
+    ];
+    let show = |object, space| {
+        // SAFETY: the test holds both textures and the plane points to a live object number.
+        unsafe { screen.show(1, &plane(&object, space)) };
+        lock(&every.0).pop().unwrap_or_else(|| panic!("{}", screen.line()))
+    };
+    hdr::enable(true);
+    hdr::set_white(Some(100.0));
+    let first = show(scene, BRIGHT);
+    let window = lock(&screen.0).chain.as_ref().unwrap().window;
+    let available = hdr::on_display(window).unwrap().is_some();
+    eprintln!("D3D12 hidden window: Windows HDR = {available}, active white = {}", first.white);
+    assert_eq!(first.white, if available { 100.0 } else { 0.0 });
+    hdr::set_white(Some(300.0));
+    let next = show(scene, BRIGHT);
+    assert_eq!(next.white, if available { 300.0 } else { 0.0 });
+    if available {
+        assert!(near(ten(at(&first, 0, 0)), [520; 3], 2));
+        assert!(near(ten(at(&next, 0, 0)), [636; 3], 2));
+    }
+    let eight = show(menu, 0);
+    assert_eq!((eight.format, eight.white), (DXGI_FORMAT_R8G8B8A8_UNORM, 0.0));
+    let promoted = show(menu, BRIGHT);
+    assert_eq!((promoted.format, promoted.white), (DXGI_FORMAT_R10G10B10A2_UNORM, next.white));
+    hdr::enable(false);
+    let off = show(scene, BRIGHT);
+    assert_eq!(off.white, 0.0);
+    assert_eq!(ten(at(&off, 0, 0)), [1023; 3]);
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
 }
 
 #[path = "framegen_tests.rs"]

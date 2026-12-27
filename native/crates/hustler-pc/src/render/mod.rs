@@ -53,6 +53,7 @@ pub(crate) mod files;
 mod files_card;
 mod files_tiles;
 pub mod frames;
+pub(crate) mod hdr;
 pub(crate) mod handles;
 mod hooks;
 pub(crate) mod kept;

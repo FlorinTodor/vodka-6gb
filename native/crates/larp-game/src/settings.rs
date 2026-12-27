@@ -79,8 +79,10 @@ pub enum Target {
     VSync,
     /// Pictures in even steps where the title cannot keep its rate: 0 off, 1 on (default).
     FramePacing,
-    /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
+    /// HDR10 output: 0 off (SDR), 1 on (HDR10).
     Hdr,
+    /// White of the interface and panels in nits.
+    HdrPaperWhite,
     /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
     /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
     DrawScale,
@@ -120,6 +122,7 @@ impl Target {
             Target::ScreenEffect(effect) => Some(if effect.by_default() { "on" } else { "off" }),
             Target::DisplayMode => Some("borderless"),
             Target::FramePacing => Some("on"),
+            Target::HdrPaperWhite => Some("150"),
             Target::VSync | Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelSide => Some("right"),
@@ -150,6 +153,7 @@ impl Target {
             | Target::VSync
             | Target::FramePacing
             | Target::Hdr
+            | Target::HdrPaperWhite
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
@@ -367,7 +371,7 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 // Keep the INI text and the slider's numeric steps identical.
-macro_rules! degrees {
+macro_rules! numbers {
     ($($angle:literal),+ $(,)?) => {
         &[$(c(stringify!($angle), $angle as f64)),+]
     };
@@ -438,7 +442,7 @@ const fn untested(
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
 /// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields (the layer's swap chain is not an HDR one).
+/// fields of the engine.
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -507,11 +511,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "hdr",
         page: Page::Picture,
         label: "HDR10",
-        about: "HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.",
+        about: "Requires Windows HDR. If the title keeps sending SDR pictures, restart it with HDR on.",
         target: Target::Hdr,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("the title queries HDR capability once at startup"),
+        when: When::Now,
         env: Some("LARP_HDR"),
+    },
+    Setting {
+        key: "hdr_paper_white",
+        page: Page::Picture,
+        label: "HDR paper white",
+        about: "Brightness of the interface and panels in nits on an HDR10 screen.",
+        target: Target::HdrPaperWhite,
+        choices: numbers![80, 100, 120, 150, 180, 203, 250, 300, 400, 500],
+        when: When::Now,
+        env: Some("LARP_HDR_PAPER_WHITE"),
     },
     Setting {
         key: "frame_rate",
@@ -692,7 +706,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "First-person FOV",
         about: "Base horizontal field of view at 16:9. Zoom still works.",
         target: Target::FirstPersonFov,
-        choices: degrees![
+        choices: numbers![
             70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
             80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
             90, 91, 92, 93, 94, 95, 96, 97, 98, 99,

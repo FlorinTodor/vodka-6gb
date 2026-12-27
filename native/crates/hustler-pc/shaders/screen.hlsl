@@ -13,7 +13,7 @@ cbuffer C : register(b0) {
 };
 SamplerState stretch : register(s0);
 
-static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4;
+static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4, UNDER_IS_PQ = 8, OVER_IS_PQ = 16;
 
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4(float2(i & 1, i >> 1) * 4.0 - 1.0, 0.0, 1.0);
@@ -34,16 +34,32 @@ float4 brought(float4 c, float white) {
     return float4(pq(wide * white) * covers, covers);
 }
 
+// The title can keep sending PQ after the display changes. As in dimmed(), clip above SDR white.
+float4 ordinary(float4 c) {
+    float covers = saturate(c.a);
+    float3 p = pow(saturate(c.rgb / max(covers, 1e-4)), 1.0 / 78.84375);
+    float3 nits = 10000.0 * pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
+    float3 narrow = float3(
+        dot(nits, float3(1.6604910, -0.5876411, -0.0728499)),
+        dot(nits, float3(-0.1245505, 1.1328999, -0.0083494)),
+        dot(nits, float3(-0.0181508, -0.1005789, 1.1187297)));
+    return float4(pow(saturate(narrow / 150.0), 1.0 / 2.2) * covers, covers);
+}
+
 float4 texel(float4 at : SV_Position) : SV_Target {
     Texture2D<float4> picture = ResourceDescriptorHeap[under];
     float4 c = float4(picture.Load(int3(at.xy, 0)).rgb, 1.0);
     if (what & UNDER_IS_PLAIN)
         c = brought(c, white);
+    if (what & UNDER_IS_PQ)
+        c = ordinary(c);
     if (what & COVERED) {
         Texture2D<float4> laid = ResourceDescriptorHeap[over];
         float4 i = laid.SampleLevel(stretch, at.xy / size, 0.0);
         if (what & OVER_IS_PLAIN)
             i = brought(i, white);
+        if (what & OVER_IS_PQ)
+            i = ordinary(i);
         c.rgb = c.rgb * (1.0 - i.a) + i.rgb;
     }
     return float4(c.rgb, 1.0);

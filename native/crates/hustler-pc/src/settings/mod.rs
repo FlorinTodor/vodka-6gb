@@ -107,6 +107,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::HdrPaperWhite => text.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(80.0, 500.0)),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -277,6 +278,8 @@ fn tell(o: &Opt) {
         }
         Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(value.map(|v| v.round() as u32)),
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
+        Target::Hdr => crate::render::hdr::enable(value == Some(1.0)),
+        Target::HdrPaperWhite => crate::render::hdr::set_white(value.map(|v| v as f32)),
         Target::FramePacing => crate::render::frames::evenly(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
@@ -378,7 +381,7 @@ fn idle(of: &Setting) -> bool {
     }
     let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
-    later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
+    later.contains(&of.target) || matches!(of.target, FrameGenerator) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
 
 /// The player chooses for an option: one of its choices, or none. It counts at once where that is possible; the file keeps it. An error says why it
@@ -761,6 +764,11 @@ mod tests {
             ("resolution", "2560x1440", Some(size(2560, 1440))),
             ("resolution", "2560x1441", None),
             ("hdr", "true", Some(1.0)),
+            ("hdr", "1", Some(1.0)),
+            ("hdr_paper_white", "217", Some(217.0)),
+            ("hdr_paper_white", "50", Some(80.0)),
+            ("hdr_paper_white", "700", Some(500.0)),
+            ("hdr_paper_white", "NaN", None),
             ("live_vsync", "1", Some(1.0)),
             ("live_vsync", "true", Some(1.0)),
             ("live_vsync", "0", Some(0.0)),
@@ -779,7 +787,7 @@ mod tests {
     fn the_log_names_what_cannot_be_done_yet() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
-        let mut want = vec!["reflex", "hdr", "frame_generation", "frame_generator", "ray_reconstruction"];
+        let mut want = vec!["reflex", "frame_generation", "frame_generator", "ray_reconstruction"];
         want.sort_by_key(|k| SETTINGS.iter().position(|s| s.key == *k));
         assert_eq!(missing, want);
     }
@@ -931,8 +939,12 @@ mod tests {
     #[test]
     fn a_menu_has_only_what_does_something() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
-        let nothing = ["reflex", "upscaler", "upscaler_mode", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        let nothing = ["reflex", "upscaler", "upscaler_mode", "ray_reconstruction", "neural_rendering", "frame_generation", "sync_interval"];
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
+        for key in ["hdr", "hdr_paper_white"] {
+            let def = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert!(!idle(def) && !def.at_launch() && !def.ini_only() && matches!(def.when, When::Now));
+        }
         assert!(choose("no such thing", None).is_err());
     }
 }

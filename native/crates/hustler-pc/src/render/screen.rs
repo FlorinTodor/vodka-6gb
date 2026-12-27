@@ -23,7 +23,7 @@ use windows::core::{BOOL, Interface};
 use super::slow::{self, On};
 use super::submit::lock;
 use super::textures::{Tex, Textures};
-use super::{framegen, frames, pictures, reflex, streamline};
+use super::{framegen, frames, hdr, pictures, reflex, streamline};
 use crate::d3d::err;
 use crate::panels::Pane;
 use crate::system::{self, window};
@@ -198,7 +198,9 @@ impl State {
             let format = shown_as(tex.format).ok_or_else(|| format!("no window shows format {}", tex.format))?;
             Ok((tex, format))
         };
-        let (picture, format) = texture(&planes[under])?;
+        let (picture, source) = texture(&planes[under])?;
+        let bright = planes[under].colours == BRIGHT;
+        let format = if bright { DXGI_FORMAT_R10G10B10A2_UNORM } else { source };
         // (More than one over the picture never comes.)
         let over = planes.iter().enumerate().find(|&(i, _)| i != under).map(|(_, p)| texture(p).map(|(t, f)| (t, f, p.colours == BRIGHT))).transpose()?;
         let size = [picture.title.width as u32, picture.title.height];
@@ -220,6 +222,7 @@ impl State {
             self.air.settle(&self.queue)?;
             chain.change(&self.device, size, format)?;
         }
+        chain.white = chain.colour.update(&chain.swap, window, format)?;
         let n = self.air.open(&self.device)?;
         let flight = &mut self.air.all[n];
         let list = flight.list.clone();
@@ -239,13 +242,13 @@ impl State {
         let read = unsafe {
             if let Some((bare, view)) = &bare {
                 framegen::Bare::begins(&list, bare);
-                let under = Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT };
+                let under = Part { texture: &picture.resource, format: source, bright };
                 self.pass.draw(&self.device, &list, n as u32, *view, size, format, &Laid { under, over: None, white: chain.white })?;
                 framegen::Bare::ends(&list, bare);
             }
             barrier(&list, buffer, Use::Shown, Use::Target);
             let laid = Laid {
-                under: Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT },
+                under: Part { texture: &picture.resource, format: source, bright },
                 over: over.as_ref().map(|(t, f, bright)| Part { texture: &t.resource, format: *f, bright: *bright }),
                 white: chain.white,
             };
@@ -585,6 +588,7 @@ struct Chain {
     targets: Vec<(ID3D12Resource, D3D12_CPU_DESCRIPTOR_HANDLE)>,
     /// As [`Laid::white`].
     white: f32,
+    colour: hdr::Colour,
 }
 
 impl Chain {
@@ -624,7 +628,7 @@ impl Chain {
             let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: BUFFERS, ..Default::default() };
             let views = device.CreateDescriptorHeap(&desc).map_err(err("views of a window's buffers"))?;
             let swap = swap.cast::<IDXGISwapChain3>().map_err(err("a window's buffers"))?;
-            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0 }
+            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, colour: hdr::Colour::default() }
         };
         chain.take(device)?;
         window::shows(size);
@@ -663,6 +667,7 @@ impl Chain {
         self.size = [0; 2];
         // SAFETY: nobody has a buffer any more.
         unsafe { self.swap.ResizeBuffers(BUFFERS, size[0], size[1], format, flags(self.tears)) }.map_err(err("a window's buffers in another size"))?;
+        self.colour = hdr::Colour::default();
         self.format = format;
         self.take(device)?;
         self.size = size;
@@ -863,6 +868,8 @@ impl Pass {
         const COVERED: u32 = 1;
         const UNDER_IS_PLAIN: u32 = 2;
         const OVER_IS_PLAIN: u32 = 4;
+        const UNDER_IS_PQ: u32 = 8;
+        const OVER_IS_PQ: u32 = 16;
         let pipeline = self.pipeline(device, format, false)?;
         let slot = 2 * (n % IN_THE_AIR as u32);
         // SAFETY: the caller's; the slots are this list's alone.
@@ -884,9 +891,16 @@ impl Pass {
             let mut what = 0;
             if bright && !laid.under.bright {
                 what |= UNDER_IS_PLAIN;
+            } else if !bright && laid.under.bright {
+                what |= UNDER_IS_PQ;
             }
             if let Some(over) = &laid.over {
-                what |= COVERED | if bright && !over.bright { OVER_IS_PLAIN } else { 0 };
+                what |= COVERED;
+                if bright && !over.bright {
+                    what |= OVER_IS_PLAIN;
+                } else if !bright && over.bright {
+                    what |= OVER_IS_PQ;
+                }
             }
             let constants = [slot, slot + 1, what, laid.white.to_bits(), (size[0] as f32).to_bits(), (size[1] as f32).to_bits()];
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);

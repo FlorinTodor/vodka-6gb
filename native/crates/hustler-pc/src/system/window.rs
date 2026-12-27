@@ -143,6 +143,17 @@ fn screen(of: HWND, otherwise: u32) -> (HMONITOR, RECT, RECT) {
     }
 }
 
+/// The same device name as DXGI gives its output.
+pub(crate) fn display_name(window: usize) -> Option<[u16; 32]> {
+    // SAFETY: a query into a structure that says its size.
+    unsafe {
+        let monitor = MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        (GetMonitorInfoW(monitor, (&raw mut info).cast()) != 0).then_some(info.szDevice)
+    }
+}
+
 /// What a screen shows now, if Windows knows.
 fn mode_of(monitor: HMONITOR) -> Option<DEVMODEW> {
     // SAFETY: plain questions; the answers go into structures that say their size.
@@ -176,6 +187,7 @@ fn look_at_screen(window: HWND, anew: bool) {
     if SHOWN_ON.swap(monitor as isize, AcqRel) == monitor as isize && !anew {
         return;
     }
+    crate::render::hdr::changed();
     let hz = refresh_of(monitor).unwrap_or(0);
     // (As it comes, it is on the screen the settings were told of before.)
     if REFRESH.swap(hz, AcqRel) != hz && ours().is_some() {

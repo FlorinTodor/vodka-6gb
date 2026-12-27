@@ -11,6 +11,7 @@ use crate::{
     runtimes, settings, updater,
 };
 use redact::Redactor;
+pub(crate) use redact::without_user;
 use serde::Serialize;
 use std::{
     collections::VecDeque,

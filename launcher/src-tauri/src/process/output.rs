@@ -78,7 +78,8 @@ impl Output {
     pub(super) fn lines(&mut self, lines: &[Line]) {
         let lines = plain_logs(lines);
         for line in lines.iter() {
-            let _ = writeln!(self.log, "[{}] {}", line.source, line.text);
+            // Players post this file as it is.
+            let _ = writeln!(self.log, "[{}] {}", line.source, crate::diagnostics::without_user(&line.text));
         }
         let events: Vec<_> = lines
             .iter()

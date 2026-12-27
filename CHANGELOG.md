@@ -8,6 +8,8 @@
 - **Skipped shaders are loaded later:** when Windows is short of memory, the start skips prepared shaders, and the game can stop for a moment when it first needs one. Those it has drawn before are now loaded in the background from 20 seconds after the start, while 1 GB is free. In our two test drives this ran without errors, but neither drive had to wait for a skipped shader, so fewer freezes are not proven. A larger page file is still the real fix. `LARP_PRELOAD_LATER=0` turns it off.
 - **Series X is the default console quality** for new installations and new default settings. If you already use Vodka Continued, your choice stays. Series S is still recommended for cards with up to 10 GB. New installations also start on the **Quality** preset, so nothing is hidden and the picture is sharper than with Auto.
 - **Quality presets say what they remove:** Max FPS, Performance and Balanced show fewer people and cars and a shorter view distance. Only Quality and Max Quality show everything.
+- **PortWatch test**, a new preset with what a report to [PortWatch](https://portwatch-vi.xyz/lab/) asks for: 4K output from 1440p, ray tracing on, no frame generation and the FPS on the picture. The next preset brings your settings back.
+- **Shorter logs without your name:** on slow PCs nearly every frame wrote its own line. In a ten minute log from an 8 FPS PC these made 2.2 of 2.5 MB. Now up to three slow frames in five seconds are written one by one and the rest is summed up. `last-run.log` and `launcher.log` no longer contain the user name from folder paths.
 
 ## 1.1.3 - A startup crash fixed, and repairs for the native renderer
 

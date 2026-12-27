@@ -51,6 +51,7 @@ Each line says where the change comes from. **This fork** marks our own work. A 
 - **NVIDIA:** a possible fix for the crash with DLSS frame generation.
 - **New players start on Series X** with the Quality preset. The other presets now say what they remove.
 - **Skipped shaders are loaded later** when Windows is short of memory.
+- **PortWatch test**, a preset for reports to PortWatch, and **shorter logs** without your user name.
 
 ### New in 1.1.3
 

@@ -7,6 +7,35 @@ use std::{borrow::Cow, net::Ipv6Addr, path::Path, sync::LazyLock};
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
 static EXTENDED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)/{2,}\?/+(?:unc/+)?").unwrap());
+// As `without_user` in larp-core's logging.rs, for the launcher's own file.
+static USER_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(^|[^a-z0-9._)>/\\-])([/\\]+(?:users|home)[/\\]+)(?:([^/\\"'<>|:*?\r\n]+)([/\\])|([^/\\"'<>|:*?\r\n ,;)]+))"#).unwrap()
+});
+
+/// `line` without the user's name in the path of their folder.
+pub(crate) fn without_user(line: &str) -> Cow<'_, str> {
+    USER_FOLDER.replace_all(line, |caps: &regex::Captures<'_>| {
+        let part = |i| caps.get(i).map_or("", |m| m.as_str());
+        let name = if part(3).eq_ignore_ascii_case("public") || part(5).eq_ignore_ascii_case("public") { "Public" } else { "<user>" };
+        format!("{}{}{name}{}", part(1), part(2), part(4))
+    })
+}
+
+#[test]
+fn the_launchers_log_keeps_the_folders_of_a_path_and_not_the_users_name() {
+    for (line, expected) in [
+        (r"[stderr] folder=Z:\home\jane\Games usable=97", r"[stderr] folder=Z:\home\<user>\Games usable=97"),
+        (r#"at "C:\\Users\\Jane Doe\\AppData" and C:/users/jane/x"#, r#"at "C:\\Users\\<user>\\AppData" and C:/users/<user>/x"#),
+        (r"\\?\C:\Users\jänë\x", r"\\?\C:\Users\<user>\x"),
+        ("log: /home/jane/.cache/vodka", "log: /home/<user>/.cache/vodka"),
+        (r"C:\Users\jane not found", r"C:\Users\<user> not found"),
+        (r"C:\Users\Public\x D:\Games\Users\save assets/home/menu", r"C:\Users\Public\x D:\Games\Users\save assets/home/menu"),
+        ("nothing", "nothing"),
+    ] {
+        assert_eq!(without_user(line), expected);
+    }
+}
+
 static OTHER_PATH: LazyLock<Regex> = LazyLock::new(|| {
     // A masked address inside a path must not expose the rest of it.
     Regex::new(r#"(?i)(?:[a-z]:/+|//+|(?:^|[\s=:(\["'])/(?:<ADDRESS>|[^/\s])|(?:^|[\s=:(\["'])~/)(?:<ADDRESS>|[^"<>\r\n])*"#)

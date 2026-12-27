@@ -27,6 +27,7 @@ use crate::hostmem::Pool;
 mod cardwait;
 mod ending;
 mod hitch_detail;
+mod hitch_log;
 mod sweepfree;
 mod vblanks;
 mod fedscatter;
@@ -3641,6 +3642,11 @@ pub(crate) fn time_hitch<T>(slot: usize, work: impl FnOnce() -> T) -> T {
     let result = work();
     note_hitch_us(slot, start.elapsed().as_micros() as u64);
     result
+}
+
+fn hitch_threshold_set() -> bool {
+    static SET: OnceLock<bool> = OnceLock::new();
+    *SET.get_or_init(|| std::env::var("LARP_HITCH_MS").is_ok_and(|v| v.trim().parse::<u64>().is_ok()))
 }
 
 fn hitch_threshold_us() -> u64 {
@@ -23086,6 +23092,7 @@ struct Meter {
     intervals: Vec<u32>,
     gate: crate::frame::GateStats,
     adaptive_wait_us: u64,
+    hitches: hitch_log::HitchLog,
     prep_copies: HitchCopies,
     back_copies: HitchCopies,
     /// The caption the window had, once read.
@@ -23116,6 +23123,7 @@ impl Meter {
             intervals: Vec::new(),
             gate: Default::default(),
             adaptive_wait_us: 0,
+            hitches: hitch_log::HitchLog::default(),
             prep_copies: HitchCopies::default(),
             back_copies: HitchCopies::default(),
             caption: None,
@@ -23193,7 +23201,18 @@ impl Meter {
                 present_us: h_us[HITCH_PRESENT],
                 paced_us,
             });
-            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
+            if let Some(rest) = self.hitches.over(now) {
+                tracing::warn!(
+                    frames = rest.frames,
+                    longest_ms = format_args!("{:.1}", f64::from(rest.longest_us) / 1e3),
+                    average_ms = format_args!("{:.1}", rest.total_us as f64 / f64::from(rest.frames) / 1e3),
+                    "hitches: more slow frames in the last seconds, without a line each (LARP_HITCH_MS=65 writes all)"
+                );
+            }
+            // Someone who set a threshold looks for hitches and wants them all.
+            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active()
+                && (hitch_threshold_set() || self.hitches.admits(now, dt_us))
+            {
                 let (recovers, wait_us) = FRAME_BATCH_STATS.get().map_or((0, 0), |take| take());
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.

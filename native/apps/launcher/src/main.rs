@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Keep the play lock through native restarts.
 // VODKA Continued, 2026-12-27. Read selected launch values from an explicit desktop configuration.
 // VODKA Continued, 2026-12-27. Accept the DirectStorage texture cache limit for native play.
 // VODKA Continued, 2026-12-27. Forward the original launcher's memory budgets to native play.
@@ -148,6 +149,27 @@ fn run(cmd: &mut Command) -> Result<()> {
         .map_err(|err| format!("Cannot start {:?}: {err}", cmd.get_program()))?;
     if !status.success() {
         return Err(format!("{:?} exited with {status}", cmd.get_program()).into());
+    }
+    Ok(())
+}
+
+// ending::anew starts the next game with inherited standard streams, then
+// exits. Keep the session lock until the last writer closes, even if the
+// original process has already exited. Drain while it runs so it cannot
+// block on a full pipe. Drop the command's own writers right after spawn.
+fn play(mut cmd: Command, mut log: File) -> Result<()> {
+    let (mut reader, writer) = io::pipe()?;
+    let mut game = cmd.stdout(writer.try_clone()?).stderr(writer).spawn()?;
+    drop(cmd);
+    let copied = io::copy(&mut reader, &mut log);
+    if copied.is_err() {
+        // A full disk must not break the game's output or release the lock.
+        let _ = io::copy(&mut reader, &mut io::sink());
+    }
+    let status = game.wait()?;
+    copied?;
+    if !status.success() {
+        return Err(format!("Native game exited with {status}").into());
     }
     Ok(())
 }
@@ -579,11 +601,9 @@ impl Session {
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
         }
         let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
-        run(self
-            .runtime(&dir, false)
-            .env("VODKA_NATIVE_ADAPTER", adapter)
-            .stdout(log.try_clone()?)
-            .stderr(log))
+        let mut cmd = self.runtime(&dir, false);
+        cmd.env("VODKA_NATIVE_ADAPTER", adapter);
+        play(cmd, log)
     }
 }
 

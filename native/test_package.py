@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Exercise native session ownership across restarts.
 # VODKA Continued, 2026-12-27. Check source labels and refuse stale packages.
 # VODKA Continued, 2026-12-27. Check the active desktop profile across launches.
 # VODKA Continued, 2026-12-27. Verify cache requests across native launches.
@@ -13,6 +14,7 @@ from shutil import copyfile
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -135,7 +137,22 @@ elif action == "-skipToIIS":
     assert Path(os.environ["LARP_GAME_DIR"]).name == "game & fixtures"
     assert Path(os.environ["LARP_DATA_DIR"]) == Path.cwd() / "data"
     assert Path(os.environ["LARP_CACHE_DIR"]) == Path.cwd() / "cache"
-    if "VODKA_NATIVE_VALIDATE" not in os.environ:
+    if playing and os.getenv("RESTART_FIXTURE"):
+        import subprocess
+        # Like ending::anew, leave the replacement using the same log handles.
+        subprocess.Popen([sys.executable, "-c", '''
+from pathlib import Path
+import sys, time
+sys.stdin.read()
+print("x" * 262144, flush=True)
+Path("restarted").touch()
+for _ in range(1000):
+    if Path("return").exists():
+        break
+    time.sleep(.01)
+print("successor finished", file=sys.stderr)
+'''], stdin=subprocess.PIPE)
+    elif "VODKA_NATIVE_VALIDATE" not in os.environ:
         with open("played", "a") as output:
             print(os.environ["LARP_RESOLUTION"], file=output)
 elif action not in ("fetch", "stage", "has"):
@@ -254,10 +271,31 @@ class Launch(unittest.TestCase):
                     self.assertNotIn(details, preview)
                     run("play", *profile)
                 self.assertEqual(config.read_text(), data)
+            # The original game exits. Its replacement keeps using the same
+            # data and log, so neither play nor prepare may take the lock.
+            with subprocess.Popen([exe, "play", game],
+                                  env=dict(os.environ, LOCALAPPDATA=str(base), RESTART_FIXTURE="1")) as player:
+                try:
+                    for _ in range(500):
+                        if (root / "restarted").exists():
+                            break
+                        time.sleep(.01)
+                    self.assertTrue((root / "restarted").exists())
+                    run("play", success=False)
+                    run("prepare", success=False)
+                    self.assertIsNone(player.poll())
+                finally:
+                    (root / "return").touch()
+                    player.wait(timeout=10)
+                self.assertEqual(player.returncode, 0)
+                log = (root / f"play-{player.pid}.log").read_text()
+                self.assertIn("x" * 262144, log)
+                self.assertIn("successor finished", log)
+            run("play")
             # The package key must reject an extra marker on a plain generation.
             current.write_text(current.read_text() + "nvidia\n")
             run("play", success=False, EXPECT_NVIDIA="1")
-            self.assertEqual((root / "played").read_text(), "1920x1080\n" + "auto\n" * 6 + "2560x1440\nauto\nauto\n")
+            self.assertEqual((root / "played").read_text(), "1920x1080\n" + "auto\n" * 6 + "2560x1440\nauto\nauto\nauto\n")
             self.assertEqual((root / "actions").read_text().count(" fetch\n"), 1)
             self.assertEqual(len(list(game.iterdir())), 2)
 

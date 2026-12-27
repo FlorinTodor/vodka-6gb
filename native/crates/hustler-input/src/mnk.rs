@@ -1,6 +1,7 @@
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 //! Mouse and keyboard as a pad, from `bindings.ini` (`LARP_MNK_BINDINGS`,
 //! the file's path; unset or a file that does not read: off). Ported from
 //! Darner's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
@@ -1371,17 +1372,23 @@ fn controller_prompts(b: &Bindings) -> PromptMode {
     }
 }
 
+/// A launch choice. The legacy bindings switch alone still permits the fixed keyboard mapping.
+pub(crate) fn controller_only() -> bool {
+    static ONLY: OnceLock<bool> = OnceLock::new();
+    *ONLY.get_or_init(|| std::env::var("VODKA_NATIVE_CONTROLLER_ONLY").as_deref() == Ok("1"))
+}
+
 static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
 
 fn store() -> Option<&'static LiveStore> {
     STORE
         .get_or_init(|| {
-            if std::env::var("LARP_MNK")
+            if controller_only() || std::env::var("LARP_MNK")
                 .ok()
                 .and_then(|v| flag(&v))
                 == Some(false)
             {
-                tracing::info!("mouse and keyboard: off (LARP_MNK=0)");
+                tracing::info!("mouse and keyboard: off for this launch");
                 return None;
             }
             let (mut path, exists) = configured_path();

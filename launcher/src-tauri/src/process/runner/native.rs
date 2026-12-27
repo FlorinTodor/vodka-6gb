@@ -1,6 +1,7 @@
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
 use crate::native_shortcuts::{Channel, Defaults, KEYS, UNSET};
 use crate::settings;
@@ -31,7 +32,7 @@ pub(super) fn signal(event: &OwnedHandle) -> Result<()> {
 
 // Freeze the active profile at launch. The desktop may save other edits
 // while the helper is starting. Never forward custom environment or paths.
-fn play_command(helper: &Path, config: &Config, id: &str) -> Command {
+fn play_command(helper: &Path, config: &Config, id: &str, base: &Path) -> Result<Command> {
     let launch = &config.launch;
     let mut cmd = crate::platform::command(helper);
     cmd.arg("play")
@@ -52,7 +53,13 @@ fn play_command(helper: &Path, config: &Config, id: &str) -> Command {
     if launch.gpu_crash_diagnostics {
         cmd.args(["--dred", "full"]);
     }
-    cmd
+    let paths = &config.paths;
+    let bindings =
+        crate::bindings::resolve_path(&paths.bindings, &paths.game_dir, &paths.data_dir, base);
+    if let Some(style) = crate::bindings::controller_prompts(&bindings)? {
+        cmd.arg(format!("--controller-only={style}"));
+    }
+    Ok(cmd)
 }
 
 fn emit_native(app: &AppHandle, status: &Status) {
@@ -124,13 +131,14 @@ impl Runner {
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
                 && saved.paths.data_dir == config.paths.data_dir
+                && saved.paths.bindings == config.paths.bindings
                 && saved.launch == config.launch,
             "Save the active profile before native play"
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
-        let mut cmd = play_command(&helper, &saved, &id);
+        let mut cmd = play_command(&helper, &saved, &id, base)?;
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -279,18 +287,66 @@ mod tests {
     }
 
     #[test]
+    fn native_play_only_forwards_the_saved_controller_choice() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut c = Config::default();
+        c.paths.game_dir = base.join("game");
+        c.paths.data_dir = base.join("data");
+        c.paths.bindings = base.join("custom.ini");
+        for path in [&c.paths.game_dir, &c.paths.data_dir] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let game = c.paths.game_dir.join("bindings.ini");
+        let data = c.paths.data_dir.join("bindings.ini");
+        let options = || {
+            play_command(Path::new("helper"), &c, "id", base)
+                .unwrap()
+                .get_args()
+                .skip(4)
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(options().is_empty());
+        assert!(!game.exists() && !data.exists() && !c.paths.bindings.exists());
+        std::fs::write(&data, "Enabled=0\nPrompts=PS").unwrap();
+        assert_eq!(options(), ["--controller-only=playstation"]);
+        std::fs::write(&game, "Enabled=off\nPrompts=keyboard").unwrap();
+        assert_eq!(options(), ["--controller-only=auto"]);
+        let custom = "\u{FEFF}Enabled=1\nENABLED=No # disabled\nbroken\nPrompts=ps\nPrompts=XBOX";
+        std::fs::write(&c.paths.bindings, custom).unwrap();
+        assert_eq!(options(), ["--controller-only=xbox"]);
+        assert_eq!(std::fs::read_to_string(&c.paths.bindings).unwrap(), custom);
+        std::fs::write(&c.paths.bindings, "Enabled=0\nEnabled=yes").unwrap();
+        assert!(options().is_empty());
+        std::fs::write(&c.paths.bindings, "Enabled=false").unwrap();
+        assert_eq!(options(), ["--controller-only=auto"]);
+        c.paths.bindings = base.join("wrong.txt");
+        std::fs::write(&c.paths.bindings, "Enabled=0").unwrap();
+        assert!(play_command(Path::new("helper"), &c, "id", base).is_err());
+    }
+
+    #[test]
     fn desktop_play_freezes_only_supported_options() {
         let mut config = Config::default();
-        config.paths.game_dir = "D:/Test Folder".into();
+        let dir = tempfile::tempdir().unwrap();
+        config.paths.game_dir = dir.path().join("Test Folder");
+        config.paths.data_dir = dir.path().join("data");
         let args = |c: &Config| {
-            play_command(Path::new("helper"), c, "id")
+            play_command(Path::new("helper"), c, "id", Path::new(""))
+                .unwrap()
                 .get_args()
                 .map(|v| v.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             args(&config),
-            ["play", "D:/Test Folder", "--desktop-stop", "id"]
+            [
+                "play",
+                config.paths.game_dir.to_str().unwrap(),
+                "--desktop-stop",
+                "id"
+            ]
         );
         config.launch.resolution = "1920x1080".into();
         config.launch.card_budget = Some(6144);

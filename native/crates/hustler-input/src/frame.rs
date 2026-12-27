@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 //! One frame's input, read as the frame begins.
 //!
 //! Pads, keys and mouse are read at one moment, on the thread that makes the frame, when the engine asks for the first of them
@@ -175,8 +176,12 @@ pub(crate) fn next() -> Keys {
     }
     xinput::read(&mut reader.pads);
     let now = reader.began.elapsed().as_micros() as u64;
-    let Pads { all, used } = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
+    let pads = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
     rumble::route(&reader.motors);
+    for_game(reader, window, out, pads)
+}
+
+fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, used }: Pads) -> Keys {
     *lock(&PADS_NOW) = all;
     if let Some(input) = used
         && !out
@@ -187,7 +192,16 @@ pub(crate) fn next() -> Keys {
     }
     let pad = reader.game_pad(out, all);
 
-    let down = if focused { keys::down() } else { Keys::default() };
+    // Disabling custom bindings alone still exposes raw keys and the fixed pad mapping.
+    if mnk::controller_only() {
+        if used.is_some() {
+            touched();
+        }
+        lock(&SHOWN).next(pad);
+        return Keys::default();
+    }
+
+    let down = if window.is_some() { keys::down() } else { Keys::default() };
     // (Fingers only: the script's presses are not in `used`, and those a scene makes come as messages of the window's.)
     if used.is_some() || !down.is_empty() {
         touched();
@@ -236,6 +250,29 @@ mod tests {
 
     fn frame(reader: &mut Reader, focused: bool, now: u64, reports: &[(u64, PadState)]) -> PadState {
         reader.pads(Mode::Auto, focused, now, |out| out.extend_from_slice(reports)).all
+    }
+
+    #[test]
+    fn controller_only_never_emulates_a_pad_or_types_into_the_game() {
+        let test = concat!(module_path!(), "::controller_only_never_emulates_a_pad_or_types_into_the_game");
+        if !crate::alone(test, &[("VODKA_NATIVE_CONTROLLER_ONLY", &"1"), ("LARP_MNK", &"0")]) {
+            return;
+        }
+        assert!(!mnk::enabled());
+        assert!(mnk::aim_settings().is_none());
+        let mut reader = Reader::new(None);
+        let mut read = |out, all, used| {
+            keys::press(b'W');
+            assert!(for_game(&mut reader, None, out, Pads { all, used }).is_empty());
+            shown().pad
+        };
+        assert_eq!(read(false, PadState::REST, None), PadState::REST);
+        assert_eq!(crate::pad::last_input(), None);
+        assert_eq!(read(false, PRESSED, Some(LastInput::PlayStationPad)), PRESSED);
+        assert_eq!(read(true, PRESSED, None), PadState::REST);
+        assert_eq!(pads_now(), PRESSED);
+        assert_eq!(read(false, PadState::REST, None), PadState::REST);
+        assert_eq!(crate::pad::last_input(), Some(LastInput::PlayStationPad));
     }
 
     #[test]

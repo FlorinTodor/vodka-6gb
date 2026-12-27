@@ -1,6 +1,7 @@
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 //! The keyboard and the mouse's buttons, read once a frame.
 //!
 //! Windows says at any moment what is down, and that is what a frame gets, read for that frame. A key pressed and let go between two frames
@@ -317,7 +318,7 @@ fn key(vk: u8, lparam: isize) -> u8 {
 /// The window's messages about keys. The buttons' go through [`crate::mnk`], which knows the clicks that are not the game's.
 pub(crate) fn window_message(message: u32, wparam: usize, lparam: isize) {
     match message {
-        wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN => {
+        wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN if !crate::mnk::controller_only() => {
             let vk = key(wparam as u8, lparam);
             if game_keys().has(vk) {
                 asked().known.insert(vk);

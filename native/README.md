@@ -38,6 +38,14 @@ On Windows with the matching optional package beside the launcher, finish setup,
 
 **Stop game** requests normal shutdown, including after an in-game restart. Wait for the game to close before starting another session. Stop also cancels the first-run prompt and reaches the interactive pipeline collector. During startup the request can wait for initialization or a compiler to finish. With a matching helper and runtime, the helper starts each replacement after the previous game exits and reports a failure from any launch in the chain. The waiting game also checks the last first-run collector if it restarts. Direct launches and older runtimes keep their original restart path. The helper can only report the initial exit status on that path. If Stop is unavailable, close the game window normally. Check the native play log for game errors. If the game never starts, verify the package version, the selected folder and native preparation.
 
+### Controller-only play
+
+In the desktop launcher, turn off **Keyboard and mouse**, save and start **Play native** again. Use a matching launcher, helper and freshly prepared runtime. The launcher reads the active bindings file once. It sends only the controller-only choice and the icon style. Xbox and PlayStation keep their icons. Auto follows the pad, as does a keyboard icon preference while the keyboard is off. Neither bindings file is rewritten by this option.
+
+For direct native `plan` or `play`, use `--controller-only` to keep native controller icons, or specify `--controller-only=auto`, `--controller-only=xbox` or `--controller-only=playstation`. The CLI never follows a bindings path from `--launcher-config`.
+
+Check that Enter and movement keys do nothing in the game before and after using a controller. The mouse should stay free and the settings, overlay and first-person shortcuts still work. Re-enable the desktop switch or omit the CLI flag and relaunch to restore the native input configuration, including its existing keyboard fallback when native bindings are disabled.
+
 ### Native shortcuts
 
 In the desktop launcher, save the active profile before **Play native**. Its settings menu, performance overlay and first-person shortcuts become the defaults for that launch. Native choices in **Picture** or the native `settings.ini` take priority. Selecting **default** returns to the launch default. Direct native launches use F10, F9 and F7 by default. The command-line `--launcher-config` option reads the launch configuration only. It does not read the desktop shortcut file.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Verify the final game status across supervised restarts.
 // VODKA Continued, 2026-12-27. Test saved settings and explicit overrides.
 // VODKA Continued, 2026-12-27. Check cache controls and inherited environment isolation.
@@ -300,6 +301,48 @@ fn runtime_gets_the_ordinary_game_drive_for_validation_and_play() {
         assert_eq!(env[OsStr::new("LARP_GAME_DIR")], Some(expected));
         assert_eq!(session.game, full);
     }
+}
+
+#[test]
+fn controller_only_is_explicit_and_only_for_play() {
+    let dir = Folder::new("controller-only");
+    let input = |cmd: Command| {
+        ["VODKA_NATIVE_CONTROLLER_ONLY", "LARP_MNK", "LARP_PROMPTS"].map(|name| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|s| s.to_owned()))
+        })
+    };
+    for action in ["plan", "play"] {
+        assert_eq!(
+            input(dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            [None, None, None]
+        );
+        for (arg, icons) in [
+            ("--controller-only", None),
+            ("--controller-only=auto", Some("auto")),
+            ("--controller-only=xbox", Some("xbox")),
+            ("--controller-only=playstation", Some("playstation")),
+        ] {
+            let session = dir.session(action, &[arg]).unwrap();
+            assert_eq!(
+                input(session.runtime(&dir.0, false)),
+                [Some("1".into()), Some("0".into()), icons.map(Into::into)]
+            );
+            assert_eq!(input(session.runtime(&dir.0, true)), [None, None, None]);
+            assert_eq!(input(session.tool("shadermaker.exe")), [None, None, None]);
+            assert!(dir.session(action, &[arg, "--controller-only"]).is_err());
+            assert!(dir.session("prepare", &[arg]).is_err());
+        }
+        for bad in [
+            "--controller-only=",
+            "--controller-only=keys",
+            "--controller-only=1",
+        ] {
+            assert!(dir.session(action, &[bad]).is_err());
+        }
+    }
+    assert!(isolated(OsStr::new("vodka_native_controller_only")));
 }
 
 #[test]

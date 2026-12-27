@@ -95,7 +95,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'renderer',
     label: 'Renderer',
-    description: 'Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet. Your saves are backed up before it starts.',
+    description: 'Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.',
     control: 'segmented',
     choices: [['normal', 'Normal'], ['native', 'Native']],
   },

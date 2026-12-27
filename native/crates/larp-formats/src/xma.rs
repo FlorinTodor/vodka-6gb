@@ -1311,20 +1311,16 @@ impl Decoder {
                 }
             }
             // Quantisation step (16-bit samples: 90 * 16 >> 4).
-            let mut quant_step = 90;
-            let mut step = b.signed(6);
-            quant_step += step;
+            let step = b.signed(6);
+            let mut quant_step = 90 + step;
             if step == -32 || step == 31 {
-                let negative = step == -32;
-                let mut quant = 0;
-                while b.pos + 5 < b.end {
-                    step = b.read(5) as i32;
-                    if step != 31 {
+                while b.pos + 5 <= b.end {
+                    let ext = b.read(5) as i32;
+                    quant_step += if step < 0 { -ext } else { ext };
+                    if ext < 31 {
                         break;
                     }
-                    quant += 31;
                 }
-                quant_step += if negative { -(quant + step) } else { quant + step };
             }
             if self.channels_for_cur_subframe == 1 {
                 self.ch[self.channel_indexes[0]].quant_step = quant_step;
@@ -1467,6 +1463,29 @@ fn to_i16(v: f32) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quant_step_uses_each_complete_extension_once() {
+        for (step, extensions, width, expected) in [
+            (0b100000u64, 1, 5, 57),
+            (31, (31 << 4) | 15, 9, 152),
+            (31, 0, 0, 121),
+            (0b100000, 0, 0, 58),
+            (31, (31 << 5) | 2, 10, 154),
+        ] {
+            // Fixed mono tile, zero gain, no trim, coefficients present.
+            let bits = LENGTH_BITS + 11 + 4 + 6 + width;
+            let header = (u64::from(bits) << 15) | (1 << 14) | 0b0010;
+            let frame = (((header << 6) | step) << width) | extensions;
+            let data = (frame << (64 - bits)).to_be_bytes();
+            let mut dec = Decoder::new(1, 48_000);
+            let mut out = Vec::new();
+            // The frame ends before scale factors, even for a complete step.
+            assert!(dec.decode(&data, bits as usize, &mut out).is_err());
+            assert_eq!(dec.ch[0].quant_step, expected, "step {step}, width {width}");
+            assert_eq!(out, vec![0; FRAME_SAMPLES]);
+        }
+    }
 
     #[test]
     fn frame_scratch_crosses_a_skipped_packet_and_reuses_capacity() {

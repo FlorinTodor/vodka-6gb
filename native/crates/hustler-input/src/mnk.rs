@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Match desktop key names, pitch edits and unsigned virtual keys.
+// Adapted from rdj415 via skuzadev (ed4f9fb6), skuzadev (ec6b44f7) and Kal0s-design (43a62742).
 // VODKA Continued, 2026-12-27. Keep the save failure test on the writer's staging path.
 // VODKA Continued, 2026-12-27. Protect the shared desktop file at startup.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
@@ -486,8 +488,8 @@ pub const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
-    ControlMeta { key: "AircraftPitchForward", aliases: &[], label: "Aircraft Pitch Forward", about: "Lower the nose. Bind both pitch directions to use forward/back for throttle.", default_text: "Shift" },
-    ControlMeta { key: "AircraftPitchBack", aliases: &[], label: "Aircraft Pitch Back", about: "Raise the nose. Clear either pitch direction to restore forward/back for pitch.", default_text: "Ctrl" },
+    ControlMeta { key: "AircraftPitchForward", aliases: &["AircraftPitchDown"], label: "Aircraft Pitch Forward", about: "Lower the nose. Bind both pitch directions to use forward/back for throttle.", default_text: "Shift" },
+    ControlMeta { key: "AircraftPitchBack", aliases: &["AircraftPitchUp"], label: "Aircraft Pitch Back", about: "Raise the nose. Clear either pitch direction to restore forward/back for pitch.", default_text: "Ctrl" },
     ControlMeta { key: "AircraftGear", aliases: &["aircraft_gear", "LandingGear"], label: "Aircraft Landing Gear (LS)", about: "Toggle landing gear while piloting. This key takes priority over Quick Throw.", default_text: "G" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
     ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
@@ -750,17 +752,21 @@ fn key(name: &str) -> Option<u8> {
         return Some(name.as_bytes()[0]);
     }
     if let Some(hex) = name.strip_prefix("0X") {
+        // The launcher rejects signs, even though from_str_radix accepts a leading plus.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         return u8::from_str_radix(hex, 16).ok().filter(|v| *v > 0 && *v < 255);
     }
     Some(match name.as_str() {
         "MOUSE1" | "LMB" | "LEFTMOUSE" => 1,
         "MOUSE2" | "RMB" | "RIGHTMOUSE" => 2,
         "MOUSE3" | "MMB" => 4,
-        "MOUSE4" | "XBUTTON1" => 5,
-        "MOUSE5" | "XBUTTON2" => 6,
+        "MOUSE4" | "MB4" | "XBUTTON1" => 5,
+        "MOUSE5" | "MB5" | "XBUTTON2" => 6,
         "WHEELUP" => WHEEL_UP,
         "WHEELDOWN" => WHEEL_DOWN,
-        "BACKSPACE" | "BACK" => 8,
+        "BACKSPACE" | "BKSP" | "BACK" => 8,
         "TAB" => 9,
         "ENTER" | "RETURN" => 13,
         "SHIFT" => 16,
@@ -876,6 +882,13 @@ pub fn vk_name(vk: u8) -> String {
     }
 }
 
+fn axis_index(name: &str) -> Option<usize> {
+    AXES.iter().position(|key| key.eq_ignore_ascii_case(name)).or_else(|| {
+        let control = CONTROLS.iter().find(|m| m.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name)))?;
+        AXES.iter().position(|&key| key == control.key)
+    })
+}
+
 fn upsert_ini_key(text: &str, key_name: &str, aliases: &[&str], value: &str) -> String {
     let matches_target = |k: &str| {
         k.eq_ignore_ascii_case(key_name) || aliases.iter().any(|a| k.eq_ignore_ascii_case(a))
@@ -901,10 +914,11 @@ fn upsert_ini_key(text: &str, key_name: &str, aliases: &[&str], value: &str) -> 
         out_lines.push(format!("{key_name} = {value}"));
         // F10 shows both defaults for files predating pitch controls. Keep
         // the other displayed key when writing the first explicit direction.
-        if let Some(direction) = AXES[10..].iter().position(|key| key.eq_ignore_ascii_case(key_name)) {
-            let counterpart = AXES[11 - direction];
+        if let Some(direction @ (10 | 11)) = axis_index(key_name) {
+            let other = if direction == 10 { 11 } else { 10 };
+            let counterpart = AXES[other];
             if !out_lines.iter().any(|line| {
-                line.split_once('=').is_some_and(|(lhs, _)| lhs.trim().eq_ignore_ascii_case(counterpart))
+                line.split_once('=').is_some_and(|(lhs, _)| axis_index(lhs.trim()) == Some(other))
             }) && let Some(meta) = CONTROLS.iter().find(|m| m.key == counterpart) {
                 out_lines.push(format!("{counterpart} = {}", meta.default_text));
             }
@@ -1238,7 +1252,7 @@ fn decode_bindings(file: &str) -> Decoded {
             }
             let target_is_sprint = out.eq_ignore_ascii_case("Sprint");
             let target_btn = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(out)).map(|(_, bit)| *bit);
-            let target_axis = AXES.iter().position(|s| s.eq_ignore_ascii_case(out));
+            let target_axis = axis_index(out);
             if !target_is_sprint && target_btn.is_none() && target_axis.is_none() {
                 tracing::warn!(line = i + 1, key = out, "bindings.ini: ignoring unknown key");
                 return Ok(());
@@ -1992,7 +2006,7 @@ pub fn format_binding(control_key: &str) -> String {
         let vks: Vec<u8> = b.buttons.iter().filter(|&&(_, bt)| bt == *bit).map(|&(vk, _)| vk).collect();
         return fmt_list(&vks);
     }
-    if let Some(idx) = AXES.iter().position(|n| n.eq_ignore_ascii_case(control_key)) {
+    if let Some(idx) = axis_index(control_key) {
         return fmt_list(&b.axes[idx]);
     }
     "(unknown)".to_owned()
@@ -2003,10 +2017,10 @@ pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String>
     if let Some(vk) = vk.filter(|&vk| keys::is_the_programs(vk)) {
         return Err(format!("{} is already used by a shortcut.", vk_name(vk)));
     }
-    let aliases = CONTROLS
+    let (control_key, aliases) = CONTROLS
         .iter()
-        .find(|m| m.key.eq_ignore_ascii_case(control_key))
-        .map_or(&[][..], |m| m.aliases);
+        .find(|m| m.key.eq_ignore_ascii_case(control_key) || m.aliases.iter().any(|a| a.eq_ignore_ascii_case(control_key)))
+        .map_or((control_key, &[][..]), |m| (m.key, m.aliases));
     let val = vk.map_or_else(|| "none".to_owned(), vk_name);
     mutate_key(control_key, aliases, &val)
 }
@@ -4811,6 +4825,68 @@ mod tests {
             b, |vk| key_held(keys, vk), keys, seat, false, false, ui, PadState::default(),
             0, [0.0; 2], GameplayControls::default(),
         )
+    }
+
+    #[test]
+    fn desktop_key_names_drive_buttons_and_prompts() {
+        use larp_core::pad::PadControl;
+
+        for (alias, label, vk) in [("mb4", "Mouse4", 5), ("MB5", "Mouse5", 6), ("Bksp", "Backspace", 8)] {
+            let b = parse_bindings(&format!("B = {alias}, R\nHorn = {alias}"), true).unwrap();
+            assert_eq!(vk_name(vk), label);
+            assert!(bound_keys_of(&b).contains(&(PadControl::B, vec![vk, b'R'])));
+            assert_eq!(flight_pad(&b, &[vk], Seat::None, UiMode::Menu).buttons, B);
+            assert_eq!(flight_pad(&b, &[vk], Seat::Driver, UiMode::None).buttons, LEFT_STICK);
+        }
+    }
+
+    #[test]
+    fn malformed_virtual_keys_cannot_claim_an_action() {
+        for name in ["MB6", "0x+41", "0X+1", "0x", "0x00", "0xff", "0x100", "0xＡ"] {
+            assert_eq!(key(name), None, "{name}");
+            assert!(parse_bindings(&format!("B = {name}"), true).is_err());
+        }
+        assert_eq!(key(" 0X4a "), Some(b'J'));
+    }
+
+    #[test]
+    fn legacy_pitch_names_preserve_custom_axes_and_explicit_unbinds() {
+        let b = parse_bindings("MoveUp = W\nAircraftPitchDown = Num8\naircraftpitchup = Num2", true).unwrap();
+        let fly = |vk| flight_pad(&b, &[vk], Seat::AircraftPilot, UiMode::None);
+        assert_eq!((fly(0x68).left_y, fly(0x62).left_y), (1.0, -1.0));
+        assert_eq!((fly(0xA0).left_y, fly(0xA2).left_y, fly(b'W').right_trigger), (0.0, 0.0, 1.0));
+
+        let partial = "MoveUp = W\r\nAircraftPitchUp = none\r\n";
+        let saved = upsert_ini_key(partial, "AircraftPitchForward", &[], "Num8");
+        assert_eq!(saved, format!("{partial}AircraftPitchForward = Num8\r\n"));
+        let b = parse_bindings(&saved, true).unwrap();
+        let fallback = flight_pad(&b, b"W", Seat::AircraftPilot, UiMode::None);
+        assert_eq!((fallback.left_y, fallback.right_trigger), (1.0, 0.0));
+    }
+
+    #[test]
+    fn live_edit_replaces_pitch_aliases_without_losing_other_keys() {
+        let this = concat!(module_path!(), "::live_edit_replaces_pitch_aliases_without_losing_other_keys");
+        let Some(path) = alone_with_bindings(this, true) else { return };
+        let ini = "# keep\r\nAircraftPitchDown = Num8\r\nAircraftPitchForward = Num9\r\nAircraftPitchUp = Num2\r\nB = MB5\r\n";
+        save_atomic(&path, ini).unwrap();
+        let start = Instant::now();
+        while format_binding("AircraftPitchForward") != "Num8, Num9" {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(format_binding("B"), "Mouse5");
+        assert_eq!(format_binding("AircraftPitchDown"), "Num8, Num9");
+        assert_eq!(text_of(&path).unwrap(), ini);
+        set_binding("AircraftPitchForward", Some(0x67)).unwrap();
+        assert_eq!(text_of(&path).unwrap(), "# keep\r\nAircraftPitchForward = Num7\r\nAircraftPitchUp = Num2\r\nB = MB5\r\n");
+        assert_eq!(load_bindings().unwrap().flight.pitch, [vec![0x67], vec![0x62]]);
+        set_binding("aircraftPitchUp", None).unwrap();
+        let saved = text_of(&path).unwrap();
+        assert!(!saved.contains("AircraftPitchUp"));
+        assert!(saved.contains("AircraftPitchBack = none"));
+        assert_eq!(format_binding("AircraftPitchBack"), "(unbound)");
+        assert!(parse(&saved).unwrap().axes[11].is_empty());
     }
 
     #[test]

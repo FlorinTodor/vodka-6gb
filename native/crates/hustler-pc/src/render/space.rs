@@ -1884,6 +1884,18 @@ impl Space {
         for (from, n) in runs.iter().take(60) {
             text += &format!("{:#x} {} KiB\n", from * GRANULE, n * GRANULE >> 10);
         }
+        drop(b);
+        if let Some(a) = self.arena.get() {
+            // What of the frames' data has anything but noughts in it: by the MiB, how many sixteenths.
+            // SAFETY: all of it is mapped for good. (That somebody writes meanwhile changes nothing here.)
+            let used = |g: u64| (0..GRANULE / 8).any(|n| unsafe { ((a.cpu + g * GRANULE) as *const u64).add(n as usize).read_volatile() } != 0);
+            let all: Vec<bool> = (0..a.len / GRANULE).map(used).collect();
+            let some = |of: &[bool]| of.iter().filter(|&&u| u).count() as u64 * GRANULE >> 20;
+            let (card, rest) = all.split_at((a.on_card / GRANULE) as usize);
+            text += &format!("frames' data: {} of {} MiB on the card were written ever, {} of {} MiB of the rest\n", some(card), a.on_card >> 20, some(rest), (a.len - a.on_card) >> 20);
+            text += &all.chunks(16).map(|c| c.iter().filter(|&&u| u).count().to_string()).collect::<Vec<_>>().join(" ");
+            text.push('\n');
+        }
         text
     }
 

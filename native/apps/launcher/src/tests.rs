@@ -585,3 +585,50 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
         }
     }
 }
+
+#[test]
+fn shader_progress_follows_the_active_launch_without_changing_preparation() {
+    let dir = Folder::new("shader-progress");
+    let path = dir.0.join("profile.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let flag = "--shader-progress";
+    let hidden = |cmd: Command| {
+        cmd.get_envs()
+            .any(|(k, v)| k == "LARP_HIDE_PIPELINE_BANNER" && v == Some(OsStr::new("1")))
+    };
+    for action in ["plan", "play"] {
+        let runtime = |args: &[&str]| dir.session(action, args).unwrap().runtime(&dir.0, false);
+        assert!(!hidden(runtime(&[])));
+        let text = r#"{"launch":{"hidePipelineBanner":true}}"#;
+        fs::write(&path, text).unwrap();
+        assert!(hidden(runtime(&config)));
+        let saved = dir.session(action, &config).unwrap();
+        assert!(!hidden(saved.runtime(&dir.0, true)));
+        assert!(!hidden(saved.tool("shadermaker.exe")));
+        for args in [
+            [config[0], config[1], flag, "shown"],
+            [flag, "shown", config[0], config[1]],
+        ] {
+            assert!(!hidden(runtime(&args)));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::write(
+            &path,
+            r#"{"profiles":{"other":{"launch":{"hidePipelineBanner":true}}},"launch":{}}"#,
+        )
+        .unwrap();
+        assert!(!hidden(runtime(&config)));
+        assert!(hidden(runtime(&[flag, "hidden"])));
+        fs::write(&path, r#"{"launch":{"hidePipelineBanner":"true"}}"#).unwrap();
+        assert!(dir.session(action, &config).is_err());
+        for invalid in [
+            &[flag][..],
+            &[flag, "yes"],
+            &[flag, "hidden", flag, "shown"],
+        ] {
+            assert!(dir.session(action, invalid).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &[flag, "hidden"]).is_err());
+    assert!(isolated(OsStr::new("larp_hide_pipeline_banner")));
+}

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
@@ -494,10 +495,11 @@ impl Pipelines {
 
     // The advisor samples off the renderer. A queue count must not lock
     // or traverse the signature cache as a full statistics report does.
-    pub(crate) fn waiting(&self) -> u64 {
+    pub(crate) fn progress(&self) -> (u64, u64) {
         let s = &*self.shared;
         let [made, failed, asked] = [&s.made, &s.failed, &s.asked].map(|n| n.load(Ordering::Acquire));
-        asked.saturating_sub(made + failed)
+        let finished = made + failed;
+        (finished, asked.saturating_sub(finished))
     }
 
     pub fn stats(&self) -> Stats {
@@ -1604,7 +1606,7 @@ pub(crate) mod tests {
         let c = pipelines.get(&described(V_CORNERS, None, Graphics { topology: TOPOLOGY_RECTANGLES, ..g }), false);
         assert!(Arc::ptr_eq(&a.plan, &c.plan) && !Arc::ptr_eq(&a, &c));
         assert_eq!((a.rectangles, c.rectangles), (Rectangles::No, Rectangles::GeometryStage));
-        assert_eq!(pipelines.waiting(), 4);
+        assert_eq!(pipelines.progress(), (0, 4));
         assert_eq!(pipelines.stats(), Stats { waiting: 4, signatures: 2, plans: 2, ..Stats::default() });
     }
 
@@ -1628,7 +1630,7 @@ pub(crate) mod tests {
         // Made once though it came twice.
         let stats = pipelines.stats();
         assert_eq!((stats.made, stats.failed, stats.waiting), (4, 0, 0));
-        assert_eq!(pipelines.waiting(), stats.waiting);
+        assert_eq!(pipelines.progress(), (stats.made + stats.failed, stats.waiting));
         assert!(ahead.iter().all(|m| m.state().is_some()) && lock(&pipelines.shared.queues).now.is_empty());
     }
 

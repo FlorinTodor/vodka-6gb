@@ -19,6 +19,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::core::HSTRING;
 
+// VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 pub(crate) const KEYS: [&str; 3] = ["menu_key", "panel_key", "first_person_key"];
 pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
 // Keep the original four bytes at the same offsets for older launchers
@@ -26,7 +27,8 @@ pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
 const PREFIX: usize = 4;
 const WITH_MODE: usize = PREFIX + 1;
 const WITH_APPEARANCE: usize = WITH_MODE + 3;
-const SIZE: usize = WITH_APPEARANCE + 1;
+const WITH_ALERTS: usize = WITH_APPEARANCE + 1;
+const SIZE: usize = WITH_ALERTS + 1;
 
 // Off, top-left and a missing value must stay distinct. The size and
 // opacity fields are whole percentages, not truncated fractional scales.
@@ -35,6 +37,7 @@ pub(crate) struct Defaults {
     pub(crate) keys: [u8; 3],
     pub(crate) mode: u8,
     pub(crate) alerts: u8,
+    pub(crate) hide_pipeline_banner: bool,
     pub(crate) position: u8,
     pub(crate) opacity: u8,
     pub(crate) scale: u8,
@@ -46,6 +49,7 @@ impl Default for Defaults {
             keys: [UNSET; 3],
             mode: UNSET,
             alerts: UNSET,
+            hide_pipeline_banner: false,
             position: UNSET,
             opacity: UNSET,
             scale: UNSET,
@@ -105,6 +109,7 @@ impl Channel {
             keys,
             mode,
             alerts,
+            hide_pipeline_banner,
             position,
             opacity,
             scale,
@@ -118,6 +123,7 @@ impl Channel {
                 // As with the overlay mode, zero is absent and one means Off.
                 bytes[WITH_APPEARANCE]
                     .store(if alerts <= 2 { alerts + 1 } else { 0 }, Ordering::Release);
+                bytes[WITH_ALERTS].store(u8::from(hide_pipeline_banner), Ordering::Release);
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -166,9 +172,15 @@ impl Channel {
 
     pub(crate) fn alerts(&self) -> Option<u8> {
         let byte = self
-            .with_bytes::<SIZE, _>(|b| b[WITH_APPEARANCE].load(Ordering::Acquire))
+            .with_bytes::<WITH_ALERTS, _>(|b| b[WITH_APPEARANCE].load(Ordering::Acquire))
             .ok()?;
         overlay_mode(byte)
+    }
+
+    pub(crate) fn hide_pipeline_banner(&self) -> bool {
+        self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_ALERTS].load(Ordering::Acquire))
+            .ok()
+            == Some(1)
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -220,6 +232,7 @@ mod tests {
             keys,
             mode: 2,
             alerts: 0,
+            hide_pipeline_banner: true,
             position: 0,
             opacity: 65,
             scale: 125,
@@ -232,6 +245,7 @@ mod tests {
             assert_eq!(game.read().unwrap()[..3], keys);
             assert_eq!(game.overlay(), Some(2));
             assert_eq!(game.alerts(), Some(0));
+            assert!(game.hide_pipeline_banner());
             assert_eq!(game.appearance(), [0, 65, 125]);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
@@ -243,6 +257,7 @@ mod tests {
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.appearance(), [UNSET; 3]);
         assert_eq!(game.alerts(), None);
+        assert!(!game.hide_pipeline_banner());
         assert_eq!(
             desktop
                 .with_bytes::<SIZE, _>(|b| b[5].load(Ordering::Acquire))

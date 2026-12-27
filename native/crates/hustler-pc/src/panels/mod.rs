@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Port the performance advisor and F11 from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Cycle the saved overlay on the panel thread.
@@ -16,6 +17,7 @@ mod load;
 mod menu;
 mod page;
 mod paint;
+mod progress;
 pub(crate) mod waiting;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
@@ -344,6 +346,7 @@ struct Panels {
     figures: u8,
     style: settings::Appearance,
     advisor: advisor::Advisor,
+    progress: progress::Progress,
     view: advisor::View,
     load: Option<Load>,
     next: Option<Instant>,
@@ -361,10 +364,16 @@ impl Panels {
     const FIGURES: Duration = Duration::from_millis(250);
 
     fn run(mut self, heard: &Receiver<Event>) {
+        let hidden = progress::hidden(
+            crate::start::desktop::keys().is_some_and(|keys| keys.hide_pipeline_banner()),
+            &std::env::var("LARP_HIDE_PIPELINE_BANNER").unwrap_or_default(),
+            &std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default(),
+        );
+        self.progress.start(hidden, render::pipeline_progress);
         loop {
             let event = if self.menu.is_some() {
                 heard.recv_timeout(Self::PADS)
-            } else if let Some(next) = self.next.into_iter().chain(self.advisor.deadline()).min() {
+            } else if let Some(next) = self.next.into_iter().chain(self.advisor.deadline()).chain(self.progress.next).min() {
                 heard.recv_timeout(next.saturating_duration_since(Instant::now()))
             } else {
                 heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -473,7 +482,14 @@ impl Panels {
         }
         let opacity_changed = before.opacity != self.style.opacity;
         menu_changed |= self.menu.is_some() && (opacity_changed || before.menu != self.style.menu);
-        let notice_changed = another || opacity_changed || menu != self.painted[0].is_some() || old.banner_changed(self.view);
+        let progress_changed = if picture.contains(&0) {
+            self.progress.next = None;
+            false
+        } else {
+            self.progress.tick(now, render::pipeline_progress)
+        };
+        let notice_changed = another || opacity_changed || menu != self.painted[0].is_some()
+            || old.banner_changed(self.view) || (!menu && progress_changed);
         let move_panel = notice_changed || before.position != self.style.position || before.scale != self.style.scale;
         let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && !notice_changed && figures == self.figures {
@@ -492,7 +508,7 @@ impl Panels {
         }
         if notice_changed {
             self.painted[2] = if menu { None } else {
-                self.view.notice().and_then(|page| self.paint(page, 1.0, Place::Panel(4)))
+                self.progress.notice(self.view.notice()).and_then(|page| self.paint(page, 1.0, Place::Panel(4)))
             };
         }
         // Only consume F11 for an actionable warning or a toggleable bar.

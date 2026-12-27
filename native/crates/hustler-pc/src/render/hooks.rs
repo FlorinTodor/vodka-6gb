@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! The engine's graphics functions, replaced (`docs/PC_RENDER.md`, "The engine's functions").
 //!
@@ -107,8 +108,8 @@ pub(crate) fn frame_cap() -> Option<u32> {
     STATE.get()?.device.frame_cap()
 }
 
-pub(super) fn pipelines_waiting() -> u64 {
-    STATE.get().map_or(0, |s| s.r.programs.waiting())
+pub(super) fn pipeline_progress() -> (u64, u64) {
+    STATE.get().map_or((0, 0), |s| s.r.programs.progress())
 }
 
 pub(super) fn pictures_given_up() -> u64 {

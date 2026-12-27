@@ -64,11 +64,19 @@ Auto waits five seconds for sustained VRAM, shared GPU memory or system commit p
 
 F11 dismisses Auto warnings until restart or toggles the Always bar. If F11 cycles the performance overlay, that shortcut takes priority. The settings menu keeps its own readout. A dismissed memory warning also disappears from the compact overlay. Only memory warnings appear in the compact readout. The full overlay keeps the current reading, including the effective frame limit during slower sequences. **Measuring** means there is no reliable limit to report yet. GPU load uses a single active NVIDIA adapter where available. Memory, frame cap and backlog readings work independently of that counter.
 
+### Shader progress bar
+
+In the desktop settings, choose **Shown** (default) or **Hidden** for **Shader progress bar** under **Overlays**. Save the active profile before **Play native**. The choice applies on the next launch, independently of performance alerts and the performance overlay. Use matching desktop and game builds. If the desktop mapping is unavailable or too old, progress defaults to Shown.
+
+In play, a bar appears for batches of ten or more pipeline jobs while work remains. It counts processed jobs, including failures and cache hits. New requests can increase the total. Opening settings temporarily hides the bar. F11 leaves shader progress unchanged, including when it is assigned to the overlay. Hiding the bar leaves compilation, the separate pre-play window and its **Play now** and close buttons unchanged.
+
+For one launch, pass `--shader-progress hidden` or `--shader-progress shown` to native `plan` or `play`. The option overrides `launch.hidePipelineBanner` from `--launcher-config` without editing the file.
+
 ### Desktop launch options
 
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.
 
-- With `--launcher-config` only the resolution, VRAM and streaming budgets, texture cache limit and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
+- With `--launcher-config` only the resolution, VRAM and streaming budgets, texture cache limit, shader progress choice and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
 - Native stays on Series X. The default resolution uses native `auto`. For a size outside the native list, add `--resolution auto` or choose a listed size. Preview the result with `plan`.
 - Other desktop settings, custom variables, paths, automatic crash tracking and inactive profiles stay separate. Preparation, the saved NVIDIA choice and driver permissions are unchanged.
 

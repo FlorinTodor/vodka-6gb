@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
@@ -161,7 +162,12 @@ pub fn contact_sheet(path: &std::path::Path) {
 
 /// How many of the engine's pipelines are asked for and not made yet.
 pub fn pipelines_waiting() -> u64 {
-    hooks::pipelines_waiting()
+    pipeline_progress().1
+}
+
+/// Jobs processed (including failures), and jobs still pending.
+pub(crate) fn pipeline_progress() -> (u64, u64) {
+    hooks::pipeline_progress()
 }
 
 /// How many bytes of the card's memory are in pictures that the engine gave up and that are not gone yet.

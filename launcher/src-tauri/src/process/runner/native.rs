@@ -1,5 +1,6 @@
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 use super::*;
 use crate::native_shortcuts::{Channel, Defaults, KEYS, UNSET};
 use crate::settings;
@@ -79,12 +80,21 @@ fn profile_defaults(data: &Path) -> Defaults {
         Some((def.choices[def.choice_index(value)?].value * unit).round() as u8)
     };
     Defaults {
+        hide_pipeline_banner: false,
         keys: KEYS.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
         mode: choice("perf_overlay", false, 1.0).unwrap_or(UNSET),
         alerts: choice("perf_alerts", false, 1.0).unwrap_or(UNSET),
         position: choice("panel_position", true, 1.0).unwrap_or(UNSET),
         opacity: choice("overlay_opacity", true, 100.0).unwrap_or(UNSET),
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
+    }
+}
+
+// This is a launch setting, independent of a missing or unreadable title INI.
+fn launch_defaults(saved: &Config) -> Defaults {
+    Defaults {
+        hide_pipeline_banner: saved.launch.hide_pipeline_banner,
+        ..profile_defaults(&saved.paths.data_dir)
     }
 }
 
@@ -119,8 +129,7 @@ impl Runner {
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         let (id, stop) = stop_event()?;
-        let defaults = profile_defaults(&saved.paths.data_dir);
-        let shortcuts = Channel::connect(&id, Some(defaults)).ok();
+        let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
@@ -254,6 +263,19 @@ mod tests {
         ] {
             assert_eq!(menu_label(key).as_deref(), Some(label));
         }
+    }
+
+    #[test]
+    fn shader_progress_uses_the_active_launch_even_without_title_settings() {
+        let mut saved = Config::default();
+        saved.paths.data_dir = "relative".into();
+        assert!(!launch_defaults(&saved).hide_pipeline_banner);
+        saved.launch.hide_pipeline_banner = true;
+        let frozen = launch_defaults(&saved);
+        saved.launch.hide_pipeline_banner = false;
+        assert!(frozen.hide_pipeline_banner);
+        assert!(!launch_defaults(&saved).hide_pipeline_banner);
+        assert_eq!(frozen.alerts, UNSET);
     }
 
     #[test]

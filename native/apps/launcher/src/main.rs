@@ -26,7 +26,7 @@ pub mod restart;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
 const DEFAULT_DSTORAGE_GB: u64 = 15;
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -41,6 +41,7 @@ enum Action {
     Play,
 }
 
+// VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 struct Session {
     action: Action,
     bin: PathBuf,
@@ -56,6 +57,7 @@ struct Session {
     warmup: bool,
     desktop_stop: Option<String>,
     dred: Option<&'static str>,
+    hide_pipeline_banner: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_gb: u64,
@@ -78,6 +80,7 @@ struct Launch {
     stream_budget: Option<u64>,
     dstorage_cache_gb: Option<u64>,
     gpu_crash_diagnostics: bool,
+    hide_pipeline_banner: bool,
 }
 
 impl Default for Launch {
@@ -88,6 +91,7 @@ impl Default for Launch {
             stream_budget: None,
             dstorage_cache_gb: None,
             gpu_crash_diagnostics: false,
+            hide_pipeline_banner: false,
         }
     }
 }
@@ -320,6 +324,7 @@ impl Session {
         let mut warmup = false;
         let mut desktop_stop = None;
         let mut dred = None;
+        let mut hide_pipeline_banner = None;
         let mut card_budget = None;
         let mut stream_budget = None;
         let mut dstorage_gb = None;
@@ -347,6 +352,15 @@ impl Session {
                 }
                 "--stream-budget" if stream_budget.is_none() && action != Action::Prepare => {
                     stream_budget = Some(number(args.next(), BUDGET_ERROR)?);
+                }
+                "--shader-progress"
+                    if hide_pipeline_banner.is_none() && action != Action::Prepare =>
+                {
+                    hide_pipeline_banner = Some(match args.next() {
+                        Some("shown") => false,
+                        Some("hidden") => true,
+                        _ => return Err(USAGE.into()),
+                    });
                 }
                 "--dred" if dred.is_none() && action != Action::Prepare => {
                     dred = Some(match args.next() {
@@ -414,6 +428,7 @@ impl Session {
             warmup,
             desktop_stop,
             dred,
+            hide_pipeline_banner: hide_pipeline_banner.unwrap_or(saved.hide_pipeline_banner),
             card_budget,
             stream_budget,
             dstorage_gb,
@@ -466,6 +481,9 @@ impl Session {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
         }
         if !check {
+            if self.hide_pipeline_banner {
+                cmd.env("LARP_HIDE_PIPELINE_BANNER", "1");
+            }
             for (key, budget) in [
                 ("LARP_CARD_BUDGET_MB", self.card_budget),
                 ("LARP_STREAM_BUDGET_MB", self.stream_budget),
@@ -610,6 +628,12 @@ impl Session {
             if let Some(mb) = self.stream_budget {
                 println!("Streaming target requested: {mb} MB");
             }
+            let progress = if self.hide_pipeline_banner {
+                "hidden"
+            } else {
+                "shown"
+            };
+            println!("In-game shader progress: {progress}");
             if let Some(mode) = self.dred {
                 let details = if mode == "1" { "full" } else { mode };
                 println!("GPU crash diagnostics requested: {details}");

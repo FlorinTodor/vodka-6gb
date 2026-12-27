@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
@@ -855,6 +856,21 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     Ok(info)
 }
 
+#[cfg(windows)]
+pub(crate) fn native_binaries() -> impl Iterator<Item = &'static str> {
+    NATIVE_FILES.into_iter().filter(|name| name.ends_with(".exe") || name.ends_with(".dll"))
+}
+
+#[cfg(any(windows, test))]
+fn can_fetch_native_version(version: &str) -> bool {
+    history::stable(&history::tag_of(version)).is_some()
+}
+
+#[cfg(windows)]
+pub(crate) fn can_fetch_native() -> bool {
+    can_fetch_native_version(CURRENT_VERSION)
+}
+
 /// Fetches the native renderer of this very version. Launchers up to 1.1.1 did
 /// not know its folder and left it out of the update.
 #[cfg(windows)]
@@ -895,6 +911,13 @@ fn native_files(archive: File) -> Result<Vec<(&'static str, Vec<u8>)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_repair_requires_a_stable_release() {
+        assert!(can_fetch_native_version("1.1.2"));
+        assert!(!can_fetch_native_version("1.1.2-native.3"));
+        assert!(!can_fetch_native_version("1.1.2-beta.3"));
+    }
+
     #[test]
     fn only_gtahub_can_supply_release_metadata_and_assets() {
         assert!(allowed_update_url(RELEASE_API));

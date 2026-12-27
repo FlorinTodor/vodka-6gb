@@ -6,6 +6,10 @@ The native implementation comes from [Hustler by CoinTosser and contributors](ht
 
 Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. Retain each file's own terms, including the GPL-3.0 notices where present. Use the common GPL version 3 terms for the combined work. This software comes without warranty. The title and separately obtained Microsoft and NVIDIA files have their own terms. They are excluded from this source and package.
 
+## VODKA Continued changes on 2026-12-28
+
+* Sinkleberg's [#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442) at [10467411](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/104674117e5b15f31b9d5e598d5de17836010d6e) checks the five program files, guards prerelease repair, enables learned warmup for full preparation and directs incorrect tool launches to the right executable. The integration retains #340's diagnostic, controller and budget arguments.
+
 ## VODKA Continued changes on 2026-12-27
 
 * Native renderer integration for [#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340) retains the original authors and commits. Sinkleberg contributed HDR and Ray Reconstruction ([#435](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/435), [#437](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/437)), AMD and Intel upscaling and frame generation ([#438](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/438), [#440](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/440)), reflections and shared settings ([#441](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/441)), Neural Rendering and Frame Warp ([#445](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/445), [#452](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/452)), sharpening and sampler bias ([#454](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/454), [#456](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/456)), Anti-Lag 2, VRAM limits and scene adjustments ([#457](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/457), [#458](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/458)).

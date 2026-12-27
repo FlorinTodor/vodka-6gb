@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 use super::*;
 
 #[cfg(windows)]
@@ -472,9 +473,8 @@ impl Runner {
         let kind = output.status.kind;
         #[cfg(windows)]
         if hosted::chosen(config, kind) {
-            let shown = std::cell::RefCell::new(&mut *output);
-            hosted::ensure_there(root, || {
-                shown.borrow_mut().message("Downloading the native renderer…");
+            hosted::ensure_there(root, crate::updater::can_fetch_native(), || {
+                output.message("Downloading the native renderer…");
                 crate::updater::fetch_native(root, &|_, _| {})
             })?;
             self.check_cancelled()?;

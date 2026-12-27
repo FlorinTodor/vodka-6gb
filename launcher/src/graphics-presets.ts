@@ -12,11 +12,11 @@ export type GraphicsPreset = {
 
 const profiles = [
   { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
+    hint: 'Highest FPS. Softer image, far fewer people and cars, distant things missing.' },
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    hint: 'Smooth FPS with clean visuals.' },
+    hint: 'Smooth FPS. Fewer people and cars, shorter view distance.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    hint: 'Best mix of sharpness and FPS.' },
+    hint: 'Sharp image. Slightly fewer people and cars, slightly shorter view distance.' },
   { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
     hint: 'Full draw distance, crowds, and sharp upscaling.' },
   { id: 'max-quality', label: 'Max Quality', mode: 'native', draw: '125%', density: '100%',

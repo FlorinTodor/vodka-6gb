@@ -229,7 +229,7 @@ impl LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "series-s".into(),
+            console: "series-x".into(),
             renderer: RENDERERS[0].into(),
             resizable_bar: true,
             resolution: DEFAULT.into(),
@@ -1364,6 +1364,16 @@ mod tests {
     }
 
     #[test]
+    fn series_x_is_the_default_for_new_players_only() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.console, "series-x");
+        // Up to 1.1.3 the default was Series S, saved without being asked for.
+        let saved = r#"{"activeProfile": "Default", "launch": {"console": "series-s"}}"#;
+        fs::write(dir.path().join("launcher-config.json"), saved).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.console, "series-s");
+    }
+
+    #[test]
     fn migrates_legacy_rt_off_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -1406,7 +1416,7 @@ mod tests {
         let loaded = Config::load(dir.path()).unwrap();
         loaded.validate().unwrap();
         assert_eq!(loaded.language, "auto");
-        assert_eq!(loaded.launch.console, "series-s");
+        assert_eq!(loaded.launch.console, "series-x");
         assert_eq!(loaded.launch.resolution, DEFAULT);
         assert_eq!(loaded.launch.prepare_mode, "full");
         assert_eq!(loaded.launch.dlss_preset, DEFAULT);

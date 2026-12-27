@@ -879,7 +879,7 @@ fn a_stop_during_the_checks_keeps_the_last_failed_attempt() {
         crate::diagnostics::report_for_tests(&Config::default(), temp.path(), &history)
     };
     let mut launch = Config::default().launch;
-    launch.console = "series-x".into();
+    launch.console = "series-s".into();
     {
         let mut history = runner.history.lock().unwrap();
         let first = history.begin(Kind::Play);
@@ -899,7 +899,7 @@ fn a_stop_during_the_checks_keeps_the_last_failed_attempt() {
     assert!(text.contains(", stopped from the launcher\n"));
     assert!(text.contains("Last failed attempt: #1 Play, "));
     assert!(text.contains("failed: The graphics driver stopped responding.\n"));
-    assert!(text.contains("  Launch settings: as current except console=\"series-x\"\n"));
+    assert!(text.contains("  Launch settings: as current except console=\"series-s\"\n"));
 
     // A real error before the process starts is still a failure.
     let operation = runner.reserve(Kind::Play).unwrap();

@@ -335,7 +335,12 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let hw = adapter(case["gpu"].as_str().unwrap(), case["gb"].as_f64().unwrap());
             let mut config = Config::default();
-            config.launch = serde_json::from_value(case["launch"].clone()).unwrap();
+            // The shared cases start from Series S, as the launcher's own tests do.
+            let mut launch = serde_json::json!({ "console": "series-s" });
+            for (key, value) in case["launch"].as_object().unwrap() {
+                launch[key.as_str()] = value.clone();
+            }
+            config.launch = serde_json::from_value(launch).unwrap();
             #[cfg(target_os = "linux")]
             config.linux.pins.clear();
             let settings = serde_json::from_value(case["settings"].clone()).unwrap();

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Native renderer, frame generation:** DLSS frame generation now works on RTX 20 and 30 cards, and 3x and 4x on RTX 40, with the MFG Unlocker or DLSS INT8 as in the normal renderer. Reflex stays on where a card is refused frame generation. By **ciborg900** ([#448](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/448), [#450](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/450)). Reported by **wolrkaiser** and **OBi** on Fluxer.
+- **Series X is the default console quality** for new installations and new default settings. If you already use Vodka Continued, your choice stays. Series S is still recommended for cards with up to 10 GB.
+- **Quality presets say what they remove:** Max FPS, Performance and Balanced show fewer people and cars and a shorter view distance. Only Quality and Max Quality show everything.
+
 ## 1.1.3 - A startup crash fixed, and repairs for the native renderer
 
 - **Native renderer, Radeon cards:** the launcher keeps it closed on all Radeon cards for now. On RX 7000 and 9000 the graphics card often stopped responding within a minute. To help us test it, set `LARP_NATIVE_RADEON=1` under custom environment variables.

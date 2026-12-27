@@ -114,6 +114,7 @@ fn fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
     let mut hw = hardware_fixture();
     hw.arch = "ampere".into();
     hw.vendor_id = Some(0x10de);
+    config.launch.console = "series-s".into();
     config.launch.dlss_preset = "M".into();
     let build = |config: &Config, hw: &hardware::Hardware| {
         report(config, temp.path(), &History::default(), 0, hw)
@@ -300,7 +301,7 @@ fn report_uses_validated_settings_and_verified_release_stamp_without_running_it(
         "Test GPU",
         "UMD 32.0.15.7216",
         "8192",
-        "series-s",
+        "series-x",
         "upscaler_mode",
         "native",
         "\"gameDisplay\":\"specific\"",
@@ -494,6 +495,7 @@ fn a_report_keeps_the_failed_attempt_and_its_choices_apart_from_later_ones() {
     );
 
     // B is stopped from the launcher as a Series S with TAA, mouse adjusted.
+    config.launch.console = "series-s".into();
     let b = history.begin(Kind::Play);
     history.snapshot(b, &config.launch, Some(&overrides("taa")));
     history.adjusted(b, "LARP_MOUSE_RAW_THREAD=0 (TrueKeys)");

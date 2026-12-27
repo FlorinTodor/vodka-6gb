@@ -48,6 +48,7 @@ Each line says where the change comes from. **This fork** marks our own work. A 
 ### New in 1.1.4 Beta 1
 
 - **Native renderer:** DLSS frame generation for RTX 20 and 30, up to 4x on RTX 40, and sharper textures with DLSS. Tested on an RTX 4070 SUPER only.
+- **NVIDIA:** a possible fix for the crash with DLSS frame generation.
 - **New players start on Series X** with the Quality preset. The other presets now say what they remove.
 - **Skipped shaders are loaded later** when Windows is short of memory.
 

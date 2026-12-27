@@ -2566,7 +2566,7 @@ export default {
   "Play native (Series X)": "네이티브로 플레이 (Series X)",
   "Native game running": "네이티브 게임 실행 중",
   "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "이번에는 런처에 저장된 키 설정을 사용합니다. 게임 내 변경 사항은 런처의 설정 파일에도 반영됩니다.",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut, overlay and controller stick settings override desktop defaults.": "준비된 Series X 패키지가 필요합니다. 네이티브 저장 데이터는 별도로 관리됩니다. 해상도, 메모리 예산, 텍스처 캐시와 수동으로 켠 GPU 진단 설정을 가져옵니다. 단축키, 오버레이, 컨트롤러 스틱은 네이티브 설정이 런처 기본값보다 우선합니다.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut, overlay and controller settings override desktop defaults.": "준비된 Series X 패키지가 필요합니다. 네이티브 저장 데이터는 별도로 관리됩니다. 해상도, 메모리 예산, 텍스처 캐시와 수동으로 켠 GPU 진단 설정을 가져옵니다. 단축키, 오버레이, 컨트롤러는 네이티브 설정이 런처 기본값보다 우선합니다.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "네이티브에서 지원하지 않는 해상도입니다. 기본값 또는 1920x1080을 선택하고 다시 시도하세요.",
   "Native play log {0} may be incomplete. Keep it private.": "네이티브 실행 로그 {0}이(가) 불완전할 수 있습니다. 공개하지 마세요.",
   "Native play log may be incomplete. Check free space and folder permissions.": "네이티브 실행 로그가 불완전할 수 있습니다. 여유 공간과 폴더 권한을 확인하세요.",

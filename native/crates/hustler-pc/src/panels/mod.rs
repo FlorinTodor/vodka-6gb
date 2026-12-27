@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Port the performance advisor and F11 from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
@@ -11,6 +12,7 @@
 //! A thread of its own has them. It hears the keys from the window, reads the pads while the menu is open, does what the player wants, and paints a
 //! panel anew when something on it has changed. The renderer asks with every picture what lies over it: a look at one number as long as nothing does.
 mod advisor;
+mod controller;
 mod controls;
 mod figures;
 mod load;
@@ -291,7 +293,7 @@ fn leaves() -> Vec<Leaf> {
     use larp_game::settings::Page;
     let all = settings::shown();
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
-    vec![leaf("Picture", Page::Picture), leaf("The engine's own", Page::Untested), controls::leaf()]
+    vec![leaf("Picture", Page::Picture), leaf("Engine", Page::Untested), controls::leaf(), controller::leaf()]
 }
 
 fn unavailable(why: render::Unavailable) -> (&'static str, &'static str) {
@@ -426,7 +428,14 @@ impl Panels {
                 acts.extend(menu.settle());
                 acts.push(Act::Close);
             }
+            let pad = hustler_input::pads_now();
+            let nav = self.pads.read(Pads::buttons(&pad), now);
+            let cancel = matches!(event, Some(Event::Key { vk: 0x1b, again: false }));
             match event {
+                _ if menu.capturing() => {}
+                Some(Event::Key { vk: 0x2e, again: false }) if !menu.listens() => {
+                    acts.extend(menu.resetting());
+                }
                 Some(Event::Key { vk, again }) if menu.listens() => {
                     if !again {
                         acts.extend(menu.heard(vk));
@@ -443,11 +452,17 @@ impl Panels {
             if menu.listens() {
                 acts.extend(mnk::take_rebind_mouse_vk().map(|vk| menu.heard(vk)).unwrap_or_default());
             }
-            if let Some(what) = self.pads.read(Pads::buttons(&hustler_input::pads_now()), now) {
+            if let Some(what) = nav && !menu.capturing() {
                 // (No button of a pad can be a key.)
                 let what = if menu.listens() { menu.heard(0x1b) } else { menu.act(what, now) };
                 acts.extend(what);
                 menu_changed = true;
+            }
+            if menu.capturing() {
+                self.pads.again = None;
+                let held = hustler_input::remap::held(&pad);
+                acts.extend(menu.capture(held, cancel || !open(), now));
+                menu_changed |= !menu.capturing();
             }
             acts.extend(menu.due(now));
             menu_changed |= !acts.is_empty();
@@ -603,6 +618,8 @@ fn done(menu: &mut Menu, act: Act) {
         Act::Set { key, to } if controls::has(key) => (key, controls::set(key, to)),
         Act::Set { key, to } => (key, settings::choose(key, to.checked_sub(1))),
         Act::Bind { key, to } => (key, controls::bind(key, to)),
+        Act::Pad { key, seat, button, at } => (key, settings::controller::bind(seat, button, at)),
+        Act::Told(key @ ("reset_pad" | "follow_pad")) => (key, settings::controller::reset(key == "follow_pad")),
         Act::Told(key) => (key, controls::told(key)),
     };
     if let Err(why) = &went {

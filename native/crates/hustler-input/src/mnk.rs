@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
@@ -2285,6 +2286,12 @@ pub fn set_native_actions_enabled(on: bool) -> Result<PathBuf, String> {
 
 pub fn aircraft_bumper_yaw_enabled() -> bool {
     load_bindings().is_some_and(|b| b.native_actions.aircraft_bumper_yaw)
+}
+
+/// Flight action rows must follow the same fallback as the physical pad.
+pub fn aircraft_pad_layout() -> (bool, bool) {
+    let yaw = native_actions_enabled() && aircraft_bumper_yaw_enabled() && crate::native_actions::aircraft_yaw_bound();
+    (yaw, yaw && crate::native_actions::aircraft_fire_ready())
 }
 
 pub fn set_aircraft_bumper_yaw_enabled(on: bool) -> Result<PathBuf, String> {

@@ -2574,7 +2574,7 @@ export default {
   "Play native (Series X)": "原生模式游玩 (Series X)",
   "Native game running": "原生游戏运行中",
   "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "本次使用启动器中保存的按键绑定。游戏内的修改也会更改启动器的按键文件。",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut, overlay and controller stick settings override desktop defaults.": "需要已准备好的 Series X 软件包。原生模式单独存档。沿用分辨率、内存预算、纹理缓存和手动启用的 GPU 诊断设置。快捷键、叠加层和手柄摇杆优先使用原生模式的设置。",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut, overlay and controller settings override desktop defaults.": "需要已准备好的 Series X 软件包。原生模式单独存档。沿用分辨率、内存预算、纹理缓存和手动启用的 GPU 诊断设置。快捷键、叠加层和手柄优先使用原生模式的设置。",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "原生模式不支持此分辨率。请选择默认值或 1920x1080 后重试。",
   "Native play log {0} may be incomplete. Keep it private.": "原生模式运行日志 {0} 可能不完整。请勿公开此日志。",
   "Native play log may be incomplete. Check free space and folder permissions.": "原生模式运行日志可能不完整。请检查可用空间和文件夹权限。",

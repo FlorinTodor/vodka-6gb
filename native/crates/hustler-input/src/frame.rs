@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
@@ -93,6 +94,7 @@ struct Reader {
     pads: [Option<PadState>; PADS],
     /// Host buttons after device selection, before combining the controllers.
     host_buttons: [u32; PADS],
+    remaps: crate::remap::Routing,
     aircraft: aircraft::Routing,
     /// What the PlayStation pads read, by their numbers.
     reports: Vec<(u64, PadState)>,
@@ -113,6 +115,7 @@ struct Pads {
     all: PadState,
     /// The scripted first slot, if still selected after device routing.
     scripted: Option<PadState>,
+    mode: playstation::Mode,
     used: Option<LastInput>,
 }
 
@@ -124,6 +127,7 @@ impl Reader {
             auto: AutoHid::default(),
             pads: [None; PADS],
             host_buttons: [0; PADS],
+            remaps: crate::remap::Routing::default(),
             aircraft: aircraft::Routing::default(),
             reports: Vec::new(),
             motors: Vec::new(),
@@ -156,7 +160,7 @@ impl Reader {
         let hid = self.reports.iter().map(|&(_, pad)| pad).reduce(|all, pad| merged(&[Some(all), Some(pad)]));
         let used = select_host_pads(mode, &mut pads, active, hid);
         self.host_buttons = pads.map(|pad| pad.map_or(0, |p| p.buttons));
-        Pads { all: joined_input(mode, &pads, hid), scripted: self.script.as_ref().and(pads[0]), used }
+        Pads { all: joined_input(mode, &pads, hid), scripted: self.script.as_ref().and(pads[0]), mode, used }
     }
 
     /// The game's part of what the pads read, nothing while something of ours has the input (`out`).
@@ -194,7 +198,7 @@ pub(crate) fn next() -> Keys {
     for_game(reader, window, out, pads)
 }
 
-fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, scripted, used }: Pads) -> Keys {
+fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, scripted, mode, used }: Pads) -> Keys {
     *lock(&PADS_NOW) = all;
     if let Some(input) = used
         && !out
@@ -204,6 +208,27 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         reader.pad_used = true;
     }
     let mut pad = reader.game_pad(out, all);
+    // Selection and F10 see the original readings. Route the physical
+    // devices individually before flight actions and keyboard emulation.
+    if out || reader.remaps.active() {
+        let masked = all.buttons & !pad.buttons;
+        let mut hosts = reader.pads;
+        let native = mode == playstation::Mode::Native && !reader.reports.is_empty();
+        if window.is_none() || native {
+            hosts.fill(None);
+        }
+        reader.remaps.route(&mut hosts, &mut reader.reports, masked, out);
+        if !out {
+            reader.host_buttons = hosts.map(|p| p.map_or(0, |v| v.buttons));
+            if let Some(script) = &reader.script && !native {
+                let mut state = script.over(hosts[0].unwrap_or_default());
+                state.buttons = hosts[0].map_or(0, |p| p.buttons) | (state.buttons & !masked);
+                hosts[0] = Some(state);
+            }
+            let hid = reader.reports.iter().map(|&(_, p)| p).reduce(|a, b| merged(&[Some(a), Some(b)]));
+            pad = joined_input(mode, &hosts, hid);
+        }
+    }
     // F10, activity and mouse handoff all see full travel. Shape only the
     // selected physical axes, before any keyboard or mouse axes replace them.
     let physical = window.and(reader.pads[0]);
@@ -293,7 +318,7 @@ mod tests {
         let mut reader = Reader::new(None);
         let mut read = |out, all, used| {
             keys::press(b'W');
-            assert!(for_game(&mut reader, None, out, Pads { all, scripted: None, used }).is_empty());
+            assert!(for_game(&mut reader, None, out, Pads { all, scripted: None, mode: Mode::Auto, used }).is_empty());
             shown().pad
         };
         assert_eq!(read(false, PadState::REST, None), PadState::REST);

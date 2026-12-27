@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 //! Controllers, keyboard and mouse of a PC, for the game's own engine.
@@ -22,6 +23,7 @@ pub mod mnk;
 mod mouselook;
 mod native_actions;
 pub mod pad;
+pub mod remap;
 mod playstation;
 #[cfg(test)]
 mod program_tests;

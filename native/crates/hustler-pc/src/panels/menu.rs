@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Clear only the failed overlay save on a successful retry.
 // VODKA Continued, 2026-12-26. Keep the selected multiplier separate from DLSS-G output.
@@ -20,6 +21,7 @@ pub(super) enum Is {
     One { of: Vec<String>, at: usize },
     /// A key, or a button of the mouse.
     Key(String),
+    Pad { seat: Option<usize>, button: usize, value: String },
     /// It does something when it is told to.
     Does,
     /// An environment variable says it.
@@ -65,6 +67,7 @@ pub(super) enum Act {
     Set { key: &'static str, to: usize },
     /// A control gets a key; none: it has none any more.
     Bind { key: &'static str, to: Option<u8> },
+    Pad { key: &'static str, seat: Option<usize>, button: usize, at: usize },
     /// An [`Is::Does`] was told to.
     Told(&'static str),
     /// The next key is for a control, whatever it is; or not any more.
@@ -81,6 +84,14 @@ enum Notice {
     Failed(&'static str),
 }
 
+struct Capture {
+    key: &'static str,
+    seat: Option<usize>,
+    button: usize,
+    deadline: Instant,
+    ignored: Option<u16>,
+}
+
 pub(super) struct Menu {
     leaves: Vec<Leaf>,
     leaf: usize,
@@ -89,6 +100,7 @@ pub(super) struct Menu {
     /// The item the player is at has got another value, and nobody knows of it yet: since when.
     changed: Option<Instant>,
     listening: bool,
+    capture: Option<Capture>,
     /// What there is to say of the last change, and whether it went wrong.
     said: Option<(String, Notice)>,
     generation: Option<Generation>,
@@ -98,7 +110,7 @@ pub(super) struct Menu {
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = vec![(0, 0); leaves.len()];
-        Menu { leaves, leaf: 0, places, changed: None, listening: false, said: None, generation: None, next_generation: None }
+        Menu { leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, generation: None, next_generation: None }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -156,6 +168,42 @@ impl Menu {
     /// The next key is for a control.
     pub(super) fn listens(&self) -> bool {
         self.listening
+    }
+
+    pub(super) fn resetting(&mut self) -> Option<Act> {
+        let item = self.item()?;
+        let Is::Pad { seat, button, .. } = item.is else { return None };
+        Some(Act::Pad { key: item.key, seat, button, at: button })
+    }
+
+    pub(super) fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Ignore the confirming press and anything already down when it lifts.
+    /// The next button counts, including B. Escape and timeout never save.
+    pub(super) fn capture(&mut self, held: u16, cancel: bool, now: Instant) -> Option<Act> {
+        let c = self.capture.as_mut()?;
+        if cancel || now >= c.deadline {
+            self.capture = None;
+            self.said = Some(("Rebind cancelled.".into(), Notice::Good));
+            return None;
+        }
+        let Some(ignored) = &mut c.ignored else {
+            if held & 1 == 0 {
+                c.ignored = Some(held);
+            }
+            return None;
+        };
+        *ignored &= held;
+        let fresh = held & !*ignored;
+        if fresh == 0 {
+            return None;
+        }
+        let capture = self.capture.take()?;
+        Some(Act::Pad {
+            key: capture.key, seat: capture.seat, button: capture.button, at: fresh.trailing_zeros() as usize,
+        })
     }
 
     fn item(&mut self) -> Option<&mut Item> {
@@ -219,6 +267,12 @@ impl Menu {
                 self.changed = Some(now);
                 None
             }
+            Is::Pad { seat, button, .. } if what == Do::Enter => {
+                self.capture = Some(Capture {
+                    key, seat: *seat, button: *button, deadline: now + Duration::from_secs(5), ignored: None,
+                });
+                None
+            }
             Is::Key(_) if what == Do::Enter => {
                 self.listening = true;
                 Some(Act::Listen(true))
@@ -229,7 +283,7 @@ impl Menu {
                 self.said = Some((said, Notice::Warning));
                 None
             }
-            Is::Key(_) | Is::Does | Is::Unavailable(_) => None,
+            Is::Pad { .. } | Is::Key(_) | Is::Does | Is::Unavailable(_) => None,
         }
     }
 
@@ -282,10 +336,11 @@ impl Menu {
             let label = How::of(if this { TEXT } else { QUIET });
             p.words([MARGIN, y], [24.0, HIGH], item.label, if this { label.bold() } else { label });
             let (value, colour) = match &item.is {
+                _ if this && self.capturing() => ("Press a pad button".into(), WARN),
                 _ if this && self.listening => ("press a key or a mouse button".into(), WARN),
                 // (What nobody chose stands back.)
                 Is::One { of, at } => (of.get(*at).cloned().unwrap_or_default(), if *at == 0 { QUIET } else { VALUE }),
-                Is::Key(key) => (key.clone(), VALUE),
+                Is::Pad { value: key, .. } | Is::Key(key) => (key.clone(), VALUE),
                 Is::Does => ("Enter".into(), QUIET),
                 Is::Fixed { value, .. } => (value.clone(), QUIET),
                 Is::Unavailable(reason) => (reason.to_string(), WARN),
@@ -327,6 +382,8 @@ impl Menu {
         let y = p.more(2.0);
         p.fill([0.0, y], [WIDTH, 2.0], HEAD);
         let keys = match item.map(|i| &i.is) {
+            _ if self.capturing() => "Press a controller button within 5 seconds      Esc  cancel",
+            Some(Is::Pad { .. }) => "Enter / A  change      Delete  reset      Tab  next page      Esc  close",
             _ if self.listening => "Esc  as it was      Delete  no key",
             Some(Is::Unavailable(_) | Is::Fixed { .. }) => "Up/Down  move      Tab  next page      Esc  close",
             Some(Is::Key(_)) => "Up/Down  move      Enter  another key      Tab  next page      Esc  close",
@@ -443,6 +500,28 @@ mod tests {
         m.renew(Vec::new());
         assert!(m.item().is_none() && m.act(Do::Down, t).is_empty() && m.act(Do::Right, t).is_empty());
         m.page();
+    }
+
+    #[test]
+    fn pad_capture_waits_for_confirm_and_ignores_holds_then_accepts_cancel_button() {
+        let row = item("Jump", Is::Pad { seat: Some(0), button: 2, value: "Square".into() });
+        let mut m = Menu::new(vec![Leaf { name: "Controller", items: vec![row] }]);
+        let t = Instant::now();
+        let bind = |at| Act::Pad { key: "Jump", seat: Some(0), button: 2, at };
+        assert_eq!(m.resetting(), Some(bind(2)));
+        assert!(m.act(Do::Enter, t).is_empty());
+        for held in [1, 5, 4, 4] {
+            assert_eq!(m.capture(held, false, t), None);
+            assert!(m.capturing());
+        }
+        assert_eq!(m.capture(6, false, t), Some(bind(1)));
+        assert!(!m.capturing());
+        for (cancel, time) in [(true, t), (false, t + Duration::from_secs(5))] {
+            m.act(Do::Enter, t);
+            assert_eq!(m.capture(0, false, t), None);
+            assert_eq!(m.capture(1, cancel, time), None);
+            assert!(!m.capturing());
+        }
     }
 
     #[test]

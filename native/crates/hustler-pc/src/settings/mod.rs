@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Apply desktop overlay preferences and preserve legacy corners.
@@ -15,6 +16,7 @@
 //! The file is the player's: a key is only ever replaced in its line, when the player changes it here. An environment variable that says the same
 //! wins over it.
 mod before;
+pub(crate) mod controller;
 mod file;
 
 use std::path::{Path, PathBuf};
@@ -85,6 +87,7 @@ impl Opt {
 }
 
 struct State {
+    buttons: controller::Buttons,
     path: PathBuf,
     /// Why nothing of what stands in the file counts.
     unread: Option<String>,
@@ -96,6 +99,7 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static SAVE: Mutex<()> = Mutex::new(());
 
 fn state() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -185,6 +189,9 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     for e in file.entries() {
         let at = format!("{} line {}", path.display(), e.line);
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+            if controller::known(e.key) {
+                continue;
+            }
             if before::says(e.key, e.value) == before::Says::Unknown {
                 tracing::warn!("settings: {at}: nobody knows `{}`", e.key);
             }
@@ -284,8 +291,7 @@ fn write(path: &Path, before: Option<&str>, text: &str) -> std::io::Result<()> {
 /// Writes what is chosen for one option into the file. One after the other, and each what is chosen by then: of two changes in quick succession the last
 /// one stands there.
 fn keep_chosen(path: &Path, of: &'static Setting) -> Result<(), String> {
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
     let pick = state().as_ref().and_then(|s| s.opts.iter().find(|o| o.def.key == of.key)?.pick);
     let kept = keep(path, of, pick.map_or("default", |i| of.choices[i].text));
     kept.map_err(|e| format!("it counts until the game ends; it is not kept: {e}"))
@@ -345,7 +351,9 @@ pub fn load(path: PathBuf) {
     let [now, later] = [now, later].map(|some| some.into_iter().filter_map(|o| Some((o.def.key, o.text(o.value()?)))).collect::<Vec<_>>());
     crate::session::settings(&path, &now, &later, opts.len());
     opts.iter().for_each(tell);
-    *state() = Some(State { path, unread, opts, output: None, changed: Vec::new() });
+    let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
+    buttons.publish();
+    *state() = Some(State { buttons, path, unread, opts, output: None, changed: Vec::new() });
 }
 
 /// What the player should know of the file.
@@ -1348,7 +1356,7 @@ mod tests {
                 b.put(0x638, Kind::Bool, 0.0);
             };
             fill();
-            let mut s = State { path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\ngrass_lod = default\n"), output: None, changed: Vec::new() };
+            let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\ngrass_lod = default\n"), output: None, changed: Vec::new() };
             opt(&mut s.opts, "draw_scale").env = Some(0.5);
             let said = applying(&mut s, b).unwrap();
             assert!(said.contains("frame_rate = 60 (it had 30)") && said.contains("the picture is 1920x1080"), "{said}");
@@ -1366,7 +1374,7 @@ mod tests {
             near(b.get(lod.0, lod.1), 0.5);
             assert_eq!(b.get(height_at, Kind::U32), 1080.0);
             // As large as the interface's picture: it needs none.
-            let mut s = State { path: PathBuf::new(), unread: None, opts: opts(""), output: None, changed: Vec::new() };
+            let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts(""), output: None, changed: Vec::new() };
             b.put(width_at, Kind::U32, 3840.0);
             b.put(height_at, Kind::U32, 2160.0);
             assert!(applying(&mut s, b).unwrap().ends_with("the picture is 3840x2160"));
@@ -1389,7 +1397,7 @@ mod tests {
         put("frame_rate", 30.0);
         put("lod_scale", 1.0);
         put("small_cull_threshold", 1.0);
-        let mut s = State { path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\n"), output: Some((2560, 1440)), changed: Vec::new() };
+        let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\n"), output: Some((2560, 1440)), changed: Vec::new() };
         // SAFETY: as above.
         let turn = |s: &mut State| unsafe { changing(s, block) };
         // (What the engine had by itself is known from its first settings.)

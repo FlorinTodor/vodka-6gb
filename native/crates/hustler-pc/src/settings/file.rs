@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 //! The settings file: an ini of `key = value` lines under `[section]`
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
 //! changed from the menu replaces only the value and every comment stays.
@@ -75,6 +76,10 @@ impl File {
     /// Update the last occurrence in place. Append missing keys to their
     /// section and missing sections to the end of the file.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
+        self.set_in(key, value, section(page));
+    }
+
+    pub(super) fn set_in(&mut self, key: &str, value: &str, section: &str) {
         for line in self.lines.iter_mut().rev() {
             if let Some((k, range)) = entry(line)
                 && k == key
@@ -88,7 +93,7 @@ impl File {
             }
         }
         let line = format!("{key} = {value}");
-        let header = format!("[{}]", section(page));
+        let header = format!("[{section}]");
         match self.lines.iter().position(|l| l.trim() == header) {
             Some(start) => {
                 // After the section's last entry, or its header.

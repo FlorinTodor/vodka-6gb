@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 //! Vehicle seat detection, camera auto-center hold (`auto` / `off` / `on`),
 //! and Cinematic Camera detection for mouse and keyboard on retail build
@@ -399,9 +400,17 @@ pub(crate) fn in_world() -> bool {
 
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
 pub fn seat() -> Seat {
+    seat_at(BASE.load(Ordering::Acquire))
+}
+
+/// Controller-only mode has the checked image but no keyboard driving hooks.
+pub(crate) fn controller_seat() -> Seat {
+    seat_at(crate::HOST.get().map_or(0, |host| host.image.base()))
+}
+
+fn seat_at(base: usize) -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);
-    let base = BASE.load(Ordering::Acquire);
     let (seat, veh_type, wheelchair) = if base == 0 || !in_play(base) {
         (Seat::None, None, false)
     } else {

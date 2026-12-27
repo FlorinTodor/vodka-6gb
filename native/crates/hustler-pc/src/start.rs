@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Keep the optional texture cache from blocking startup.
 // VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
@@ -99,6 +100,24 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|text| !text.trim().is_empty())
 }
 
+/// The texture cache is optional, even if creating its directory fails before the store can open it.
+fn texture_cache(gigabytes: u64, make: impl FnOnce() -> Result<PathBuf, String>) -> Option<(PathBuf, u64)> {
+    if gigabytes == 0 {
+        tracing::info!("files: DirectStorage texture disk cache disabled");
+        return None;
+    }
+    match make() {
+        Ok(folder) => {
+            tracing::info!("files: DirectStorage texture disk cache limit requested: {gigabytes} GiB");
+            Some((folder, gigabytes.saturating_mul(1 << 30)))
+        }
+        Err(why) => {
+            tracing::warn!("files: textures will be unpacked each time, the cache directory is unavailable: {why}");
+            None
+        }
+    }
+}
+
 /// The game as the system is told of it.
 fn game(at: &Folders) -> Result<Game, String> {
     // The engine has its settings for two consoles, and asks which of them it is on: the larger one's are the usual, `LARP_CONSOLE=series-s` asks for
@@ -112,7 +131,7 @@ fn game(at: &Folders) -> Result<Game, String> {
         id: title::ID,
         folder: at.game.clone(),
         temporary: at.kept("temp")?,
-        unpacked: if gigabytes == 0 { None } else { Some((at.made("dstorage")?, gigabytes.saturating_mul(1 << 30))) },
+        unpacked: texture_cache(gigabytes, || at.made("dstorage")),
         saves: at.kept("saves")?,
         storage: at.kept("storage")?,
         storage_bytes: title::STORAGE_BYTES,
@@ -237,6 +256,15 @@ fn crashes(at: &Folders, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_cache_is_optional_and_uses_binary_units() {
+        assert_eq!(texture_cache(0, || panic!("disabled cache accessed")), None);
+        assert_eq!(texture_cache(4, || Err("read-only".into())), None);
+        for gb in [1, 15, 16, u64::MAX >> 30] {
+            assert_eq!(texture_cache(gb, || Ok("cache".into())), Some(("cache".into(), gb << 30)));
+        }
+    }
 
     #[test]
     fn an_error_is_said_with_its_causes() {

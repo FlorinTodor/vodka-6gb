@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Check a smaller launch limit preserves valid texture records.
 use super::super::files::tests::{Folder, bytes};
 use super::*;
 
@@ -44,6 +45,24 @@ fn what_is_kept_is_there_the_next_time() {
     // No more than it may have.
     store.write(&[new(5, 900_000), new(6, 100_000)]).unwrap();
     assert!(there(&store, 5, 900_000) && !there(&store, 6, 100_000));
+}
+
+#[test]
+fn a_lower_limit_preserves_existing_textures_and_stops_growth() {
+    let folder = Folder::new("lower-limit");
+    let files = || ["data.bin", "index.bin"].map(|name| std::fs::read(folder.0.join(name)).unwrap());
+    Store::open(&folder.0, 8192).unwrap().write(&[new(1, 2048)]).unwrap();
+    let saved = files();
+    {
+        let store = Store::open(&folder.0, 1024).unwrap();
+        assert!(there(&store, 1, 2048));
+        store.write(&[new(2, 64)]).unwrap();
+        assert!(!there(&store, 2, 64));
+    }
+    assert_eq!(files(), saved);
+    let store = Store::open(&folder.0, 8192).unwrap();
+    store.write(&[new(2, 64)]).unwrap();
+    assert!(there(&store, 1, 2048) && there(&store, 2, 64));
 }
 
 /// However the last run ended, what was whole is there, and what comes next is whole.

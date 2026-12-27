@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Verify cache requests across native launches.
 # VODKA Continued, 2026-12-27. Check the prepared launcher passes memory budgets only to the game.
 # VODKA Continued, 2026-12-26. Check opt-in crash details across child processes.
 # VODKA Continued, 2026-12-26. Verify NVIDIA selection through the launcher.
@@ -51,6 +52,8 @@ assert "LARP_PC_RENDER_SWAP" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
 playing = action == "-skipToIIS" and "VODKA_NATIVE_VALIDATE" not in os.environ
 assert os.environ.get("LARP_D3D12_DRED") == (os.environ.get("EXPECT_DRED") if playing else None)
+cache = os.environ.get("EXPECT_CACHE_GB", "15") if playing else "15"
+assert os.environ.get("LARP_DSTORAGE_CACHE_GB") == (cache if action == "-skipToIIS" else None)
 for kind in ("CARD", "STREAM"):
     expected = os.environ.get(f"EXPECT_{kind}_MB") if playing else None
     assert os.environ.get(f"LARP_{kind}_BUDGET_MB") == expected
@@ -110,7 +113,7 @@ class Launch(unittest.TestCase):
                     [exe, action, game, *flags],
                     env=dict(os.environ, LOCALAPPDATA=str(base), LARP_PC_RENDER_SWAP="leak",
                              HUSTLER_AFTER="leak", LARP_D3D12_DRED="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
-                             LARP_CARD_BUDGET_MB="9999", LARP_STREAM_BUDGET_MB="9999",
+                             LARP_DSTORAGE_CACHE_GB="9999", LARP_CARD_BUDGET_MB="9999", LARP_STREAM_BUDGET_MB="9999",
                              VODKA_NATIVE_ALLOW_PROFILE="1", **env),
                     capture_output=True, text=True, timeout=20,
                 )
@@ -121,6 +124,10 @@ class Launch(unittest.TestCase):
             self.assertNotIn(details, run("plan"))
             for mode in ("full", "faults"):
                 self.assertIn(f"{details}: {mode}", run("plan", "--dred", mode))
+            cache = "--dstorage-cache-gb"
+            self.assertIn("texture disk cache limit: 15 GiB", run("plan"))
+            self.assertIn("texture disk cache: off", run("plan", cache, "0"))
+            self.assertIn("texture disk cache limit: 4 GiB", run("plan", cache, "4"))
             budgets = ("--card-budget", "6144", "--stream-budget", "2048")
             preview = run("plan", *budgets)
             self.assertIn("VRAM budget cap requested: 6144 MB", preview)
@@ -133,8 +140,8 @@ class Launch(unittest.TestCase):
             for step in ("pc-program", "stage", "make", "check", "-skipToIIS"):
                 run("prepare", success=False, FAIL=step)
                 self.assertEqual((root / "current").read_text(), first)
-            run("play", "--resolution", "1920x1080", "--dred", "faults", *budgets,
-                EXPECT_DRED="faults", EXPECT_CARD_MB="6144", EXPECT_STREAM_MB="2048")
+            run("play", "--resolution", "1920x1080", "--dred", "faults", *budgets, cache, "0",
+                EXPECT_CACHE_GB="0", EXPECT_DRED="faults", EXPECT_CARD_MB="6144", EXPECT_STREAM_MB="2048")
             run("play", success=False, CARD="card2")
             run("play", success=False, ADAPTER="invalid")
             run("play", success=False, FAIL="has")
@@ -154,7 +161,7 @@ class Launch(unittest.TestCase):
             run("play", EXPECT_NVIDIA="1")
             self.assertIn("NVIDIA features requested: true", run("plan"))
             self.assertIn("NVIDIA features requested: false", run("plan", "--no-nvidia"))
-            run("play", "--no-nvidia", "--dred", "full", EXPECT_DRED="1")
+            run("play", "--no-nvidia", "--dred", "full", cache, "4", EXPECT_DRED="1", EXPECT_CACHE_GB="4")
             run("play", "--allow-nvidia-profile", success=False)
             run("play", "--no-nvidia", success=False, FAIL="nvidia")
             run("play", success=False, FAIL="nvidia", EXPECT_NVIDIA="1")

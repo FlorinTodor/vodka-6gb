@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Check cache controls and inherited environment isolation.
 // VODKA Continued, 2026-12-27. Check memory overrides and isolation.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
@@ -337,5 +338,40 @@ fn memory_budgets_are_explicit_and_runtime_only() {
         let plain = dir.session(action, &[]).unwrap();
         assert_eq!(values(&plain.runtime(&dir.0, false)), [None, None]);
         assert_eq!(plain.packages(), session.packages());
+    }
+}
+
+#[test]
+fn texture_cache_limit_only_applies_to_play() {
+    let dir = Folder::new("texture-cache");
+    let flag = "--dstorage-cache-gb";
+    let limit = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == "LARP_DSTORAGE_CACHE_GB")
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    assert!(dir.session("prepare", &[flag, "0"]).is_err());
+    for action in ["plan", "play"] {
+        let default = dir.session(action, &[]).unwrap();
+        assert_eq!(limit(&default.runtime(&dir.0, false)), Some("15".into()));
+        assert!(dir.session(action, &[flag]).is_err());
+        assert!(dir.session(action, &[flag, "0", flag, "1"]).is_err());
+        for bad in [
+            "",
+            "-1",
+            "1.5",
+            "4GB",
+            "17179869184",
+            "18446744073709551616",
+        ] {
+            assert!(dir.session(action, &[flag, bad]).is_err());
+        }
+        for value in ["0", "4", "16", "17179869183"] {
+            let session = dir.session(action, &[flag, value]).unwrap();
+            assert_eq!(limit(&session.runtime(&dir.0, false)), Some(value.into()));
+            assert_eq!(limit(&session.runtime(&dir.0, true)), Some("15".into()));
+            assert_eq!(limit(&session.tool("shadermaker.exe")), None);
+            assert_eq!(default.packages(), session.packages());
+        }
     }
 }

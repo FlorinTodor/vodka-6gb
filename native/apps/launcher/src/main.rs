@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Accept the DirectStorage texture cache limit for native play.
 // VODKA Continued, 2026-12-27. Forward the original launcher's memory budgets to native play.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
@@ -17,7 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full] [--card-budget MB] [--stream-budget MB]\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const DEFAULT_DSTORAGE_GB: u64 = 15;
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -48,6 +50,7 @@ struct Session {
     dred: Option<&'static str>,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
+    dstorage_gb: u64,
 }
 
 // Match the desktop launcher's range and require a lossless conversion to bytes.
@@ -217,12 +220,19 @@ impl Session {
         let mut dred = None;
         let mut card_budget = None;
         let mut stream_budget = None;
+        let mut dstorage_gb = None;
         let (mut nvidia, mut fetch) = (false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
+                "--dstorage-cache-gb" if dstorage_gb.is_none() && action != Action::Prepare => {
+                    let gb = args.next().and_then(|value| value.parse::<u64>().ok());
+                    dstorage_gb = Some(gb.filter(|&gb| gb <= u64::MAX >> 30).ok_or(
+                        "Expected a whole DirectStorage cache size in GiB from 0 to 17179869183.",
+                    )?);
+                }
                 "--card-budget" if card_budget.is_none() && action != Action::Prepare => {
                     card_budget = Some(budget_mb(args.next())?);
                 }
@@ -268,6 +278,7 @@ impl Session {
             dred,
             card_budget,
             stream_budget,
+            dstorage_gb: dstorage_gb.unwrap_or(DEFAULT_DSTORAGE_GB),
             fetch,
         })
     }
@@ -291,7 +302,15 @@ impl Session {
             .env("LARP_DATA_DIR", self.root.join("data"))
             .env("LARP_CACHE_DIR", self.root.join("cache"))
             .env("LARP_NO_MODS", "1")
-            .env("LARP_DSTORAGE_CACHE_GB", "15")
+            .env(
+                "LARP_DSTORAGE_CACHE_GB",
+                if check {
+                    DEFAULT_DSTORAGE_GB
+                } else {
+                    self.dstorage_gb
+                }
+                .to_string(),
+            )
             .env("LARP_RESOLUTION", &self.resolution)
             .arg("-skipToIIS");
         if self.nvidia && !self.skip_nvidia {
@@ -430,6 +449,14 @@ impl Session {
         let current = Generation::read(&self.root)?;
         self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
         if self.action == Action::Plan {
+            if self.dstorage_gb == 0 {
+                println!("DirectStorage texture disk cache: off");
+            } else {
+                println!(
+                    "DirectStorage texture disk cache limit: {} GiB",
+                    self.dstorage_gb
+                );
+            }
             if let Some(mb) = self.card_budget {
                 println!("VRAM budget cap requested: {mb} MB");
             }

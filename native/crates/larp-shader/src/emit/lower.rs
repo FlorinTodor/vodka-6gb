@@ -1338,6 +1338,79 @@ pub(super) fn computed_with_readers(p: &Program, readers: &Readers, v: Value, de
     false
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FoldedLatch {
+    latch: usize,
+    header: usize,
+    has_body: bool,
+}
+
+/// Walk backwards from *every* reachable back edge, stopping at the
+/// header. Reaching entry without crossing the header proves a bypass:
+/// its counter does not dominate the entire loop. Never fold that loop.
+fn natural_loop_nodes(p: &Program, rpo: &[usize], header: usize) -> Option<HashSet<usize>> {
+    let mut nodes = HashSet::from([header]);
+    let mut work = vec![header];
+    while let Some(b) = work.pop() {
+        for &q in &p.blocks[b].preds {
+            if rpo[q] == usize::MAX || (b == header && rpo[q] < rpo[header]) {
+                continue;
+            }
+            if nodes.insert(q) {
+                if q == 0 {
+                    return None;
+                }
+                work.push(q);
+            }
+        }
+    }
+    Some(nodes)
+}
+
+/// Latch folding by Aintor (vodka-rdna #159) and cool_fox. Mesh exits
+/// follow Bungeetaco (vodka #4534) and ol1fer (vodka4linux 9353b82860),
+/// GPL-3.0-or-later. Continue with partial counts instead of returning
+/// before setMeshOutputCounts.
+fn plan_latches(
+    p: &Program,
+    exits: &[LaneExit],
+    rpo: &[usize],
+    counted: impl Fn(usize) -> bool,
+) -> HashMap<usize, FoldedLatch> {
+    let mut loops = HashMap::new();
+    let mut guards = HashMap::new();
+    for (latch, block) in p.blocks.iter().enumerate() {
+        let LaneExit::Jump(header) = exits[latch] else { continue };
+        if rpo[latch] == usize::MAX || rpo[header] >= rpo[latch] || !counted(header) {
+            continue;
+        }
+        let mut preds = block.preds.iter().copied().filter(|&q| rpo[q] != usize::MAX);
+        let (Some(pred), None) = (preds.next(), preds.next()) else { continue };
+        // The sole incoming edge must be forward, excluding even uncounted headers.
+        if rpo[header] > rpo[pred] || rpo[pred] >= rpo[latch] || guards.contains_key(&pred) {
+            continue;
+        }
+        let LaneExit::Branch { taken, not_taken, .. } = exits[pred] else { continue };
+        let other = match (taken == latch, not_taken == latch) {
+            (true, false) => not_taken,
+            (false, true) => taken,
+            _ => continue,
+        };
+        if rpo[other] == usize::MAX || rpo[other] <= rpo[pred] {
+            continue;
+        }
+        let Some(nodes) = loops.entry(header).or_insert_with(|| natural_loop_nodes(p, rpo, header)) else {
+            continue;
+        };
+        if !nodes.contains(&pred) || nodes.contains(&other) {
+            continue;
+        }
+        let has_body = block.insts.iter().any(|i| i.name() != "s_branch");
+        guards.insert(pred, FoldedLatch { latch, header, has_body });
+    }
+    guards
+}
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -1563,6 +1636,9 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Branches that guard a latch, and the increment to pass from each latch to its header.
+    latch_guards: HashMap<usize, FoldedLatch>,
+    latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
@@ -4494,6 +4570,8 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            latch_guards: HashMap::new(),
+            latch_next: HashMap::new(),
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
@@ -5226,6 +5304,9 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        if self.s.mesh.is_some() && !self.counters.is_empty() {
+            self.latch_guards = plan_latches(p, &self.x.st.exits, &self.rpo, |h| self.counters.contains_key(&h));
         }
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
@@ -19572,9 +19653,15 @@ impl<'a> Lower<'a> {
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
-                let ok = self.count_iteration(t, pred::IULT);
-                let abort = self.abort_block();
-                Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                if let Some(&next) = self.latch_next.get(&b) {
+                    // A guarded instruction in the latch may have split its DXIL block.
+                    self.counters.get_mut(&t).expect("header").1.push((next, self.cur));
+                    Term::Br(self.block[t].expect("reachable"))
+                } else {
+                    let ok = self.count_iteration(t, pred::IULT);
+                    let abort = self.abort_block();
+                    Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                }
             }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
@@ -19658,6 +19745,10 @@ impl<'a> Lower<'a> {
                         }
                         if way.to == taken {
                             self.s.m.bin(self.cur, Bin::Or, cond, out)
+                        } else if self.latch_guards.contains_key(&b) {
+                            // Preserve the adjusted way without negating a compare.
+                            let no = self.s.m.bool(false);
+                            self.s.m.select(self.cur, out, no, cond)
                         } else {
                             let t = self.s.m.bool(true);
                             let stay = self.s.m.bin(self.cur, Bin::Xor, out, t);
@@ -19677,6 +19768,13 @@ impl<'a> Lower<'a> {
                 } else if back(self, not_taken) {
                     let stop = self.count_iteration(not_taken, pred::IUGE);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                } else if let Some(&guard) = self.latch_guards.get(&b) {
+                    // Use the normalized branch (including any wide vote or gone wave).
+                    let on_true = taken == guard.latch;
+                    let (op, test) = if on_true { (Bin::And, pred::IULT) } else { (Bin::Or, pred::IUGE) };
+                    let (check, next) = self.count_ahead(guard.header, test, guard.has_body, Some((cond, on_true)));
+                    self.latch_next.insert(guard.latch, next);
+                    self.s.m.bin(self.cur, op, cond, check)
                 } else {
                     cond
                 };
@@ -19729,6 +19827,14 @@ impl<'a> Lower<'a> {
     /// critical-edge block): the count goes up; the result compares it with
     /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
     fn count_iteration(&mut self, to: usize, p: u8) -> V {
+        let (check, next) = self.count_ahead(to, p, false, None);
+        self.counters.get_mut(&to).expect("header").1.push((next, self.cur));
+        check
+    }
+
+    /// Work inside the latch is still to come, so test the current count.
+    /// A jump-only latch has already done this iteration's work.
+    fn count_ahead(&mut self, to: usize, p: u8, has_body: bool, branch: Option<(V, bool)>) -> (V, V) {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
@@ -19751,23 +19857,34 @@ impl<'a> Lower<'a> {
             named => named,
         };
         let limit = self.s.m.i32(limit);
-        let over = self.s.m.cmp(c, p, next, limit);
+        let checked = if has_body { phi } else { next };
+        let over = self.s.m.cmp(c, p, checked, limit);
         if super::loop_report() {
             // The loop report: the lanes the limit stops here say which
             // program and loop, in a block only they run. The back edge
             // then leaves from the block after it (`self.cur`).
-            let stop = if p == pred::IUGE { over } else { self.s.m.cmp(c, pred::IUGE, next, limit) };
+            let at_limit = if p == pred::IUGE { over } else { self.s.m.cmp(c, pred::IUGE, checked, limit) };
+            // A natural exit exactly at the limit is not a report. Avoid
+            // complementing the original compare with XOR on either arm.
+            let stop = if let Some((cond, on_true)) = branch {
+                let no = self.s.m.bool(false);
+                let (yes, no) = if on_true { (at_limit, no) } else { (no, at_limit) };
+                self.s.m.select(c, cond, yes, no)
+            } else {
+                at_limit
+            };
             let at = self.begin_guarded(Some(stop));
             let offset = self.x.p.blocks[to].offset as u32;
+            // The report uses a heap handle. It adds no raw buffer declaration
+            // to the mesh shader, so preserve the flag from actual bindings.
+            let had_raw_buffers = self.s.flags & flags::RAW_BUFFERS != 0;
             self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
+            if self.s.mesh.is_some() && !had_raw_buffers {
+                self.s.flags &= !flags::RAW_BUFFERS;
+            }
             self.end_guarded(at, &[]);
         }
-        self.counters
-            .get_mut(&to)
-            .expect("header")
-            .1
-            .push((next, self.cur));
-        over
+        (over, next)
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -19864,6 +19981,7 @@ impl<'a> Lower<'a> {
                     && self.rpo[taken] > self.rpo[q]
                     && self.rpo[not_taken] > self.rpo[q]
                     && !st.wide.contains(&q)
+                    && !self.latch_guards.contains_key(&q)
                     && !way
                 {
                     k.clone_from(&known);
@@ -20895,6 +21013,217 @@ pub(super) mod int_image_load_tests {
             names.push(chars.iter().map(|&c| c as u8 as char).collect());
         });
         names
+    }
+
+    mod loop_limit_tests {
+        use super::*;
+        use crate::emit::meshexact::{self, MeshExact};
+        use crate::emit::validator::Validator;
+        use crate::native::MeshIo;
+        use crate::structure::{Bool, LaneExit};
+        use std::collections::HashMap;
+
+        #[test]
+        fn only_a_dominated_natural_exit_can_fold() {
+            use ir::Exit::{Jump as J, End};
+            let branch = |taken, not_taken| ir::Exit::Branch { taken, not_taken };
+            let plan = |edges: &[ir::Exit], header| {
+                let mut p = ir::Program {
+                    wave64: false, vgprs: 0, inputs: vec![],
+                    blocks: edges.iter().map(|&exit| ir::Block {
+                        offset: 0, preds: vec![], phis: vec![], insts: vec![], exit,
+                    }).collect(),
+                };
+                let mut exits = Vec::new();
+                for (b, exit) in edges.iter().enumerate() {
+                    for t in exit.successors() { p.blocks[t].preds.push(b); }
+                    exits.push(match *exit {
+                        J(t) => LaneExit::Jump(t),
+                        ir::Exit::Branch { taken, not_taken } => LaneExit::Branch { when: Bool::TRUE, taken, not_taken },
+                        End => LaneExit::End,
+                        ir::Exit::Indirect => unreachable!(),
+                    });
+                }
+                let mut rpo = vec![usize::MAX; edges.len()];
+                for (i, b) in ir::reverse_postorder(&p.blocks).into_iter().enumerate() { rpo[b] = i; }
+                super::super::plan_latches(&p, &exits, &rpo, |h| h == header)
+            };
+            // Both arms reach the header, via separate back edges.
+            assert!(plan(&[J(1), branch(2, 3), J(1), J(4), J(1)], 1).is_empty());
+            // Entry can bypass H and reach the predecessor despite the RPO order.
+            assert!(plan(&[branch(1, 2), J(2), branch(3, 4), J(1), End], 1).is_empty());
+            // Inner loop exits to an uncounted outer back edge, or a forward block.
+            assert!(plan(&[J(1), J(2), branch(3, 1), J(2)], 2).is_empty());
+            let nested = plan(&[J(1), J(2), branch(3, 4), J(2), J(1)], 2);
+            assert_eq!(nested[&2].latch, 3);
+            assert!(plan(&[J(1), J(1)], 1).is_empty());
+            assert!(plan(&[J(1), branch(2, 3), branch(3, 4), J(1), End], 1).is_empty());
+            assert!(plan(&[J(1), branch(2, 2), J(1)], 1).is_empty());
+        }
+
+        // Count vertices in s8. The loop bound comes from s3, so the
+        // translator must retain its iteration limit.
+        const SINGLE: &[u32] = &[
+            0x8008_8108, // s_add_u32 s8, s8, 1
+            s_cmp_eq_u32(8, 3),
+            0xbf85_0001, // s_cbranch_scc1 to the counts
+            0xbf82_fffc, // s_branch to the add
+        ];
+        // The opposite branch polarity, with the increment in the latch.
+        const WITH_BODY: &[u32] = &[
+            s_cmp_eq_u32(8, 3),
+            s_cbranch_scc0(2),
+            0x8008_8108,
+            0xbf82_fffc,
+        ];
+        const MULTIPLE: &[u32] = &[
+            0x8008_8108,
+            s_cmp_eq_u32(8, 3),
+            0xbf85_0004, // leave the loop
+            s_cmp_eq_u32(3, 128),
+            s_cbranch_scc0(1), // both arms go back, neither is an exit
+            0xbf82_fffa,
+            0xbf82_fff9,
+        ];
+
+        fn mesh_with_loops(before: &[u32], after: &[u32], wave64: bool) -> super::super::Lowered {
+            let mut words = vec![s_mov_b32(8, 128)];
+            words.extend_from_slice(before);
+            words.extend_from_slice(&[
+                s_mov_b32(9, 129),
+                0x8f0a_8c09, // s_lshl_b32 s10, s9, 12
+                0x887c_0a08, // s_or_b32 m0, s8, s10
+                s_cmp_eq_u32(3, 128),
+                s_cbranch_scc0(1),
+                0xbf90_0009, // s_sendmsg GS_ALLOC_REQ
+            ]);
+            words.extend_from_slice(after);
+            words.push(S_ENDPGM);
+            let native = NativeProgram {
+                stage: HwStage::Ms,
+                wave64,
+                vgprs: 8,
+                layout: vec![],
+                used: vec![],
+                io: StageIo::Ms(MeshIo {
+                    outputs: vec![],
+                    clip_cntl: 0,
+                    threads: 64,
+                    max_vertices: 32,
+                    max_primitives: 16,
+                    topology: 2,
+                    lds_bytes: 0,
+                }),
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let p = ir::build(&native.code, wave64, native.vgprs).unwrap();
+            let st = structure::structure(&p).unwrap();
+            let parts = super::super::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &io::raise(&p, &native).unwrap(),
+                res: &resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap(),
+                inputs: vec![],
+                outputs: vec![],
+                prims: vec![],
+                mesh_stride: 0,
+            };
+            meshexact::with_mode(MeshExact::Live, || {
+                let lower = || super::super::lower(&parts).unwrap();
+                if crate::emit::loop_report() {
+                    lower()
+                } else {
+                    crate::emit::with_native_bind(lower)
+                }
+            })
+        }
+
+        // Read the final DXIL graph, including synthetic returns and the
+        // emitIndices writes from the mesh prologue. Call operands are
+        // relative value IDs. Void calls do not allocate an ID.
+        fn check_counts(dxil: &[u8], entry_counts: bool, returns: usize) {
+            let mut constants = HashMap::new();
+            let mut id = 0;
+            let mut succ = Vec::new();
+            let mut calls = Vec::new();
+            let mut writes = Vec::new();
+            let mut reports = 0;
+            dxil_records(dxil, |section, code, ops| match (section, code) {
+                (8, 7 | 8) | (11, 3 | 6 | 7) => id += 1,
+                (11, 4) => {
+                    constants.insert(id, ops[0] >> 1);
+                    id += 1;
+                }
+                (12, 1) => {}
+                (12, 10) => succ.push(vec![]),
+                (12, 11) => succ.push(ops.iter().take(2).map(|&t| t as usize).collect()),
+                (12, 34) => match constants[&(id - ops[4])] {
+                    168 => {
+                        calls.push(succ.len());
+                        if entry_counts {
+                            assert_eq!(constants[&(id - ops[5])], 32);
+                            assert_eq!(constants[&(id - ops[6])], 16);
+                        }
+                    }
+                    169 => writes.push(succ.len()),
+                    140 => reports += 1, // loop report store
+                    _ => id += 1,
+                },
+                (12, _) => id += 1,
+                _ => {}
+            });
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0] == 0, entry_counts);
+            assert_eq!(reports > 0, crate::emit::loop_report());
+            assert!(!writes.is_empty());
+            let exits: Vec<_> = (0..succ.len()).filter(|&b| succ[b].is_empty()).collect();
+            assert_eq!(exits.len(), returns);
+            assert!(meshexact::dominates_all(&succ, 0, calls[0], &writes));
+            assert!(meshexact::dominates_all(&succ, 0, calls[0], &exits));
+            if let Some(path) = Validator::default_path() {
+                let mut validator = Validator::load(Some(&path)).unwrap();
+                validator.validate(&mut dxil.to_vec()).expect("valid mesh DXIL");
+            }
+        }
+
+        #[test]
+        fn mesh_loop_limit_reaches_exact_output_counts() {
+            for wave64 in [false, true] {
+                for before in [SINGLE, WITH_BODY] {
+                    let lowered = mesh_with_loops(before, &[], wave64);
+                    assert_eq!(lowered.mesh_class, Some("exact"));
+                    check_counts(&lowered.dxil, false, 1);
+                }
+            }
+        }
+
+        #[test]
+        fn unfolded_loop_before_counts_uses_entry_maxima() {
+            // Only the second latch has a natural exit. Its guard cannot
+            // protect the first latch, even though they share a counter.
+            let partial = [
+                0x8008_8108,
+                s_cmp_eq_u32(3, 128),
+                s_cbranch_scc0(1),
+                0xbf82_fffc,
+                s_cmp_eq_u32(8, 3),
+                0xbf85_0001,
+                0xbf82_fff9,
+            ];
+            for before in [MULTIPLE, &partial] {
+                let lowered = mesh_with_loops(before, &[], false);
+                assert_eq!(lowered.mesh_class, Some("unfolded loop before counts"));
+                check_counts(&lowered.dxil, true, 2);
+            }
+        }
+
+        #[test]
+        fn unfolded_loop_after_counts_keeps_exact_counts() {
+            let lowered = mesh_with_loops(SINGLE, MULTIPLE, false);
+            assert_eq!(lowered.mesh_class, Some("exact"));
+            check_counts(&lowered.dxil, false, 2);
+        }
     }
 
     #[test]

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Preserve inferred layout on F10 edits.
+// Adapted from rdj415 via skuzadev (2e2d12bf).
 // VODKA Continued, 2026-12-27. Match desktop key names, pitch edits and unsigned virtual keys.
 // Adapted from rdj415 via skuzadev (ed4f9fb6), skuzadev (ec6b44f7) and Kal0s-design (43a62742).
 // VODKA Continued, 2026-12-27. Keep the save failure test on the writer's staging path.
@@ -2022,7 +2024,16 @@ pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String>
         .find(|m| m.key.eq_ignore_ascii_case(control_key) || m.aliases.iter().any(|a| a.eq_ignore_ascii_case(control_key)))
         .map_or((control_key, &[][..]), |m| (m.key, m.aliases));
     let val = vk.map_or_else(|| "none".to_owned(), vk_name);
-    mutate_key(control_key, aliases, &val)
+    save_edit(|text| {
+        // Older files infer layout from the entire map. Keep the mode of the
+        // latest validated file, even if the watcher has not seen it yet.
+        let auto = understood(text, true)?.0.auto_pad_layout;
+        let edited = upsert_ini_key(text, control_key, aliases, &val);
+        if understood(&edited, true)?.0.auto_pad_layout != auto {
+            return Ok(upsert_ini_key(&edited, "AutoPadLayout", &[], if auto { "1" } else { "0" }));
+        }
+        Ok(edited)
+    })
 }
 
 /// Everything as in the beginning. What the file said before stays beside it.
@@ -3161,6 +3172,58 @@ mod tests {
         assert!(parse_bindings("A = Space\nAutoPadLayout = maybe", true).is_err());
         let text = "A = Space\nAutoPadLayout = 0\nAUTO_PAD_LAYOUT = Yes # restore";
         assert!(parse_bindings(text, true).unwrap().auto_pad_layout);
+    }
+
+    #[test]
+    fn legacy_pitch_edit_keeps_on_foot_actions_and_prompts() {
+        let this = concat!(module_path!(), "::legacy_pitch_edit_keeps_on_foot_actions_and_prompts");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        let old = DEFAULT_BINDINGS_INI.replace("AutoPadLayout = 1\n", "").replace("Mouse5", "MB5");
+        assert!(parse(&old).unwrap().auto_pad_layout);
+        save_atomic(&path, &old).unwrap();
+        set_binding("AircraftPitchForward", Some(0x68)).unwrap();
+
+        let b = load_bindings().unwrap();
+        assert_eq!(b.flight.pitch[0], [0x68]);
+        let standard = PadLayout::with_routes(&[(6, 10), (10, 5), (7, 6), (5, 7)]);
+        let layout = on_foot_layout(&b, standard);
+        for (vk, expected) in [(0xa0, LEFT_STICK), (0x20, A)] {
+            let keys = ks(&[vk]);
+            let pad = eval_pad(
+                &b, |vk| key_held(keys, vk), keys, Seat::None, false, false,
+                UiMode::None, PadState::default(), 0, [0.0; 2], GameplayControls { layout, ..Default::default() },
+            );
+            assert_eq!(pad.buttons, expected);
+        }
+        assert_eq!(foot_caps(layout).foot_label(10), Some(6));
+        assert_eq!(foot_caps(layout).foot_label(6), Some(7));
+        assert!(parse(&text_of(&path).unwrap()).unwrap().auto_pad_layout);
+    }
+
+    #[test]
+    fn restoring_last_custom_key_keeps_literal_routing_from_disk() {
+        let this = concat!(module_path!(), "::restoring_last_custom_key_keeps_literal_routing_from_disk");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        // The external edit is newer than the live cache. Use its mode.
+        assert!(auto_pad_layout_enabled());
+        let old = DEFAULT_BINDINGS_INI.replace("AutoPadLayout = 1\n", "").replace("Horn = N", "Horn = M");
+        save_atomic(&path, &old).unwrap();
+        set_binding("Horn", Some(b'N')).unwrap();
+        assert_eq!(load_bindings().unwrap().horn, b'N');
+        assert!(!auto_pad_layout_enabled());
+        assert!(!parse(&text_of(&path).unwrap()).unwrap().auto_pad_layout);
+
+        for (setting, auto) in [("", false), ("auto_pad_layout = 1 # keep\r\n", true)] {
+            save_atomic(&path, &format!("{setting}MoveUp = W\r\n")).unwrap();
+            set_binding("MoveUp", Some(b'Z')).unwrap();
+            assert_eq!(auto_pad_layout_enabled(), auto);
+            assert_eq!(text_of(&path).unwrap(), format!("{setting}MoveUp = Z\r\n"));
+        }
+        let invalid = "MoveUp = bogus\n";
+        save_atomic(&path, invalid).unwrap();
+        assert!(set_binding("MoveUp", Some(b'W')).is_err());
+        assert_eq!(text_of(&path).unwrap(), invalid);
+        assert_eq!(load_bindings().unwrap().axes[5], [b'Z']);
     }
 
     #[test]

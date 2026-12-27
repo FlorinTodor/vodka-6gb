@@ -1141,6 +1141,7 @@ impl Recorder {
         let all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).chain(&reactive).chain(&transparency).cloned().collect();
         let mut given = super::dlss::Given {
             keep: None,
+            copies: None,
             reactive: reactive.as_ref().map(|t| &t.resource),
             transparency: transparency.as_ref().map(|t| &t.resource),
             color: &color.resource,
@@ -1152,7 +1153,11 @@ impl Recorder {
         let record = |open: &mut Open| {
             super::layouts::to_write(&open.list, &output, true);
             f(&open.list, &mut given);
-            open.upscaler = given.keep;
+            // The copy may be discarded before present, even on a failed upscale.
+            open.upscaler = match given.copies {
+                Some(copies) => Some(Arc::new((given.keep, copies))),
+                None => given.keep,
+            };
             super::layouts::to_write(&open.list, &output, false);
         };
         // SAFETY: the caller's.

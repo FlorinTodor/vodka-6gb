@@ -47,6 +47,7 @@ const PACKAGES: [Package; 4] = [
         files: &[
             Wanted("amd_fidelityfx_loader_dx12.dll", "fsr/amd_fidelityfx_loader_dx12.dll", "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
             Wanted("amd_fidelityfx_upscaler_dx12.dll", "fsr/amd_fidelityfx_upscaler_dx12.dll", "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
+            Wanted("amd_fidelityfx_framegeneration_dx12.dll", "fsr/amd_fidelityfx_framegeneration_dx12.dll", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
         ],
     },
     Package {
@@ -56,6 +57,8 @@ const PACKAGES: [Package; 4] = [
         source: Source::Archive("/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip", Some("88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990")),
         files: &[
             Wanted("bin/libxess.dll", "xess/libxess.dll", "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"),
+            Wanted("bin/libxess_fg.dll", "xess/libxess_fg.dll", "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"),
+            Wanted("bin/libxell.dll", "xess/libxell.dll", "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"),
             Wanted("LICENSE.txt", "xess/LICENSE.txt", "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"),
         ],
     },
@@ -289,6 +292,15 @@ fn unzip(data: &[u8], name: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vendor_packages_stage_both_upscaling_and_generation() {
+        let libraries = |name| package(name).unwrap().files.iter().filter(|w| !w.is_text()).map(|w| w.1).collect::<Vec<_>>();
+        assert_eq!(libraries("amd"), [
+            "fsr/amd_fidelityfx_loader_dx12.dll", "fsr/amd_fidelityfx_upscaler_dx12.dll", "fsr/amd_fidelityfx_framegeneration_dx12.dll",
+        ]);
+        assert_eq!(libraries("intel"), ["xess/libxess.dll", "xess/libxess_fg.dll", "xess/libxell.dll"]);
+    }
 
     #[test]
     fn a_file_is_known_by_its_sha256() {

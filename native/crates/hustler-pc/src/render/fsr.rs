@@ -11,9 +11,9 @@ use windows::core::Interface;
 
 const FILES: [&str; 2] = ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll"];
 const CREATE_UPSCALE_VERSION: u64 = 0x0001_000B;
-const CREATE_BACKEND_DX12: u64 = 2;
+pub(super) const CREATE_BACKEND_DX12: u64 = 2;
 const QUERY_GET_VERSIONS: u64 = 4;
-const QUERY_GET_PROVIDER_VERSION: u64 = 6;
+pub(super) const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 
 /// `FfxApiResourceDescription`.
 #[repr(C)]
@@ -58,7 +58,7 @@ impl Resource {
 
 /// `ffxApiGetSurfaceFormatDX12`: a DXGI format as the runtime names it
 /// (0, unknown, for the ones it has none for).
-fn surface_format(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> u32 {
+pub(super) fn surface_format(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> u32 {
     use windows::Win32::Graphics::Dxgi::Common::*;
     match format {
         DXGI_FORMAT_R32G32B32A32_TYPELESS => 1,
@@ -107,7 +107,7 @@ fn surface_format(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -
 
 /// `ffxApiGetResourceDX12`: a texture of the host device in `state`, as a
 /// description names it.
-fn resource(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, state: u32) -> Resource {
+pub(super) fn resource(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, state: u32) -> Resource {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_RESOURCE_DIMENSION_TEXTURE1D, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D,
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
@@ -191,17 +191,17 @@ struct GetVersions {
 
 /// `ffxQueryGetProviderVersion`.
 #[repr(C)]
-struct ProviderVersion {
+pub(super) struct ProviderVersion {
     pub header: Header,
     pub id: u64,
     pub name: *const u8,
 }
 
 type Handle = *mut c_void;
-type Create = unsafe extern "C" fn(*mut Handle, *mut Header, *const c_void) -> u32;
-type Destroy = unsafe extern "C" fn(*mut Handle, *const c_void) -> u32;
-type Query = unsafe extern "C" fn(*mut Handle, *mut Header) -> u32;
-type Dispatch = unsafe extern "C" fn(*mut Handle, *const Header) -> u32;
+pub(super) type Create = unsafe extern "C" fn(*mut Handle, *mut Header, *const c_void) -> u32;
+pub(super) type Destroy = unsafe extern "C" fn(*mut Handle, *const c_void) -> u32;
+pub(super) type Query = unsafe extern "C" fn(*mut Handle, *mut Header) -> u32;
+pub(super) type Dispatch = unsafe extern "C" fn(*mut Handle, *const Header) -> u32;
 
 /// `ffxCreateContextDescUpscale`.
 #[repr(C)]

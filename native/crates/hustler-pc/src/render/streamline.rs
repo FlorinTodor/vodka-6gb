@@ -37,7 +37,11 @@ static MODE: AtomicU32 = AtomicU32::new(1);
 
 /// How many frames are to be generated to each of the engine's (2x is one).
 pub(crate) fn count() -> u32 {
-    if super::dlss::active_dlss() { COUNT.load(Relaxed) } else { 0 }
+    if super::dlss::active_dlss() && super::framegen::allows_dlss() { requested() } else { 0 }
+}
+
+pub(super) fn requested() -> u32 {
+    COUNT.load(Relaxed)
 }
 
 /// The option `frame_generation`; from the next frame on.
@@ -164,6 +168,11 @@ macro_rules! once {
 /// chosen; before the host device is made. Fails soft: what is not there is
 /// logged and left off.
 pub(crate) fn init(card: LUID) {
+    // A XeSS startup needs native objects throughout, even with the NVIDIA package installed.
+    if super::framegen::intel_requested() {
+        let _ = MISSING.set("XeSS owns presentation".into());
+        return;
+    }
     if !wanted() {
         let _ = MISSING.set("not asked for".into());
         return;
@@ -668,7 +677,7 @@ static SIZES: Mutex<Option<[[u32; 2]; 3]>> = Mutex::new(None);
 /// endless projection), and its render and motion vector sizes are not 0
 /// and fit in the copies (`copies`: depth's and the motion vectors' width
 /// and height).
-fn fit(jitter: [f32; 2], vectors_scale: [f32; 2], planes: [f32; 2], sizes: [[u32; 2]; 2], copies: [(u64, u32); 2]) -> bool {
+pub(super) fn fit(jitter: [f32; 2], vectors_scale: [f32; 2], planes: [f32; 2], sizes: [[u32; 2]; 2], copies: [(u64, u32); 2]) -> bool {
     let finite = jitter.iter().chain(&vectors_scale).all(|v| v.is_finite());
     let planes = !planes.iter().any(|p| p.is_nan()) && planes[0].min(planes[1]).is_finite();
     let sizes = sizes

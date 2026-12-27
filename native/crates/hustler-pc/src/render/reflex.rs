@@ -107,7 +107,7 @@ thread_local! {
 
 /// Whether Streamline is there; it hears the mode first.
 fn on() -> bool {
-    if !streamline::reflex_ready() {
+    if super::xefg::presents() || !streamline::reflex_ready() {
         return false;
     }
     // The mode Streamline heard last. (Several threads come here.)
@@ -182,7 +182,7 @@ pub(crate) extern "system" fn posted(token: u64) -> u64 {
         DRAWN.add(last, now);
     }
     let built = BUILT.swap(0, Relaxed);
-    if token == 0 && streamline::reflex_ready() {
+    if token == 0 && !super::xefg::presents() && streamline::reflex_ready() {
         let frame = if built != 0 { (built, true) } else { (number(), false) };
         if let Some(row) = row().as_mut() {
             row.posted.push_back(frame);

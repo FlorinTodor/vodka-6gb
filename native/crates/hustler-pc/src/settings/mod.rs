@@ -20,7 +20,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When, auto_frame_rate, size, size_of, title_lists};
 
 use crate::engine;
-use crate::render::{GIVEN_UP, dlss, streamline};
+use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 
 /// An option, and what the player wants of it.
 struct Opt {
@@ -82,7 +82,7 @@ fn state() -> MutexGuard<'static, Option<State>> {
 
 /// The choice of `of` with this text, or with this number; `Some(None)`: `default`; none: it has no such choice.
 fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
-    if text.eq_ignore_ascii_case("default") {
+    if text.eq_ignore_ascii_case("default") || (of.target == Target::FrameGenerator && text.eq_ignore_ascii_case("auto")) {
         return Some(None);
     }
     let text = if of.target == Target::Upscaler && ["taa", "native"].iter().any(|s| text.eq_ignore_ascii_case(s)) {
@@ -109,6 +109,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
     let text = text.trim();
     let word = text.to_ascii_lowercase();
     match of.target {
+        Target::FrameGenerator if word == "auto" => Some(0.0),
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
@@ -291,6 +292,7 @@ fn tell(o: &Opt) {
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
         Target::FrameGeneration => streamline::generate(value),
+        Target::FrameGenerator => framegen::choose(value),
         Target::Upscaler => dlss::choose(value),
         Target::UpscalerScale => dlss::choose_scale(value),
         Target::Reflex => streamline::hold_back(value),
@@ -374,16 +376,15 @@ pub(crate) fn shown() -> Vec<Shown> {
 /// This program has nothing for it to change (yet).
 fn idle(of: &Setting) -> bool {
     use Target::*;
-    // (NVIDIA's part has to be loaded for these, and frames are generated from what DLSS is given.)
     match of.target {
         Reflex => return !streamline::there(),
-        FrameGeneration => return !(streamline::there() && dlss::there()),
+        FrameGeneration | FrameGenerator => return !framegen::available(),
         Upscaler | UpscalerScale => return !dlss::any(),
         _ => {}
     }
     let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
-    later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
+    later.contains(&of.target) || of.target == Hdr || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
 
 /// The player chooses for an option: one of its choices, or none. It counts at once where that is possible; the file keeps it. An error says why it
@@ -778,6 +779,9 @@ mod tests {
             ("upscaler", "dlss", Some(1.0)),
             ("upscaler", "fsr", Some(2.0)),
             ("upscaler", "XeSS", Some(3.0)),
+            ("frame_generator", "xess", Some(3.0)),
+            ("frame_generator", "fsr", Some(2.0)),
+            ("frame_generation", "4x", Some(3.0)),
             ("upscaler", "auto", Some(4.0)),
             ("first_person", "1", Some(1.0)),
         ];
@@ -790,7 +794,9 @@ mod tests {
     fn the_log_names_what_cannot_be_done_yet() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
-        let mut want = vec!["reflex", "hdr", "frame_generation", "frame_generator", "ray_reconstruction"];
+        let mut want = vec!["hdr", "ray_reconstruction"];
+        if !streamline::there() { want.push("reflex"); }
+        if !framegen::available() { want.extend(["frame_generation", "frame_generator"]); }
         want.sort_by_key(|k| SETTINGS.iter().position(|s| s.key == *k));
         assert_eq!(missing, want);
     }
@@ -945,7 +951,11 @@ mod tests {
         for key in ["upscaler", "upscaler_mode"] {
             assert_eq!(hidden.contains(&key), !dlss::any());
         }
-        let nothing = ["reflex", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        for key in ["frame_generation", "frame_generator"] {
+            assert_eq!(hidden.contains(&key), !framegen::available());
+        }
+        assert_eq!(hidden.contains(&"reflex"), !streamline::there());
+        let nothing = ["ray_reconstruction", "neural_rendering", "hdr", "sync_interval"];
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         assert!(choose("no such thing", None).is_err());
     }

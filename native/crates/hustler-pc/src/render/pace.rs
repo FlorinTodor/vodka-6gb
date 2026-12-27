@@ -118,7 +118,7 @@ impl Pace {
         };
         let came = left <= limit;
         // (Generated frames have a pace of their own.)
-        let evens = event == PICTURE && came && limit >= every && framepace::enabled() && super::streamline::count() == 0;
+        let evens = event == PICTURE && came && limit >= every && framepace::enabled() && !super::framegen::on();
         let mut even = evens.then(|| self.even.lock().unwrap_or_else(PoisonError::into_inner));
         let mut held = Duration::ZERO;
         if let Some((of, pacer)) = even.as_deref_mut() {

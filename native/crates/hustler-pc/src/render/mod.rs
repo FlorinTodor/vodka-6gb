@@ -74,7 +74,9 @@ pub(crate) mod dlss;
 mod fsr;
 mod xess;
 mod upscale;
-mod framegen;
+pub(crate) mod framegen;
+mod fsrfg;
+mod xefg;
 pub(crate) mod reflex;
 pub(crate) mod streamline;
 #[allow(dead_code)]

@@ -401,6 +401,10 @@ fn select(asked: u32, ready: u32) -> u32 {
 
 fn backend(choice: u64) -> u32 { (choice >> 32) as u32 }
 
+pub(super) fn active() -> bool {
+    matches!(backend(TAKEN.load(Acquire)), DLSS | FSR | XESS)
+}
+
 pub(super) fn active_dlss() -> bool {
     backend(TAKEN.load(Acquire)) == DLSS
 }
@@ -902,6 +906,7 @@ fn failed(why: &str) {
 /// The textures of one picture: colour, depth, motion, what it is lit by (if the engine says), and where it goes.
 pub(crate) struct Given<'a> {
     pub(super) keep: Option<Arc<dyn Send + Sync>>,
+    pub(super) copies: Option<Arc<super::framegen::Copies>>,
     pub(super) reactive: Option<&'a ID3D12Resource>,
     pub(super) transparency: Option<&'a ID3D12Resource>,
     pub(crate) color: &'a ID3D12Resource,
@@ -972,6 +977,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let has = |flag: u32| ctx.flags & flag != 0;
     let said = super::framegen::Said {
         render,
+        frame_ms: milliseconds,
         motion_size: if has(FFX_DISPLAY_RESOLUTION_MV) { output } else { render },
         motion_scale,
         jitter,
@@ -984,6 +990,11 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
     let recorded = super::hooks::upscale(list, objects, |list: &ID3D12GraphicsCommandList7, given: &mut Given| {
+        if super::framegen::on() {
+            // SAFETY: an open list both are at home for, which keeps them.
+            copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
+            given.copies = copies.clone();
+        }
         if id != DLSS {
             if let Some(card) = super::card::get() {
                 result = ctx.record(&mut history, id, &card.device, list, given, d);
@@ -991,10 +1002,6 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
             return;
         }
         let Some(ngx) = ngx() else { return };
-        if super::framegen::on() {
-            // SAFETY: an open list both are at home for, which keeps them.
-            copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
-        }
         result = evaluate(ngx, ctx, &mut history, list, given, [render, output], |map| {
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);

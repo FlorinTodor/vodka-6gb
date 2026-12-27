@@ -690,7 +690,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 
 The Picture menu (F10) and `settings.ini` share `upscaler` and `upscaler_mode`. The default `auto` tries DLSS, FSR and XeSS in that order.
 An unavailable explicit choice falls back to the game's own upscaler, as do `off`, `taa` and `native`. In `upscaler_mode`, `native` instead
-means full resolution on the renderer's grid. Changing backend or size resets temporal history. Streamline frame generation requires active DLSS.
+means full resolution on the renderer's grid. Changing backend or size resets temporal history.
 
 Use `shadermaker fetch <sdk folder> amd intel` for the pinned FidelityFX 2.4.0 and XeSS 3.0.2 files. Either package can be fetched alone.
 The native launcher stages installed packages automatically. A standalone renderer looks for the libraries in `fsr` and `xess` beside the executable,
@@ -700,9 +700,23 @@ supported FSR provider. XeSS checks support on the selected device. These SDKs r
 To test with installed SDKs, point the two path variables at their directories and run `cargo test -p hustler-pc gpu_readback -- --nocapture`
 from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBUG=1` with Windows Graphics Tools installed to require the debug queue.
 
+## Frame generation
+
+`frame_generation` in F10 or `settings.ini` asks for `off` (the default), `2x`, `3x` or `4x`. The default `frame_generator` tries
+`dlss` with active DLSS and Streamline, then `fsr`, then `xess`. `LARP_FRAME_GENERATION` and `LARP_FRAME_GENERATOR` override the file.
+FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
+
+FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
+both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
+(2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.
+
+Choose `xess` before starting to keep Streamline off the device and window. A native swap chain can change to or from XeSS in play.
+Restart to change between Streamline and XeSS. If Intel declines the window, ordinary DXGI presents it. Switching generation off and on
+works in play. Upscaling alone needs none of the frame generation libraries.
+
 ## Not done yet
 
-* Ray reconstruction and AMD and Intel frame generation.
+* Ray reconstruction.
 * HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.
 
 ## The first start
@@ -737,5 +751,5 @@ A list of 70,000 or more counts as whole without that file. Closed in the menu, 
   time, and one that does it twice is left out and named in `render.pack.log`.
 * **Again.** The same game, card settings and version give the same pack; `render.pack.txt` says what it was made of.
 
-`shadermaker fetch <bin> direct3d|nvidia` gets the files of Microsoft and NVIDIA from fixed addresses and takes them only if their SHA-256 is the one written in
+`shadermaker fetch <bin> direct3d|nvidia|amd|intel` gets the runtime files from fixed addresses and takes them only if their SHA-256 is the one written in
 `src/fetch.rs`.

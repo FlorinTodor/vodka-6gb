@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
@@ -28,7 +29,16 @@ const PREFIX: usize = 4;
 const WITH_MODE: usize = PREFIX + 1;
 const WITH_APPEARANCE: usize = WITH_MODE + 3;
 const WITH_ALERTS: usize = WITH_APPEARANCE + 1;
-const SIZE: usize = WITH_ALERTS + 1;
+const WITH_BANNER: usize = WITH_ALERTS + 1;
+// Scale as a whole percent, curve as linear (0) or quadratic (1).
+// Append the four optional defaults without changing any earlier offset.
+pub(crate) const STICKS: [(&str, u8); 4] = [
+    ("left_stick_sensitivity", 100),
+    ("left_stick_curve", 1),
+    ("right_stick_sensitivity", 100),
+    ("right_stick_curve", 1),
+];
+const SIZE: usize = WITH_BANNER + STICKS.len();
 
 // Off, top-left and a missing value must stay distinct. The size and
 // opacity fields are whole percentages, not truncated fractional scales.
@@ -41,6 +51,7 @@ pub(crate) struct Defaults {
     pub(crate) position: u8,
     pub(crate) opacity: u8,
     pub(crate) scale: u8,
+    pub(crate) sticks: [u8; 4],
 }
 
 impl Default for Defaults {
@@ -53,6 +64,7 @@ impl Default for Defaults {
             position: UNSET,
             opacity: UNSET,
             scale: UNSET,
+            sticks: [UNSET; 4],
         }
     }
 }
@@ -113,6 +125,7 @@ impl Channel {
             position,
             opacity,
             scale,
+            sticks,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -124,6 +137,10 @@ impl Channel {
                 bytes[WITH_APPEARANCE]
                     .store(if alerts <= 2 { alerts + 1 } else { 0 }, Ordering::Release);
                 bytes[WITH_ALERTS].store(u8::from(hide_pipeline_banner), Ordering::Release);
+                for (byte, value) in bytes[WITH_BANNER..].iter().zip(sticks) {
+                    // Zero-filled older mappings and UNSET both mean no override.
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -178,9 +195,16 @@ impl Channel {
     }
 
     pub(crate) fn hide_pipeline_banner(&self) -> bool {
-        self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_ALERTS].load(Ordering::Acquire))
+        self.with_bytes::<WITH_BANNER, _>(|bytes| bytes[WITH_ALERTS].load(Ordering::Acquire))
             .ok()
             == Some(1)
+    }
+
+    pub(crate) fn sticks(&self) -> [u8; 4] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_BANNER + i].load(Ordering::Acquire).wrapping_sub(1))
+        })
+        .unwrap_or([UNSET; 4])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -236,6 +260,7 @@ mod tests {
             position: 0,
             opacity: 65,
             scale: 125,
+            sticks: [25, 0, 175, 1],
         };
         let desktop = Channel::connect(&id, Some(defaults)).unwrap();
         assert!(Channel::connect(&id, Some(Defaults::default())).is_err());
@@ -247,6 +272,7 @@ mod tests {
             assert_eq!(game.alerts(), Some(0));
             assert!(game.hide_pipeline_banner());
             assert_eq!(game.appearance(), [0, 65, 125]);
+            assert_eq!(game.sticks(), [25, 0, 175, 1]);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -256,6 +282,7 @@ mod tests {
         let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.appearance(), [UNSET; 3]);
+        assert_eq!(game.sticks(), [UNSET; 4]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

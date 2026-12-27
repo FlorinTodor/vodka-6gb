@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 //! Controllers, keyboard and mouse of a PC, for the game's own engine.
 //!
@@ -28,6 +29,7 @@ mod prompts;
 mod ps5_trigger;
 mod rumble;
 mod script;
+pub mod sticks;
 mod touchpad;
 mod vehicle;
 mod xinput;

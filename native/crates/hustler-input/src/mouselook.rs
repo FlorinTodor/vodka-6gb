@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 //! Native 1:1 mouse aiming for retail b99f876b, ported from Darner's
 //! `mousehook.rs` (v2026.12.04.01; RVAs from the preferred base
 //! `0x140000000`).
@@ -833,11 +834,11 @@ fn raw_input(lparam: isize) {
 
 /// Whether a HUD component of `hash` shows, in the HUD manager's sorted
 /// table (`entries`, `count` 16-byte entries), as the title's
-/// `0x1452295a0` judges it.
+/// `0x1452295a0` judges it. Unknown components return None.
 ///
 /// # Safety
 /// `entries` points at `count` entries of the live table.
-unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -> bool {
+unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -> Option<bool> {
     let (mut lo, mut hi) = (0usize, count);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
@@ -852,22 +853,22 @@ unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -
                 unsafe {
                     let comp = ((entry + 8) as *const u64).read_unaligned();
                     if !ptr_ok(comp) {
-                        return false;
+                        return None;
                     }
                     let vtbl = (comp as *const u64).read_unaligned();
                     if !ptr_ok(vtbl) || ((vtbl + 0x28) as *const u64).read_unaligned() != (base + HUD_STD_STATE_VFN) as u64 {
-                        return false;
+                        return None;
                     }
                     if ((comp + 0x3a) as *const u8).read() != 2 || ((comp + 0x38) as *const u16).read_unaligned() != 0 {
-                        return false;
+                        return Some(false);
                     }
                     let vis = ((comp + 0x34) as *const u32).read_unaligned();
-                    return (vis & 2) != 0 || (vis & 1) == 0;
+                    return Some((vis & 2) != 0 || (vis & 1) == 0);
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// The HUD manager's table: (entries, count), where it reads.
@@ -912,10 +913,10 @@ pub fn radial_wheel_active() -> bool {
             return false;
         }
         let Some((entries, count)) = hud_table(base) else { return false };
-        if hud_comp_visible(base, entries, count, HUD_PAUSE_MENU) || hud_comp_visible(base, entries, count, HUD_SHOP_MENU) {
+        if hud_comp_visible(base, entries, count, HUD_PAUSE_MENU).unwrap_or(false) || hud_comp_visible(base, entries, count, HUD_SHOP_MENU).unwrap_or(false) {
             return false;
         }
-        hud_comp_visible(base, entries, count, HUD_QUICK_SELECT)
+        hud_comp_visible(base, entries, count, HUD_QUICK_SELECT).unwrap_or(false)
     }
 }
 
@@ -923,7 +924,18 @@ pub fn radial_wheel_active() -> bool {
 /// pause, no player yet, the pause or shop menu, a modal; `None` in the
 /// world (the weapon wheel included).
 pub fn menu_or_paused() -> Option<&'static str> {
+    screen_shown(screen_base(), false)
+}
+
+/// Only shape physical input in confirmed gameplay, including with mouse aim off.
+pub(crate) fn pad_gameplay() -> bool {
     let base = screen_base();
+    base != 0 && screen_shown(base, true).is_none()
+}
+
+/// Mouse aim historically allows the wheel and tolerates incomplete HUD
+/// state. A pad must retain its full travel in both cases.
+fn screen_shown(base: usize, pad: bool) -> Option<&'static str> {
     if base == 0 {
         return None;
     }
@@ -945,24 +957,31 @@ pub fn menu_or_paused() -> Option<&'static str> {
         if byte(SYS_PAUSE) != 0 {
             return Some("sys_pause");
         }
-        if ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0 {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if player == 0 || (pad && !ptr_ok(player)) {
             return Some("no_local_player");
         }
         if let Some((entries, count)) = hud_table(base) {
-            if hud_comp_visible(base, entries, count, HUD_PAUSE_MENU) {
+            let blocked = |hash| hud_comp_visible(base, entries, count, hash).unwrap_or(pad);
+            if blocked(HUD_PAUSE_MENU) {
                 return Some("pause_menu");
             }
-            if hud_comp_visible(base, entries, count, HUD_SHOP_MENU) {
+            if blocked(HUD_SHOP_MENU) {
                 return Some("shop_menu");
             }
-            if hud_comp_visible(base, entries, count, HUD_QUICK_SELECT) {
-                return None;
+            if blocked(HUD_QUICK_SELECT) {
+                return pad.then_some("radial");
             }
+        } else if pad {
+            return Some("hud_unavailable");
         }
         if ((base + EXTRA_PAUSE) as *const u32).read_unaligned() != 0 {
             return Some("extra_pause");
         }
         let modal = ((base + UI_MODAL_MGR) as *const u64).read_unaligned();
+        if pad && !ptr_ok(modal) {
+            return Some("modal_unavailable");
+        }
         if ptr_ok(modal) && ((modal + 0x14) as *const u32).read_unaligned() != 0 {
             return Some("modal");
         }

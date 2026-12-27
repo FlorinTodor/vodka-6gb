@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Apply desktop overlay preferences and preserve legacy corners.
 // VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
@@ -27,7 +28,7 @@ use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, S
 
 use crate::engine;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{KEYS, UNSET};
+use crate::start::desktop::shortcuts::{KEYS, STICKS, UNSET};
 use crate::render::{GIVEN_UP, dlss, streamline};
 
 /// An option, and what the player wants of it.
@@ -328,6 +329,7 @@ pub fn load(path: PathBuf) {
     }
     if let Some(keys) = desktop::keys() {
         appearance_defaults(&mut opts, keys.appearance());
+        stick_defaults(&mut opts, keys.sticks());
         if let Some(alerts) = keys.alerts()
             && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
         {
@@ -375,6 +377,8 @@ fn tell(o: &Opt) {
         Target::PanelSide | Target::PanelPosition | Target::PanelScale | Target::MenuScale | Target::OverlayOpacity => {
             crate::panels::restyle();
         }
+        Target::StickSensitivity(stick) => hustler_input::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => hustler_input::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PerfAlerts => crate::panels::set_alerts(value.unwrap_or(1.0) as u8),
         Target::PanelKey(_) => {
@@ -473,6 +477,14 @@ pub(crate) fn cycle_overlay() -> Result<(), String> {
         (s.path.clone(), o.def)
     };
     keep_chosen(&path, def)
+}
+
+fn stick_defaults(opts: &mut [Opt], values: [u8; 4]) {
+    for ((key, unit), value) in STICKS.into_iter().zip(values) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
+        }
+    }
 }
 
 fn appearance_defaults(opts: &mut [Opt], [position, opacity, scale]: [u8; 3]) {
@@ -952,6 +964,32 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn stick_defaults_allow_live_overrides_and_restore_the_profile() {
+        let mut all = opts("left_stick_curve=linear\nright_stick_sensitivity=200%\nright_stick_sensitivity=30%\n");
+        stick_defaults(&mut all, [25, 1, 175, 0]);
+        for (key, saved, normal, value) in [
+            ("left_stick_sensitivity", "25%", "100%", 0.25),
+            ("left_stick_curve", "quadratic", "linear", 0.0),
+            ("right_stick_sensitivity", "175%", "100%", 2.0),
+            ("right_stick_curve", "linear", "linear", 0.0),
+        ] {
+            let o = opt(&mut all, key);
+            assert_eq!(o.usual(), saved);
+            assert_eq!(o.value(), Some(value));
+            assert!(!idle(o.def) && !o.def.ini_only() && !o.def.at_launch() && !o.def.target.in_block());
+            assert!(matches!(o.def.when, When::Now));
+            o.pick = choice(o.def, "default").unwrap();
+            assert_eq!(o.text(o.value().unwrap()), saved);
+            o.profile = None;
+            assert_eq!(o.usual(), normal);
+        }
+        stick_defaults(&mut all, [0, 2, 201, UNSET]);
+        for (key, _) in STICKS {
+            assert_eq!(opt(&mut all, key).value(), None);
+        }
     }
 
     #[test]

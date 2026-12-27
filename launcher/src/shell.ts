@@ -781,7 +781,7 @@ async function launchNative(): Promise<void> {
   // Blur checks the new game folder before it enters the config queue.
   if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return
   if (!available() || profileEditBlocked()) return
-  const detail = t('Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.')
+  const detail = t('Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut, overlay and controller stick settings override desktop defaults.')
   // A queued first save can select a different bindings folder.
   if (state.bindingsSaveTimer !== undefined || state.savingCount > 0) {
     try {

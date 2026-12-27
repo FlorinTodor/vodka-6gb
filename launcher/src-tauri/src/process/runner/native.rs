@@ -1,9 +1,10 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{Channel, Defaults, KEYS, UNSET};
+use crate::native_shortcuts::{Channel, Defaults, KEYS, STICKS, UNSET};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -153,6 +154,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         position: choice("panel_position", true, 1.0).unwrap_or(UNSET),
         opacity: choice("overlay_opacity", true, 100.0).unwrap_or(UNSET),
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
+        sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
     }
 }
 
@@ -408,6 +410,12 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+        let sticks = "left_stick_sensitivity=25%\nleft_stick_curve=linear\nright_stick_sensitivity=175%\nright_stick_curve=quadratic\n";
+        std::fs::write(&path, sticks).unwrap();
+        assert_eq!(profile_defaults(dir), Defaults { sticks: [25, 0, 175, 1], ..usual });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), sticks);
+        std::fs::write(&path, "left_stick_sensitivity=30%\nright_stick_curve=cubic\n").unwrap();
+        assert_eq!(profile_defaults(dir), usual);
         let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
         std::fs::write(&path, appearance).unwrap();
         assert_eq!(

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
@@ -110,6 +111,8 @@ struct Reader {
 /// What all pads together read, and which kind of them the player is using.
 struct Pads {
     all: PadState,
+    /// The scripted first slot, if still selected after device routing.
+    scripted: Option<PadState>,
     used: Option<LastInput>,
 }
 
@@ -153,7 +156,7 @@ impl Reader {
         let hid = self.reports.iter().map(|&(_, pad)| pad).reduce(|all, pad| merged(&[Some(all), Some(pad)]));
         let used = select_host_pads(mode, &mut pads, active, hid);
         self.host_buttons = pads.map(|pad| pad.map_or(0, |p| p.buttons));
-        Pads { all: joined_input(mode, &pads, hid), used }
+        Pads { all: joined_input(mode, &pads, hid), scripted: self.script.as_ref().and(pads[0]), used }
     }
 
     /// The game's part of what the pads read, nothing while something of ours has the input (`out`).
@@ -191,7 +194,7 @@ pub(crate) fn next() -> Keys {
     for_game(reader, window, out, pads)
 }
 
-fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, used }: Pads) -> Keys {
+fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, scripted, used }: Pads) -> Keys {
     *lock(&PADS_NOW) = all;
     if let Some(input) = used
         && !out
@@ -201,6 +204,10 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         reader.pad_used = true;
     }
     let mut pad = reader.game_pad(out, all);
+    // F10, activity and mouse handoff all see full travel. Shape only the
+    // selected physical axes, before any keyboard or mouse axes replace them.
+    let physical = window.and(reader.pads[0]);
+    let shaped = |pad| crate::sticks::shaped(pad, physical, scripted, crate::mouselook::pad_gameplay);
 
     // Disabling custom bindings alone still exposes raw keys and the fixed pad mapping.
     if mnk::controller_only() {
@@ -209,7 +216,7 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         if used.is_some() {
             touched();
         }
-        lock(&SHOWN).next(pad);
+        lock(&SHOWN).next(shaped(pad));
         return Keys::default();
     }
 
@@ -243,7 +250,7 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     let fire_ready = wheel.is_some() && crate::native_actions::aircraft_fire_ready();
     let actions = reader.aircraft.route(&mut pad, &reader.host_buttons, &reader.reports, wheel, fire_ready);
     aircraft::publish(actions);
-    lock(&SHOWN).next(typed.merge(pad));
+    lock(&SHOWN).next(typed.merge(shaped(pad)));
     keyboard
 }
 
@@ -286,7 +293,7 @@ mod tests {
         let mut reader = Reader::new(None);
         let mut read = |out, all, used| {
             keys::press(b'W');
-            assert!(for_game(&mut reader, None, out, Pads { all, used }).is_empty());
+            assert!(for_game(&mut reader, None, out, Pads { all, scripted: None, used }).is_empty());
             shown().pad
         };
         assert_eq!(read(false, PadState::REST, None), PadState::REST);

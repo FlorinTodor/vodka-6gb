@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.3 - A startup crash fixed, and repairs for the native renderer
 
 - **Native renderer, Radeon cards:** the launcher keeps it closed on all Radeon cards for now. On RX 7000 and 9000 the graphics card often stopped responding within a minute. To help us test it, set `LARP_NATIVE_RADEON=1` under custom environment variables.
 - **Native renderer, first start:** the launcher stays open and shows how far the shaders are. It said that the game was running and minimized itself, although the preparation takes several minutes.

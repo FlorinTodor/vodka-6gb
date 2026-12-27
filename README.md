@@ -41,10 +41,16 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
 
+### New in 1.1.2
+
+- **Native renderer**, experimental and off by default: **Settings → Graphics → Experimental → Renderer**. As fast as the normal one in our test flights, steadier on the open road, with up to 0.4 GB more video memory. It needs Windows 11 24H2, lacks several features and crashes on some cards.
+- **NVIDIA with DLSS frame generation:** the launcher warns about the 621 drivers, which crash far more often in our reports than 617.42.
+- **Clearer crash messages**, and **Resizable BAR** as a setting.
+
 ### New in 1.1.2 Beta 3
 
 - **AMD:** video memory no longer fills up within a minute, as in Beta 1 and 2.
-- **NVIDIA with DLSS frame generation:** a switch against our most reported crash is on by default.
+- **NVIDIA with DLSS frame generation:** a switch against our most reported crash. It did not help, so 1.1.2 turns it off again.
 - **Graphics presets** leave frame generation as you set it.
 
 ### New in 1.1.2 Beta 2
@@ -306,7 +312,7 @@ The [native build guide](native/README.md) covers the separate, opt-in Windows p
 
 ## Modified version
 
-This is a modified version of VODKA by skuza, which was at <https://git.gtahub.st/skuza/vodka> until the project shut down. ClemEsBot1 has modified it since 2026-12-22. This version is dated 2026-12-26. Its source and releases are at <https://git.gtahub.st/ClemEsBot1/vodka-continued>. It is not an official VODKA release, and the original project does not support it.
+This is a modified version of VODKA by skuza, which was at <https://git.gtahub.st/skuza/vodka> until the project shut down. ClemEsBot1 has modified it since 2026-12-22. This version is dated 2026-12-27. Its source and releases are at <https://git.gtahub.st/ClemEsBot1/vodka-continued>. It is not an official VODKA release, and the original project does not support it.
 
 The licence is **GPL-3.0-or-later**, as for the original. See [LICENSE](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/LICENSE). The licence texts of bundled libraries are in the `licenses` folder of the package.
 

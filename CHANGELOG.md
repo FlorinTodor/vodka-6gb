@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.4 Beta 1 - Frame generation and sharper textures for the native renderer
 
 - **Native renderer, frame generation:** RTX 20 and 30 cards can now use DLSS frame generation, and RTX 40 cards 3x and 4x, with the MFG Unlocker or DLSS INT8 as in the normal renderer. Tested with 3x on an RTX 4070 SUPER; RTX 20 and 30 are not tested yet. Reflex stays on where a card is refused frame generation. By **ciborg900** ([#448](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/448), [#450](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/450)). Reported by **wolrkaiser** and **OBi** on Fluxer.
 - **Native renderer, sharper textures with DLSS:** textures were picked for the lower resolution DLSS starts from, so they looked blurry. They are now picked for the resolution you see. `LARP_SECONDARY_MIP_BIAS=off` gives the old look. By **Sinkleberg** ([#456](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/456)).

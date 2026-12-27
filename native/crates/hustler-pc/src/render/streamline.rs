@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Go on when Streamline warns that the card's memory is full, after Darner b7aeb708 by TrustNo1 (GPL-3.0-or-later).
 //! NVIDIA Streamline: DLSS frame generation and Reflex, as larp-dilih 1.2.2 drives them (GPL-3.0; its way is Darner's).
 //!
 //! Streamline shows the frames: the window's buffers are its proxy, and one present of ours becomes the generated frames and the engine's own, at
@@ -158,6 +159,16 @@ macro_rules! once {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::$level!($($arg)*));
     }};
+}
+
+/// Whether a call did what it was asked for. (That the card's memory is full is a warning, which comes with answers that are right.)
+fn fine(code: i32) -> bool {
+    matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM)
+}
+
+/// How many frames may be generated to each of the engine's, by what `slDLSSGGetState` answered: one where it did not.
+fn most_of(code: i32, said: u32) -> u32 {
+    if fine(code) { said.max(1) } else { 1 }
 }
 
 /// Loads Streamline and asks for frame generation and Reflex, where it was
@@ -885,7 +896,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, with the options it reads.
             let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
-            let most = if code == abi::RESULT_OK { state.num_frames_to_generate_max.max(1) } else { 1 };
+            let most = most_of(code, state.num_frames_to_generate_max);
             MOST.store(most, Relaxed);
             options.num_frames_to_generate = count.min(most);
         }
@@ -898,7 +909,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             result = abi::result_name(code),
             "Streamline frame generation switched"
         );
-        if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
+        if fine(code) {
             given.on = on;
             given.count = wanted;
             if !on {
@@ -929,8 +940,11 @@ pub(crate) fn presented() {
     let viewport = abi::ViewportHandle::new(VIEWPORT);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
-    if code != abi::RESULT_OK {
+    if !fine(code) {
         return;
+    }
+    if code == abi::RESULT_WARN_OUT_OF_VRAM {
+        once!(info, "Streamline: it says that the card's memory is full; frame generation goes on");
     }
     SHOWN.store(state.num_frames_actually_presented, Relaxed);
     SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
@@ -1080,6 +1094,13 @@ pub(crate) fn line() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_card_takes_no_generated_frames_away() {
+        assert_eq!([abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM].map(|code| most_of(code, 3)), [3, 3]);
+        assert_eq!([abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM].map(|code| most_of(code, 0)), [1, 1]);
+        assert_eq!([1, abi::RESULT_FEATURE_NOT_SUPPORTED, -1].map(|code| (fine(code), most_of(code, 3))), [(false, 1); 3]);
+    }
 
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Supervise replacements and report their actual exit status.
 // VODKA Continued, 2026-12-27. Pass the desktop stop event to native play alone.
 // VODKA Continued, 2026-12-27. Keep the play lock through native restarts.
 // VODKA Continued, 2026-12-27. Read selected launch values from an explicit desktop configuration.
@@ -18,6 +19,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[path = "../../../restart.rs"]
+pub mod restart;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
@@ -155,25 +159,37 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-// ending::anew starts the next game with inherited standard streams, then
-// exits. Keep the session lock until the last writer closes, even if the
-// original process has already exited. Drain while it runs so it cannot
-// block on a full pipe. Drop the command's own writers right after spawn.
-fn play(mut cmd: Command, mut log: File) -> Result<()> {
-    let (mut reader, writer) = io::pipe()?;
-    let mut game = cmd.stdout(writer.try_clone()?).stderr(writer).spawn()?;
-    drop(cmd);
-    let copied = io::copy(&mut reader, &mut log);
-    if copied.is_err() {
-        // A full disk must not break the game's output or release the lock.
-        let _ = io::copy(&mut reader, &mut io::sink());
-    }
-    let status = game.wait()?;
-    copied?;
+// A matching runtime asks this helper to start the next game after the old
+// one exits. Keep one lock and log, but wait for every process in the chain.
+fn play(command: impl FnMut(Option<&str>) -> Command, mut log: File) -> Result<()> {
+    let mut log_error = None;
+    let status = restart::supervise(command, |cmd| play_once(cmd, &mut log, &mut log_error))?;
     if !status.success() {
         return Err(format!("Native game exited with {status}").into());
     }
+    if let Some(error) = log_error {
+        return Err(error.into());
+    }
     Ok(())
+}
+
+fn play_once(
+    mut cmd: Command,
+    log: &mut File,
+    log_error: &mut Option<io::Error>,
+) -> io::Result<std::process::ExitStatus> {
+    let (mut reader, writer) = io::pipe()?;
+    let mut game = cmd.stdout(writer.try_clone()?).stderr(writer).spawn()?;
+    // Drain descendants too, including games with the older restart path.
+    drop(cmd);
+    if log_error.is_none() {
+        *log_error = io::copy(&mut reader, log).err();
+    }
+    if log_error.is_some() {
+        // A full disk must not discard a restart or release the session lock.
+        let _ = io::copy(&mut reader, &mut io::sink());
+    }
+    game.wait()
 }
 
 fn digest(paths: &[PathBuf], extra: &[u8]) -> Result<String> {
@@ -418,6 +434,12 @@ impl Session {
     }
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
+        let mut cmd = self.configured(dir, check);
+        cmd.arg("-skipToIIS");
+        cmd
+    }
+
+    fn configured(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root);
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
@@ -433,8 +455,7 @@ impl Session {
                 }
                 .to_string(),
             )
-            .env("LARP_RESOLUTION", &self.resolution)
-            .arg("-skipToIIS");
+            .env("LARP_RESOLUTION", &self.resolution);
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
         }
@@ -615,9 +636,24 @@ impl Session {
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
         }
         let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
-        let mut cmd = self.runtime(&dir, false);
-        cmd.env("VODKA_NATIVE_ADAPTER", adapter);
-        play(cmd, log)
+        play(
+            |arguments| {
+                let mut cmd = match arguments {
+                    None => self.runtime(&dir, false),
+                    Some(arguments) => {
+                        let mut cmd = self.configured(&dir, false);
+                        #[cfg(windows)]
+                        std::os::windows::process::CommandExt::raw_arg(&mut cmd, arguments);
+                        #[cfg(not(windows))]
+                        cmd.arg(arguments);
+                        cmd
+                    }
+                };
+                cmd.env("VODKA_NATIVE_ADAPTER", &adapter);
+                cmd
+            },
+            log,
+        )
     }
 }
 

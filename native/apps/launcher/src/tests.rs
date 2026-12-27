@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Verify the final game status across supervised restarts.
 // VODKA Continued, 2026-12-27. Test saved settings and explicit overrides.
 // VODKA Continued, 2026-12-27. Check cache controls and inherited environment isolation.
 // VODKA Continued, 2026-12-27. Check memory overrides and isolation.
@@ -522,4 +523,65 @@ fn only_supported_values_follow_the_current_profile() {
     assert_eq!(next.resolution, "auto");
     assert_eq!(next.dstorage_gb, DEFAULT_DSTORAGE_GB);
     assert!(next.card_budget.is_none() && next.stream_budget.is_none() && next.dred.is_none());
+}
+
+// Run this test binary as a synthetic game, without a renderer or game files.
+#[cfg(windows)]
+#[test]
+fn restart_child() {
+    let Ok(action) = env::var("TEST_RESTART_ACTION") else {
+        return;
+    };
+    let id = env::var(restart::KEY).unwrap();
+    eprintln!("test game {action}");
+    match action.as_str() {
+        "unwritten" => std::process::exit(restart::EXIT as i32),
+        "fail" => std::process::exit(23),
+        "ok" => (),
+        _ => {
+            restart::send(&id, &action).unwrap();
+            std::process::exit(restart::EXIT as i32);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_replacements_report_their_own_exit_and_keep_one_log() {
+    for (actions, success) in [
+        (&["ok"][..], true),
+        (&["fail"], false),
+        (&["unwritten"], false),
+        (&["", "ok"], true),
+        (&["first", "fail"], false),
+        (&["first", r#"-mode "two words" 雪"#, "ok"], true),
+        (&["first", "second", "fail"], false),
+    ] {
+        let folder = Folder::new("restart");
+        let log = folder.0.join("test.log");
+        let mut calls = 0usize;
+        let result = play(
+            |args| {
+                assert_eq!(args, calls.checked_sub(1).map(|i| actions[i]));
+                let mut cmd = Command::new(env::current_exe().unwrap());
+                cmd.args(["--exact", "tests::restart_child", "--nocapture"])
+                    .env("TEST_RESTART_ACTION", actions[calls]);
+                calls += 1;
+                cmd
+            },
+            File::create(&log).unwrap(),
+        );
+        assert_eq!(calls, actions.len());
+        assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
+        let contents = fs::read_to_string(log).unwrap();
+        assert_eq!(contents.matches("test game ").count(), actions.len());
+        if actions.last() == Some(&"fail") {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("Native game exited with ")
+            );
+        }
+    }
 }

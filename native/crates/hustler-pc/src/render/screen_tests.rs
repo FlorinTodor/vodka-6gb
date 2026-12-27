@@ -40,12 +40,13 @@ fn hidden([width, height]: [u32; 2]) -> Option<usize> {
 /// A texture of the engine's object `object` with these texels of four bytes.
 fn texture(gpu: &Gpu, all: &Textures, object: usize, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) -> Arc<Tex> {
     let tex = all.of(object, &[3, 0, 0, 0, width, 0, height, 1 | 1 << 16, format, 1, 0, 0, 5, 0]).unwrap();
-    fill(gpu, &tex.resource, [width, height], format, texel);
+    fill(gpu, &tex.resource, [width, height], format, |x, y| texel(x, y).to_le_bytes());
     tex
 }
 
-fn fill(gpu: &Gpu, into: &ID3D12Resource, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) {
+fn fill<const N: usize>(gpu: &Gpu, into: &ID3D12Resource, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> [u8; N]) {
     const PITCH: u32 = 256;
+    assert!(width as usize * N <= PITCH as usize);
     let from = committed(&gpu.device, D3D12_HEAP_TYPE_UPLOAD, u64::from(PITCH * height), D3D12_RESOURCE_FLAG_NONE);
     let place = |r: &ID3D12Resource, kind, what| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer nobody releases.
@@ -59,7 +60,7 @@ fn fill(gpu: &Gpu, into: &ID3D12Resource, [width, height]: [u32; 2], format: u32
         from.Map(0, None, Some(&mut p)).unwrap();
         for y in 0..height {
             for x in 0..width {
-                p.cast::<u8>().add((PITCH * y + 4 * x) as usize).cast::<u32>().write(texel(x, y));
+                p.cast::<u8>().add((PITCH * y) as usize).cast::<[u8; N]>().add(x as usize).write(texel(x, y));
             }
         }
         let rows = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
@@ -276,29 +277,24 @@ fn a_window_that_could_not_change_its_size_tries_again() {
     assert_eq!((s.shown, chain.size, chain.targets.len()), (if s.whys.is_empty() { 4 } else { 3 }, [32, 24], BUFFERS as usize), "{:?}", s.whys);
 }
 
-/// On a screen in HDR: the engine's picture is made for it, the interface is not.
-#[test]
-fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
-    let _card_test = crate::d3d::tests::one_at_a_time();
-    let Some(gpu) = Gpu::get() else { return };
-    const SIZE: [u32; 2] = [16, 4];
-    const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R10G10B10A2_UNORM;
-    let textures = Textures::new(&gpu.device).unwrap();
-    let scene = |x: u32, y: u32| 3 << 30 | x * 60 | y * 200 << 10 | 700 << 20;
-    // White, grey, colours; one that covers half of what is under it, one that is not there.
-    let colours = [0xffff_ffffu32, 0xff80_8080, 0xff10_90e0, 0xffff_0000, 0x8040_2010, 0];
-    let under = texture(&gpu, &textures, 0x100, SIZE, 24, scene);
-    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |x, _| *colours.get(x as usize).unwrap_or(&0));
+const SIZE: [u32; 2] = [16, 4];
+
+/// Draw small pictures into a target of the given format, without a window.
+fn draw_to(gpu: &Gpu, format: DXGI_FORMAT) -> impl FnMut(f32, &Tex, bool, Option<&Tex>) -> Shot + '_ {
+    fn part(t: &Tex, bright: bool) -> Part<'_> {
+        Part { texture: &t.resource, format: DXGI_FORMAT(t.format as i32), bright }
+    }
+
     let mut pass = Pass::new(&gpu.device).unwrap();
     // SAFETY: a target of the test's with its view; lists run before anything goes.
-    let mut drawn = |white: f32, under: &Tex, bright: bool, over: Option<&Tex>| unsafe {
+    move |white, under, bright, over| unsafe {
         let desc = D3D12_RESOURCE_DESC1 {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: SIZE[0].into(),
             Height: SIZE[1],
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format: FORMAT,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             ..Default::default()
@@ -316,17 +312,141 @@ fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
         gpu.device.CreateRenderTargetView(&target, None, view);
         let mut read = None;
         gpu.run(|l| {
-            let part = |t: &'static ID3D12Resource, format: u32, bright| Part { texture: t, format: DXGI_FORMAT(format as i32), bright };
-            // (They outlive the call.)
-            let lent = |t: &Tex| std::mem::transmute::<&ID3D12Resource, &'static ID3D12Resource>(&t.resource);
-            let laid = Laid { under: part(lent(under), under.format, bright), over: over.map(|o| part(lent(o), o.format, false)), white };
-            pass.draw(&gpu.device, l, 0, view, SIZE, FORMAT, &laid).unwrap();
+            let mut laid = Laid::new(part(under, bright), white);
+            laid.over = over.map(|o| part(o, false));
+            pass.draw(&gpu.device, l, 0, view, SIZE, format, &laid).unwrap();
             barrier(l, &target, Use::Target, Use::CopiedFrom);
             read = Some(read_back(&gpu.device, l, &target).unwrap());
         });
         let (bytes, rows) = read.unwrap();
-        Shot { size: SIZE, format: FORMAT, pitch: rows.RowPitch as usize, rows: mapped(&bytes).unwrap(), white }
+        Shot { size: SIZE, format, pitch: rows.RowPitch as usize, rows: mapped(&bytes).unwrap(), white }
+    }
+}
+
+struct ResetLight;
+
+impl Drop for ResetLight {
+    fn drop(&mut self) {
+        set_color_filter(None);
+        set_exposure_ev(None);
+    }
+}
+
+#[test]
+fn scene_adjustments_preserve_the_interface_in_sdr_and_pq() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let _reset = ResetLight;
+    let Some(gpu) = Gpu::get() else { return };
+    // SAFETY: identify the actual test device by its adapter LUID.
+    let desc = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
+        factory.EnumAdapterByLuid::<IDXGIAdapter1>(gpu.device.GetAdapterLuid()).unwrap().GetDesc1().unwrap()
     };
+    eprintln!("Presentation adapter: {}", String::from_utf16_lossy(&desc.Description).trim_end_matches('\0'));
+    let textures = Textures::new(&gpu.device).unwrap();
+    let ui = texture(&gpu, &textures, 0x200, SIZE, 28, |x, _| if x == 2 { 0xff50_a0b0 } else { 0 });
+    for hdr in [false, true] {
+        let (format, white, unpack) = if hdr {
+            (DXGI_FORMAT_R10G10B10A2_UNORM, 200.0, ten as fn(u32) -> [i32; 3])
+        } else {
+            (DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, eight as fn(u32) -> [i32; 3])
+        };
+        let scene = |x: u32, _: u32| match (hdr, x) {
+            (false, 0) => 0xff78_bec8,
+            (false, _) => 0xff8c_8c8c,
+            (true, 0) => 3 << 30 | 480 << 20 | 550 << 10 | 580,
+            (true, _) => 3 << 30 | 520 << 20 | 520 << 10 | 520,
+        };
+        let under = texture(&gpu, &textures, 0x100 + hdr as usize, SIZE, format.0 as u32, scene);
+        let mut draw = draw_to(&gpu, format);
+        let mut render = |filter, ev, covered: bool| {
+            set_color_filter(Some(filter));
+            set_exposure_ev(Some(ev));
+            draw(white, &under, hdr, covered.then_some(&ui))
+        };
+        let baseline = render(0.0, 0.0, true);
+        let opaque = at(&baseline, 2, 0);
+        assert_ne!(opaque, scene(2, 0));
+        for y in 0..SIZE[1] {
+            for x in 0..SIZE[0] {
+                if x != 2 {
+                    assert_eq!(at(&baseline, x, y), scene(x, y));
+                }
+            }
+        }
+        let half = render(0.5, 0.0, true);
+        assert_eq!(at(&half, 0, 0), at(&render(50.0, 0.0, true), 0, 0));
+        let filtered = render(100.0, 0.0, true);
+        let warm = unpack(at(&filtered, 0, 0));
+        assert!(unpack(scene(0, 0))[2] < unpack(at(&half, 0, 0))[2] && unpack(at(&half, 0, 0))[2] < warm[2]);
+        assert_eq!(warm, if hdr { [579, 549, 505] } else { [199, 189, 134] });
+        assert_eq!(at(&filtered, 1, 0), scene(1, 0));
+        assert_eq!(at(&filtered, 2, 0), opaque);
+        eprintln!("White {white}: {:?} -> {warm:?}, grey {:?}, UI {:?}", unpack(scene(0, 0)), unpack(at(&filtered, 1, 0)), unpack(opaque));
+        // Reference codes for half and twice the decoded light of sRGB 140/255 or ST 2084 520/1023.
+        for (ev, expected) in [(-1.0, if hdr { 451 } else { 101 }), (1.0, if hdr { 593 } else { 192 })] {
+            let shot = render(0.0, ev, true);
+            let grey = unpack(at(&shot, 1, 0));
+            assert_eq!(grey, [expected; 3]);
+            assert_eq!(at(&shot, 2, 0), opaque);
+            let both = render(100.0, ev, true);
+            assert_ne!(at(&both, 0, 0), at(&shot, 0, 0));
+            assert_eq!(at(&both, 2, 0), opaque);
+            let bare = render(100.0, ev, false);
+            assert_eq!(at(&both, 0, 0), at(&bare, 0, 0));
+            eprintln!("White {white}, {ev:+} EV: {grey:?}, both {:?}, UI {:?}", unpack(at(&both, 0, 0)), unpack(at(&both, 2, 0)));
+        }
+        let reset = render(0.0, 0.0, true);
+        for y in 0..SIZE[1] {
+            for x in 0..SIZE[0] {
+                assert_eq!(at(&reset, x, y), at(&baseline, x, y));
+            }
+        }
+    }
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+#[test]
+fn scene_exposure_decodes_sdr_unorm_but_leaves_float_inputs_linear() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let _reset = ResetLight;
+    let Some(gpu) = Gpu::get() else { return };
+    let textures = Textures::new(&gpu.device).unwrap();
+    let bgra = texture(&gpu, &textures, 0x100, SIZE, 87, |_, _| 0xff8c_8c8c);
+    let sdr10 = texture(&gpu, &textures, 0x200, SIZE, 24, |_, _| 3 << 30 | 520 << 20 | 520 << 10 | 520);
+    let float = textures.of(0x300, &[3, 0, 0, 0, SIZE[0], 0, SIZE[1], 1 | 1 << 16, 10, 1, 0, 0, 5, 0]).unwrap();
+    // Half floats: 0.125, 0.25, 0.5 and 1.0.
+    let pixel = 0x3c00_3800_3400_3000_u64;
+    fill(&gpu, &float.resource, SIZE, 10, |_, _| pixel.to_le_bytes());
+    let mut draw = draw_to(&gpu, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    let rgba = |s: Shot| u64::from_le_bytes(s.rows[..8].try_into().unwrap());
+    assert_eq!(rgba(draw(0.0, &float, false, None)), pixel);
+    set_exposure_ev(Some(1.0));
+    let doubled = rgba(draw(0.0, &float, false, None));
+    assert_eq!(doubled, 0x3c00_3c00_3800_3400);
+    let b = draw_to(&gpu, DXGI_FORMAT_B8G8R8A8_UNORM)(0.0, &bgra, false, None);
+    let t = draw_to(&gpu, DXGI_FORMAT_R10G10B10A2_UNORM)(0.0, &sdr10, false, None);
+    assert_eq!(eight(at(&b, 0, 0)), [192; 3]);
+    assert_eq!(ten(at(&t, 0, 0)), [713; 3]);
+    eprintln!("+1 EV: RGBA16F {doubled:016x}, BGRA8 {:?}, SDR10 {:?}", eight(at(&b, 0, 0)), ten(at(&t, 0, 0)));
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+/// On a screen in HDR: the engine's picture is made for it, the interface is not.
+#[test]
+fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(gpu) = Gpu::get() else { return };
+    const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R10G10B10A2_UNORM;
+    let textures = Textures::new(&gpu.device).unwrap();
+    let scene = |x: u32, y: u32| 3 << 30 | x * 60 | y * 200 << 10 | 700 << 20;
+    // White, grey, colours; one that covers half of what is under it, one that is not there.
+    let colours = [0xffff_ffffu32, 0xff80_8080, 0xff10_90e0, 0xffff_0000, 0x8040_2010, 0];
+    let under = texture(&gpu, &textures, 0x100, SIZE, 24, scene);
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |x, _| *colours.get(x as usize).unwrap_or(&0));
+    let mut drawn = draw_to(&gpu, FORMAT);
     // 100 nits are 0.50808 of the scale, in every colour.
     let shot = drawn(100.0, &under, true, Some(&over));
     assert_eq!(ten(at(&shot, 0, 0)), [520; 3], "white");

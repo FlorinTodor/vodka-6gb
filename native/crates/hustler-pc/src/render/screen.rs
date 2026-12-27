@@ -10,6 +10,7 @@
 //! The window is the engine's own ([`crate::system`] makes it); [`frames`] counts what it shows, and [`pictures`] of it are for whoever asks.
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -36,6 +37,21 @@ const IN_THE_AIR: usize = 8;
 const CORNER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screen_corner.dxil"));
 const TEXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screen_texel.dxil"));
 const PANE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screen_pane.dxil"));
+
+static REDUCTION: AtomicU32 = AtomicU32::new(0.0_f32.to_bits());
+static EXPOSURE_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+/// A fraction up to one, or a percentage above one.
+pub(crate) fn set_color_filter(percent_or_part: Option<f64>) {
+    let value = percent_or_part.filter(|v| v.is_finite()).unwrap_or(0.0);
+    let reduction = if value > 1.0 { value / 100.0 } else { value };
+    REDUCTION.store((reduction.clamp(0.0, 1.0) as f32).to_bits(), Relaxed);
+}
+
+pub(crate) fn set_exposure_ev(ev: Option<f64>) {
+    let ev = ev.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-2.0, 2.0);
+    EXPOSURE_SCALE.store(2.0_f32.powf(ev as f32).to_bits(), Relaxed);
+}
 
 /// One of the pictures of a present, as the engine describes it. (Each covers the whole screen: it asks for nothing else.)
 #[repr(C)]
@@ -235,20 +251,18 @@ impl State {
         } else {
             None
         };
+        // Both pictures of a frame use the same settings, even if the player changes one between draws.
+        let under = Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT };
+        let mut laid = Laid::new(under, chain.white);
         // SAFETY: an open list of ours; the buffer, the pictures (kept with the list) and the panels' sheets live until it has run.
         let read = unsafe {
             if let Some((bare, view)) = &bare {
                 framegen::Bare::begins(&list, bare);
-                let under = Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT };
-                self.pass.draw(&self.device, &list, n as u32, *view, size, format, &Laid { under, over: None, white: chain.white })?;
+                self.pass.draw(&self.device, &list, n as u32, *view, size, format, &laid)?;
                 framegen::Bare::ends(&list, bare);
             }
             barrier(&list, buffer, Use::Shown, Use::Target);
-            let laid = Laid {
-                under: Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT },
-                over: over.as_ref().map(|(t, f, bright)| Part { texture: &t.resource, format: *f, bright: *bright }),
-                white: chain.white,
-            };
+            laid.over = over.as_ref().map(|(t, f, bright)| Part { texture: &t.resource, format: *f, bright: *bright });
             self.pass.draw(&self.device, &list, n as u32, *view, size, format, &laid)?;
             for pane in &panes {
                 let sheet = Sheet::of(&mut self.sheets, &self.device, pane, self.air.fence.GetCompletedValue());
@@ -717,6 +731,20 @@ struct Laid<'a> {
     over: Option<Part<'a>>,
     /// On a screen in HDR: how bright white is that nobody made for it (nits). 0: the screen is none.
     white: f32,
+    reduction: f32,
+    exposure_scale: f32,
+}
+
+impl<'a> Laid<'a> {
+    fn new(under: Part<'a>, white: f32) -> Self {
+        Self {
+            under,
+            over: None,
+            white,
+            reduction: f32::from_bits(REDUCTION.load(Relaxed)),
+            exposure_scale: f32::from_bits(EXPOSURE_SCALE.load(Relaxed)),
+        }
+    }
 }
 
 struct Pass {
@@ -732,7 +760,7 @@ impl Pass {
         let parameters = [
             D3D12_ROOT_PARAMETER1 {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 6, ..Default::default() } },
+                Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 8, ..Default::default() } },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
             },
             // A panel's texels.
@@ -863,6 +891,7 @@ impl Pass {
         const COVERED: u32 = 1;
         const UNDER_IS_PLAIN: u32 = 2;
         const OVER_IS_PLAIN: u32 = 4;
+        const UNDER_IS_LINEAR: u32 = 8;
         let pipeline = self.pipeline(device, format, false)?;
         let slot = 2 * (n % IN_THE_AIR as u32);
         // SAFETY: the caller's; the slots are this list's alone.
@@ -884,11 +913,22 @@ impl Pass {
             let mut what = 0;
             if bright && !laid.under.bright {
                 what |= UNDER_IS_PLAIN;
+            } else if !bright && !laid.under.bright && laid.under.format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                what |= UNDER_IS_LINEAR;
             }
             if let Some(over) = &laid.over {
                 what |= COVERED | if bright && !over.bright { OVER_IS_PLAIN } else { 0 };
             }
-            let constants = [slot, slot + 1, what, laid.white.to_bits(), (size[0] as f32).to_bits(), (size[1] as f32).to_bits()];
+            let constants = [
+                slot,
+                slot + 1,
+                what,
+                laid.white.to_bits(),
+                (size[0] as f32).to_bits(),
+                (size[1] as f32).to_bits(),
+                laid.reduction.to_bits(),
+                laid.exposure_scale.to_bits(),
+            ];
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.signature);
             list.SetPipelineState(&pipeline);

@@ -254,7 +254,10 @@ fn item(o: &settings::Shown) -> Item {
         None => {
             let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
             let of = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
-            Is::One { of, at: o.pick.map_or(0, |pick| pick + 1) }
+            match &o.custom {
+                Some((value, next)) => Is::Custom { of, value: value.clone(), next: next + 1 },
+                None => Is::One { of, at: o.pick.map_or(0, |pick| pick + 1) },
+            }
         }
     };
     let when = match o.def.when {

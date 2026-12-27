@@ -68,6 +68,10 @@ pub enum Target {
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
+    /// Reduction of the scene's yellow cast in percent.
+    ColorFilter,
+    /// Scene exposure in stops.
+    Exposure,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -118,6 +122,8 @@ impl Target {
             Target::FirstPersonFov => Some("game"),
             // (The blur of what is out of focus flickers with programs made from source: `ScreenEffect::by_default`.)
             Target::ScreenEffect(effect) => Some(if effect.by_default() { "on" } else { "off" }),
+            Target::ColorFilter => Some("0%"),
+            Target::Exposure => Some("0"),
             Target::DisplayMode => Some("borderless"),
             Target::FramePacing => Some("on"),
             Target::VSync | Target::Hdr => Some("off"),
@@ -146,6 +152,8 @@ impl Target {
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
+            | Target::ColorFilter
+            | Target::Exposure
             | Target::DisplayMode
             | Target::VSync
             | Target::FramePacing
@@ -743,6 +751,52 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_HEAT_HAZE"),
     },
     Setting {
+        key: "color_filter",
+        page: Page::Picture,
+        label: "Colour filter",
+        about: "Reduces the yellow cast in the scene. 0% leaves it unchanged and 100% gives the strongest correction.",
+        target: Target::ColorFilter,
+        choices: &[
+            c("0%", 0.0),
+            c("10%", 10.0),
+            c("20%", 20.0),
+            c("30%", 30.0),
+            c("40%", 40.0),
+            c("50%", 50.0),
+            c("60%", 60.0),
+            c("70%", 70.0),
+            c("80%", 80.0),
+            c("90%", 90.0),
+            c("100%", 100.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_COLOR_FILTER"),
+    },
+    Setting {
+        key: "exposure",
+        page: Page::Picture,
+        label: "Exposure (EV)",
+        about: "Adjusts scene brightness in stops. +1 doubles the light and -1 halves it. The interface stays the same.",
+        target: Target::Exposure,
+        choices: &[
+            c("-2.0", -2.0),
+            c("-1.5", -1.5),
+            c("-1.0", -1.0),
+            c("-0.75", -0.75),
+            c("-0.5", -0.5),
+            c("-0.25", -0.25),
+            c("0", 0.0),
+            c("+0.25", 0.25),
+            c("+0.5", 0.5),
+            c("+0.75", 0.75),
+            c("+1.0", 1.0),
+            c("+1.5", 1.5),
+            c("+2.0", 2.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_EXPOSURE"),
+    },
+    Setting {
         key: "draw_scale",
         page: Page::Picture,
         label: "Draw distance scale",
@@ -1093,6 +1147,21 @@ mod tests {
             if let Some(env) = s.env {
                 assert!(SETTINGS[n + 1..].iter().all(|o| o.env != Some(env)), "{env}");
             }
+        }
+    }
+
+    #[test]
+    fn scene_colour_and_exposure_are_live_picture_settings() {
+        for (key, target, default, env) in [
+            ("color_filter", Target::ColorFilter, "0%", "LARP_COLOR_FILTER"),
+            ("exposure", Target::Exposure, "0", "LARP_EXPOSURE"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!((def.page, def.target, def.when), (Page::Picture, target, When::Now));
+            assert_eq!((target.layer_default(), def.env), (Some(default), Some(env)));
+            assert!(!target.in_block() && !def.at_launch() && !def.ini_only());
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+            assert!(def.choices.iter().any(|c| c.text == default && c.value == 0.0));
         }
     }
 

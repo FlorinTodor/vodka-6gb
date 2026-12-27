@@ -14,7 +14,6 @@ pub(super) const LATER: &[&str] = &[
     "trainer_scale",
     "language",
     "rr_preset",
-    "exposure",
     "borderless",
     "live_drop_late",
     "live_tear_line",

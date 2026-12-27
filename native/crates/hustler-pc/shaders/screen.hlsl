@@ -10,13 +10,29 @@ cbuffer C : register(b0) {
     uint under, over, what;
     float white;
     float2 size;
+    float reduction, exposure_scale;
 };
 SamplerState stretch : register(s0);
 
-static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4;
+static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4, UNDER_IS_LINEAR = 8;
 
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4(float2(i & 1, i >> 1) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+float3 srgb_to_linear(float3 v) {
+    v = saturate(v);
+    return lerp(v / 12.92, pow((v + 0.055) / 1.055, 2.4), step(0.04045, v));
+}
+
+float3 linear_to_srgb(float3 v) {
+    v = saturate(v);
+    return lerp(v * 12.92, 1.055 * pow(max(v, 1e-8), 1.0 / 2.4) - 0.055, step(0.0031308, v));
+}
+
+float3 pq_to_nits(float3 e) {
+    float3 p = pow(saturate(e), 1.0 / 78.84375);
+    return 10000.0 * pow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6), 1.0 / 0.1593017578125);
 }
 
 float3 pq(float3 nits) {
@@ -39,6 +55,19 @@ float4 texel(float4 at : SV_Position) : SV_Target {
     float4 c = float4(picture.Load(int3(at.xy, 0)).rgb, 1.0);
     if (what & UNDER_IS_PLAIN)
         c = brought(c, white);
+    // Correct the scene in linear light before laying the interface over it.
+    if (reduction > 0.0 || exposure_scale != 1.0) {
+        bool hdr = white > 0.0;
+        bool is_linear = (what & UNDER_IS_LINEAR) != 0;
+        float3 rgb = hdr ? pq_to_nits(c.rgb) : (is_linear ? c.rgb : srgb_to_linear(c.rgb));
+        rgb = max(rgb * exposure_scale, 0.0);
+        if (reduction > 0.0) {
+            // Limit the blue lift and subtract its luminance in BT.2020 or BT.709.
+            float lift = reduction * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
+            rgb = max(rgb + lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722)), 0.0);
+        }
+        c.rgb = hdr ? pq(rgb) : (is_linear ? saturate(rgb) : linear_to_srgb(rgb));
+    }
     if (what & COVERED) {
         Texture2D<float4> laid = ResourceDescriptorHeap[over];
         float4 i = laid.SampleLevel(stretch, at.xy / size, 0.0);

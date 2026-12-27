@@ -27,6 +27,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    /// A scene adjustment between the menu choices, from the file.
+    custom: Option<f64>,
     /// What an environment variable says.
     env: Option<f64>,
     /// The engine's own value, as its first settings have it.
@@ -35,7 +37,7 @@ struct Opt {
 
 impl Opt {
     fn value(&self) -> Option<f64> {
-        self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
+        self.env.or(self.custom).or_else(|| self.pick.map(|i| self.def.choices[i].value))
     }
 
     /// The rate of frames is to be the screen's.
@@ -50,6 +52,9 @@ impl Opt {
 
     /// A value as the file would have it.
     fn text(&self, v: f64) -> String {
+        if self.def.target == Target::ColorFilter {
+            return format!("{}%", (v * 1000.0).round() / 1000.0);
+        }
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
             (Some(c), _) => c.text.into(),
             (None, Target::OutputSize { .. }) => {
@@ -110,6 +115,19 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
+        Target::ColorFilter | Target::Exposure if matches!(word.as_str(), "off" | "default") => Some(0.0),
+        Target::ColorFilter => {
+            // Bare fractions include 1 (full correction). An explicit 1% always means one percent.
+            let percent = match text.strip_suffix('%') {
+                Some(n) => n.trim().parse::<f64>().ok()?,
+                None => {
+                    let n = text.parse::<f64>().ok()?;
+                    if n <= 1.0 { n * 100.0 } else { n }
+                }
+            };
+            (0.0..=100.0).contains(&percent).then_some(percent)
+        }
+        Target::Exposure => text.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         Target::DisplayMode => match word.as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => Some(1.0),
@@ -136,7 +154,7 @@ fn environment(of: &Setting) -> Option<f64> {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, custom: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
@@ -148,6 +166,18 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             }
             continue;
         };
+        if matches!(o.def.target, Target::ColorFilter | Target::Exposure) {
+            if e.value.eq_ignore_ascii_case("default") {
+                o.pick = None;
+                o.custom = None;
+            } else if let Some(value) = meant(o.def, e.value) {
+                o.pick = o.def.choices.iter().position(|c| c.value == value);
+                o.custom = o.pick.is_none().then_some(value);
+            } else {
+                tracing::warn!("settings: {at}: invalid {} value `{}`", e.key, e.value);
+            }
+            continue;
+        }
         match choice(o.def, e.value) {
             // (The size of the picture is given at the start of the program.)
             Some(pick) if o.def.at_launch() => {
@@ -285,6 +315,8 @@ fn tell(o: &Opt) {
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
+        Target::ColorFilter => crate::render::screen::set_color_filter(value.map(|percent| percent / 100.0)),
+        Target::Exposure => crate::render::screen::set_exposure_ev(value),
         Target::FrameGeneration => streamline::generate(value),
         Target::Upscaler => dlss::choose(value),
         Target::UpscalerScale => dlss::choose_scale(value),
@@ -349,6 +381,8 @@ pub(crate) struct Shown {
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
     pub(crate) pick: Option<usize>,
+    /// A value from the file and the index of the next higher choice.
+    pub(crate) custom: Option<(String, usize)>,
     /// An environment variable says it: the value, and which.
     pub(crate) fixed: Option<(String, &'static str)>,
 }
@@ -361,6 +395,7 @@ pub(crate) fn shown() -> Vec<Shown> {
         def: o.def,
         usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
         pick: o.pick,
+        custom: o.custom.map(|v| (o.text(v), o.def.choices.partition_point(|c| c.value < v))),
         fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
     });
     all.collect()
@@ -411,6 +446,7 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         return Err("it has no such choice".into());
     }
     o.pick = pick;
+    o.custom = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
@@ -776,6 +812,37 @@ mod tests {
     }
 
     #[test]
+    fn scene_adjustments_accept_the_same_units_in_the_file_and_environment() {
+        for (key, text, want) in [
+            ("color_filter", "off", 0.0),
+            ("color_filter", "35%", 35.0),
+            ("color_filter", "35", 35.0),
+            ("color_filter", "0.35", 35.0),
+            ("color_filter", "1%", 1.0),
+            ("color_filter", "1", 100.0),
+            ("color_filter", "0.5", 50.0),
+            ("exposure", "off", 0.0),
+            ("exposure", "-0.3", -0.3),
+            ("exposure", "+2", 2.0),
+            ("exposure", "-2.0", -2.0),
+        ] {
+            assert_eq!(meant(setting(key), text), Some(want));
+            let mut all = opts(&format!("{key} = {text}\n{key} = NaN\n"));
+            let o = opt(&mut all, key);
+            assert_eq!(o.value(), Some(want));
+            assert_eq!(o.pick, o.def.choices.iter().position(|c| c.value == want));
+            o.env = Some(0.0);
+            assert_eq!(o.value(), Some(0.0));
+        }
+        for (key, bad) in [("color_filter", ["-1", "101%", "inf"]), ("exposure", ["-2.01", "+2.00001", "NaN"])] {
+            assert!(bad.iter().all(|v| meant(setting(key), v).is_none()));
+            assert_eq!(meant(setting(key), "default"), Some(0.0));
+            let mut all = opts(&format!("{key} = 0.37\n{key} = default\n"));
+            assert_eq!(opt(&mut all, key).value(), None);
+        }
+    }
+
+    #[test]
     fn the_log_names_what_cannot_be_done_yet() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
@@ -790,9 +857,9 @@ mod tests {
         let text = "exposure = 0.5\nhdr_peak_nits = default\nlive_drop_late = DEFAULT\nquality_preset = ultra\nf10_menu_style = dock_right\nreflex = boost\nexposur = 1\n";
         let file = file::File::parse(text);
         // (What has a key here and nothing behind it is named with the options.)
-        assert_eq!(not_yet(&file), ["exposure = 0.5", "f10_menu_style = dock_right"]);
+        assert_eq!(not_yet(&file), ["f10_menu_style = dock_right"]);
         let said: Vec<_> = file.entries().filter(|e| !SETTINGS.iter().any(|s| s.key == e.key)).map(|e| before::says(e.key, e.value)).collect();
-        assert_eq!(said, [NotYet, Nothing, Nothing, Nothing, NotYet, Unknown]);
+        assert_eq!(said, [Nothing, Nothing, Nothing, NotYet, Unknown]);
     }
 
     #[test]

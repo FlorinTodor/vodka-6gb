@@ -188,12 +188,16 @@ fn refit(window: HWND) {
     }
 }
 
+fn fullscreen_area(outer: &RECT, picture: [i32; 2], stretch: bool) -> RECT {
+    if stretch { *outer } else { fullscreen_client(outer, picture) }
+}
+
 fn fullscreen_frame(window: HWND, message: u32, lparam: LPARAM, picture: [i32; 2]) -> Option<LRESULT> {
     match message {
         WM_NCCALCSIZE if lparam != 0 => {
             // SAFETY: Windows supplies a RECT, or NCCALCSIZE_PARAMS with the proposed RECT first.
             let area = unsafe { &mut *(lparam as *mut RECT) };
-            *area = fullscreen_client(area, picture);
+            *area = fullscreen_area(area, picture, crate::ultrawide::stretch());
             Some(0)
         }
         WM_NCPAINT => {
@@ -576,6 +580,33 @@ mod tests {
         assert_eq!(of(rect(0, 0, 1920, 1080), picture), [0, 0, 1920, 1080]);
         assert_eq!(of(rect(0, 0, 1366, 768), picture), [0, 0, 1366, 768]);
         assert_eq!(of(rect(0, 0, 3440, 1440), [0, 0]), [0, 0, 3440, 1440]);
+    }
+
+    #[test]
+    fn matching_presets_use_the_entire_client_including_wide_monitors() {
+        use larp_game::settings::{RESOLUTIONS, size_of};
+        for preset in RESOLUTIONS {
+            let (width, height) = size_of(preset.value);
+            let (w, h) = (width as i32, height as i32);
+            let screen = rect(-w, 0, 0, h);
+            let client = fullscreen_client(&screen, [w, h]);
+            assert_eq!([client.left, client.top, client.right, client.bottom], [-w, 0, 0, h], "{}", preset.text);
+        }
+        let wide = fullscreen_client(&rect(0, 0, 5120, 1440), [3840, 1080]);
+        assert_eq!(size(&wide), [5120, 1440]);
+        let normal = fullscreen_client(&rect(0, 0, 1920, 1080), [5120, 1440]);
+        assert_eq!([normal.left, normal.top, normal.right, normal.bottom], [0, 270, 1920, 810]);
+    }
+
+    #[test]
+    fn only_explicit_stretch_fills_a_different_shape() {
+        let monitor = rect(-1920, 0, 0, 1080);
+        let bounds = |stretch| {
+            let area = fullscreen_area(&monitor, [5120, 1440], stretch);
+            [area.left, area.top, area.right, area.bottom]
+        };
+        assert_eq!(bounds(false), [-1920, 270, 0, 810]);
+        assert_eq!(bounds(true), [-1920, 0, 0, 1080]);
     }
 
     #[test]

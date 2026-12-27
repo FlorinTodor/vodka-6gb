@@ -1,6 +1,7 @@
 """Build the optional native folder on Windows. Never read an installed game."""
 # SPDX-License-Identifier: GPL-3.0-or-later
 # VODKA Continued, 2026-12-27. Identify native packages in the existing startup log.
+# VODKA Continued, 2026-12-28. Track resolution inputs and ship VI-Ultrawide credits.
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,7 @@ NOTICES = {
     "THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt",
     "licenses/D3D12MA.txt": "crates/larp-gpu/d3d12ma/LICENSE.txt",
     "licenses/D3D12MA-NOTICES.txt": "crates/larp-gpu/d3d12ma/NOTICES.txt",
+    "licenses/VI-Ultrawide-CREDITS.txt": "../crates/larp-ultrawide/CREDITS.txt",
     "licenses/libdeflate.txt": "../third-party/libdeflate-1.27/COPYING",
     "licenses/opus.txt": "../third-party/opus-1.5.2/COPYING",
     "licenses/opus-authors.txt": "../third-party/opus-1.5.2/AUTHORS",
@@ -66,7 +68,7 @@ def source_revision():
                      "--untracked-files=normal",
                      "--ignore-submodules=none", "--",
                      "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
-                     "crates/larp-gpu/src/frame/framepace.rs")
+                     "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide")
     except (OSError, subprocess.SubprocessError):
         return None
     # Porcelain v2 puts branch metadata in # headers. Never copy names,

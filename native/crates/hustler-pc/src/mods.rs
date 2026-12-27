@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. The Native startup path now handles ultrawide output.
 //! Native mods: every `.dll` and `.asi` in the `mods` folder beside
 //! the program (and in `LARP_MODS_DIR`, when set) is loaded before the title
 //! starts. Ported from LarpCity's `apps/larp/src/mods.rs` (the `mods\`
@@ -130,9 +131,6 @@ fn mod_dirs() -> Vec<PathBuf> {
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
 /// `LARP_NO_MODS=1`.
 pub fn load_mods() {
-    if std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1") {
-        tracing::warn!("mods: pictures wider than 16:9 (LARP_ULTRAWIDE=1) are not there yet in this program");
-    }
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         tracing::info!("mods: off (LARP_NO_MODS=1)");
         return;

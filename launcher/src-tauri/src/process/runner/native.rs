@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry Auto with Ultrawide through the standalone shortcut.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -47,6 +48,8 @@ fn play_command(
         .args(["--desktop-stop", id]);
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
+    } else if launch.ultrawide {
+        cmd.arg("--ultrawide");
     }
     for (arg, value) in [
         ("--card-budget", launch.card_budget),
@@ -589,6 +592,12 @@ mod tests {
                 "id"
             ]
         );
+        config.launch.ultrawide = true;
+        assert_eq!(&args(&config)[4..], ["--ultrawide"]);
+        for size in ["3840x1080", "5120x1440", "3440x1440", "2880x1920", "1600x1200"] {
+            config.launch.resolution = size.into();
+            assert_eq!(&args(&config)[4..], ["--resolution", size]);
+        }
         config.launch.resolution = "1920x1080".into();
         config.launch.card_budget = Some(6144);
         config.launch.stream_budget = Some(2048);

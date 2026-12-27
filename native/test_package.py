@@ -35,6 +35,8 @@ class Package(unittest.TestCase):
             self.assertFalse(dest.exists())
             (root / "shadermaker.exe").write_bytes(b"maker")
             package.stage(root, dest)
+            self.assertEqual((dest / "licenses/VI-Ultrawide-CREDITS.txt").read_bytes(),
+                             (package.ROOT.parent / "crates/larp-ultrawide/CREDITS.txt").read_bytes())
             self.assertEqual(
                 {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()},
                 set(package.TOOLS) | set(package.NOTICES),
@@ -57,7 +59,7 @@ class BuildIdentity(unittest.TestCase):
                 self.assertEqual(package.source_revision(), sha)
                 paths = run.call_args.args[0]
                 for source in ("native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
-                               "crates/larp-gpu/src/frame/framepace.rs"):
+                               "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide"):
                     self.assertIn(source, paths[paths.index("--") + 1:])
                 for status in (b"", b"# branch.oid (initial)\n", b"# branch.oid private-value\n",
                                header + b"1 M. staged\n", header + b"1 .M changed\n",

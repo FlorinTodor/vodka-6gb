@@ -136,6 +136,7 @@ dependencies = [
  "larp-game",
  "larp-loader",
  "larp-pe",
+ "larp-ultrawide",
  "memchr",
  "tracing",
  "windows",
@@ -300,6 +301,10 @@ dependencies = [
  "tracy-client-sys",
  "windows-sys",
 ]
+
+[[package]]
+name = "larp-ultrawide"
+version = "0.1.0"
 
 [[package]]
 name = "lazy_static"
@@ -656,6 +661,7 @@ name = "vodka-native"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "larp-game",
  "serde",
  "serde_json",
  "windows",

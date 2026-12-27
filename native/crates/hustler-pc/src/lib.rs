@@ -20,6 +20,7 @@ pub mod mods;
 pub mod panels;
 pub mod render;
 pub mod scale;
+mod ultrawide;
 pub mod scene;
 mod session;
 pub mod settings;

@@ -1,4 +1,6 @@
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Verify explicit key binding selection.
 // VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
@@ -541,7 +543,7 @@ fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
         let plain = dir.session(action, &[]).unwrap();
         assert_eq!(plain.resolution, "auto");
         assert!(plain.dred.is_none());
-        assert!(dir.session(action, &config).is_err());
+        assert_eq!(dir.session(action, &config).unwrap().resolution, "3440x1440");
         let overrides = [
             "--resolution",
             "1280x720",
@@ -897,6 +899,46 @@ fn optional_upscalers_are_enabled_only_for_staged_packages() {
             assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
         }
     }
+}
+
+#[test]
+fn all_launcher_presets_reach_the_native_host_without_enabling_mods() {
+    let dir = Folder::new("presets");
+    assert_eq!(larp_game::settings::RESOLUTIONS.len(), 24);
+    for preset in larp_game::settings::RESOLUTIONS {
+        let session = dir.session("plan", &["--resolution", preset.text]).unwrap();
+        let command = session.configured(&dir.0, false);
+        let var = |key: &str| command.get_envs().find(|(name, _)| *name == key).and_then(|(_, value)| value);
+        assert_eq!(var("LARP_RESOLUTION"), Some(std::ffi::OsStr::new(preset.text)));
+        assert_eq!(var("LARP_NO_MODS"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(var("VODKA_NATIVE_ULTRAWIDE_DIR"), Some(session.root.join("ultrawide").as_os_str()));
+    }
+    assert!(dir.session("plan", &["--resolution", "3441x1440"]).is_err());
+}
+
+#[test]
+fn ultrawide_auto_follows_the_profile_unless_a_size_is_selected() {
+    let dir = Folder::new("wide-auto");
+    let path = dir.0.join("launcher-config.json");
+    fs::write(&path, r#"{"launch":{"resolution":"default","ultrawide":true}}"#).unwrap();
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let enabled = |cmd: Command| cmd.get_envs().any(|(k, v)| k == "LARP_ULTRAWIDE" && v == Some(OsStr::new("1")));
+    for action in ["plan", "play"] {
+        for args in [&["--ultrawide"][..], &config] {
+            let s = dir.session(action, args).unwrap();
+            assert!(enabled(s.configured(&dir.0, false)));
+            assert!(!enabled(s.configured(&dir.0, true)));
+        }
+        for size in ["3840x1080", "5120x1440", "2560x1080", "1600x1200", "2160x1440", "1920x1200"] {
+            let s = dir.session(action, &[config[0], config[1], "--resolution", size]).unwrap();
+            assert_eq!(s.resolution, size);
+            assert!(!enabled(s.configured(&dir.0, false)));
+        }
+        assert!(dir.session(action, &["--ultrawide", "--resolution", "5120x1440"]).is_err());
+        assert!(dir.session(action, &["--hosted", "--ultrawide"]).is_err());
+        assert!(dir.session(action, &["--ultrawide", "--ultrawide"]).is_err());
+    }
+    assert!(dir.session("prepare", &["--ultrawide"]).is_err());
 }
 
 #[test]

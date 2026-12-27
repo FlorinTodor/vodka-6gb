@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Use normal game shutdown for desktop Stop.
 // VODKA Continued, 2026-12-27. Keep the optional texture cache from blocking startup.
 // VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
@@ -207,9 +209,14 @@ fn set_up() -> Result<Option<usize>, String> {
         render::check_drawn(&places, None)?;
         render::before_the_card(&places);
     }
-    // (Others' changes go into the program as it is, before ours.)
+    // The interactive collector also draws the game before its first restart.
+    // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
+    let ultrawide = unsafe { crate::ultrawide::start_ultrawide(&at.game, &own.info) };
     mods::load_mods();
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
+    if let Some(started) = ultrawide {
+        crate::ultrawide::settle_ultrawide(started);
+    }
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
     crashes(&at, base);

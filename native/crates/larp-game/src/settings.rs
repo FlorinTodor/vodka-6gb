@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -441,11 +443,7 @@ pub enum Page {
 /// One value offered: its text in the file and the menu, and the number
 /// stored (as the field's kind; for one of the layer's own options, as its
 /// [`Target`] says).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Choice {
-    pub text: &'static str,
-    pub value: f64,
-}
+pub use crate::normal::Choice;
 
 /// One option: of the file and the menu, or given at the launch alone
 /// ([`Setting::at_launch`]).
@@ -660,6 +658,8 @@ const fn untested(
     Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
+pub use crate::normal::RESOLUTIONS;
+
 /// Every option: those of the file and the menu in their order there, and
 /// the one given at the launch alone. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
@@ -678,24 +678,12 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. For unlisted sizes (16:10
-        // and 3440x1440), `apps/larp` starts `larp-ultrawide`'s any-resolution
+        // buffers again for a changed size. For unlisted sizes,
+        // the Native host starts `larp-ultrawide`'s any-resolution
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
-        choices: &[
-            c("3840x2400", size(3840, 2400)),
-            c("3840x2160", size(3840, 2160)),
-            c("3440x1440", size(3440, 1440)),
-            c("2560x1600", size(2560, 1600)),
-            c("2560x1440", size(2560, 1440)),
-            c("1920x1200", size(1920, 1200)),
-            c("1920x1080", size(1920, 1080)),
-            c("1680x1050", size(1680, 1050)),
-            c("1664x936", size(1664, 936)),
-            c("1280x800", size(1280, 800)),
-            c("1280x720", size(1280, 720)),
-        ],
+        choices: RESOLUTIONS,
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),
     },
@@ -1661,7 +1649,7 @@ mod tests {
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
             // Only offer unlisted sizes covered by the hosted patches.
             if !title_lists(w, h) {
-                assert!(w * 10 == h * 16 || (w, h) == (3440, 1440), "{w}x{h}");
+                assert!(u64::from(w) * u64::from(h) <= 14_400_000);
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }

@@ -510,6 +510,36 @@ pub fn size_of(v: f64) -> (u32, u32) {
     ((n >> 16) as u32, (n & 0xFFFF) as u32)
 }
 
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
+/// Output presets understood by both renderers and their launchers.
+pub const RESOLUTIONS: &[Choice] = &[
+    c("5120x2160", size(5120, 2160)),
+    c("5120x1440", size(5120, 1440)),
+    c("3840x2400", size(3840, 2400)),
+    c("3840x2160", size(3840, 2160)),
+    c("3840x1600", size(3840, 1600)),
+    c("3840x1080", size(3840, 1080)),
+    c("3440x1440", size(3440, 1440)),
+    c("2880x1920", size(2880, 1920)),
+    c("2880x1800", size(2880, 1800)),
+    c("2560x1600", size(2560, 1600)),
+    c("2560x1440", size(2560, 1440)),
+    c("2560x1080", size(2560, 1080)),
+    c("2160x1440", size(2160, 1440)),
+    c("1920x1200", size(1920, 1200)),
+    c("1920x1080", size(1920, 1080)),
+    c("1680x1050", size(1680, 1050)),
+    c("1664x936", size(1664, 936)),
+    c("1600x1200", size(1600, 1200)),
+    c("1600x900", size(1600, 900)),
+    c("1440x1080", size(1440, 1080)),
+    c("1440x900", size(1440, 900)),
+    c("1280x960", size(1280, 960)),
+    c("1280x800", size(1280, 800)),
+    c("1280x720", size(1280, 720)),
+];
+
 /// The output sizes in the title's own fixed mode list (all 16:9). Any
 /// other size of the Resolution option needs `larp-ultrawide`'s
 /// any-resolution patches to be shown at that size.
@@ -986,32 +1016,7 @@ pub const SETTINGS: &[Setting] = &[
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
-        choices: &[
-            c("5120x2160", size(5120, 2160)),
-            c("5120x1440", size(5120, 1440)),
-            c("3840x2400", size(3840, 2400)),
-            c("3840x2160", size(3840, 2160)),
-            c("3840x1600", size(3840, 1600)),
-            c("3840x1080", size(3840, 1080)),
-            c("3440x1440", size(3440, 1440)),
-            c("2880x1920", size(2880, 1920)),
-            c("2880x1800", size(2880, 1800)),
-            c("2560x1600", size(2560, 1600)),
-            c("2560x1440", size(2560, 1440)),
-            c("2560x1080", size(2560, 1080)),
-            c("2160x1440", size(2160, 1440)),
-            c("1920x1200", size(1920, 1200)),
-            c("1920x1080", size(1920, 1080)),
-            c("1680x1050", size(1680, 1050)),
-            c("1664x936", size(1664, 936)),
-            c("1600x1200", size(1600, 1200)),
-            c("1600x900", size(1600, 900)),
-            c("1440x1080", size(1440, 1080)),
-            c("1440x900", size(1440, 900)),
-            c("1280x960", size(1280, 960)),
-            c("1280x800", size(1280, 800)),
-            c("1280x720", size(1280, 720)),
-        ],
+        choices: RESOLUTIONS,
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),
     },

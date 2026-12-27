@@ -1,4 +1,6 @@
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Report only the current standalone play log.
 // VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
@@ -36,7 +38,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -87,6 +89,7 @@ struct Session {
     game: PathBuf,
     root: PathBuf,
     resolution: String,
+    ultrawide: bool,
     // Package selection is part of the preparation key. A one-run opt-out
     // must still validate every file in the prepared generation.
     nvidia: bool,
@@ -121,6 +124,7 @@ struct Desktop<'a> {
 #[serde(default, rename_all = "camelCase")]
 struct Launch {
     resolution: String,
+    ultrawide: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_cache_gb: Option<u64>,
@@ -132,6 +136,7 @@ impl Default for Launch {
     fn default() -> Self {
         Self {
             resolution: "default".into(),
+            ultrawide: false,
             card_budget: None,
             stream_budget: None,
             dstorage_cache_gb: None,
@@ -437,6 +442,7 @@ impl Session {
             _ => return Err(USAGE.into()),
         };
         let mut resolution = None;
+        let mut ultrawide = false;
         let mut config = None;
         let mut profile = false;
         let mut skip_nvidia = false;
@@ -535,6 +541,7 @@ impl Session {
                 }
                 "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
+                "--ultrawide" if !ultrawide => ultrawide = true,
                 "--resolution" if resolution.is_none() => {
                     resolution = Some(args.next().ok_or(USAGE)?);
                 }
@@ -564,12 +571,12 @@ impl Session {
             "default" => "auto",
             other => other,
         });
-        if !matches!(
-            resolution,
-            "auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440" | "3840x2160"
-        ) {
+        if ultrawide && (hosted || action == Action::Prepare || resolution != "auto") {
+            return Err("Use --ultrawide with standalone plan or play and --resolution auto.".into());
+        }
+        if resolution != "auto" && larp_game::settings::output_choice(resolution).is_none() {
             return Err(
-                "Unsupported native resolution. Use --resolution auto or a listed size.".into(),
+                "Unsupported native resolution. Use --resolution auto or a launcher preset.".into(),
             );
         }
         let card_budget = card_budget.or(saved.card_budget);
@@ -601,6 +608,7 @@ impl Session {
             root,
             game,
             resolution: resolution.into(),
+            ultrawide: resolution == "auto" && (ultrawide || saved.ultrawide),
             nvidia,
             skip_nvidia,
             helper,
@@ -692,6 +700,11 @@ impl Session {
         cmd.env("LARP_GAME_DIR", game)
             .env("LARP_CACHE_DIR", self.root.join("cache"))
             .env("LARP_NO_MODS", "1");
+        let installation = self.bin.parent().filter(|_| self.hosted);
+        cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
+        if !self.hosted && !check && self.ultrawide {
+            cmd.env("LARP_ULTRAWIDE", "1");
+        }
         let limit = if check {
             DEFAULT_DSTORAGE_GB
         } else {

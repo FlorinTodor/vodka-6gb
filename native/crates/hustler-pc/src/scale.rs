@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 //! How large the title draws its world under its own temporal upscaler (`LARP_PC_SCALE`).
 //!
 //! The title draws at two thirds of the output's width and height and leaves the rest to an upscaler of its own: a number in the code that
@@ -35,10 +37,16 @@ fn asked(value: Option<&str>) -> Result<Option<f32>, String> {
 /// The image at `base` is the build this crate is for, mapped, and none of its code runs yet.
 pub unsafe fn install(base: usize) -> Result<(), String> {
     let Some(scale) = asked(std::env::var("LARP_PC_SCALE").ok().as_deref())? else { return Ok(()) };
-    // SAFETY: the caller's; the bytes are compared first.
-    unsafe { larp_loader::patch(base + SETTING, &sets(TWO_THIRDS), &sets(scale)) }.map_err(|e| format!("the title's scale: {e}"))?;
+    // SAFETY: the caller's; the bytes are compared against the title's 2/3 or ultrawide's 1.0 first.
+    unsafe { apply_at(base + SETTING, scale) }?;
     tracing::info!("the title draws its world at {scale} of the output's width and height (its own: {TWO_THIRDS})");
     Ok(())
+}
+
+unsafe fn apply_at(at: usize, scale: f32) -> Result<(), String> {
+    let cur = unsafe { std::slice::from_raw_parts(at as *const u8, 10) };
+    let expected = if cur == sets(1.0) { sets(1.0) } else { sets(TWO_THIRDS) };
+    unsafe { larp_loader::patch(at, &expected, &sets(scale)) }.map_err(|e| format!("the title's scale: {e}"))
 }
 
 #[cfg(test)]
@@ -60,5 +68,13 @@ mod tests {
     fn the_instruction_is_the_title_s_with_another_number() {
         assert_eq!(sets(TWO_THIRDS), [0xC7, 0x81, 0x90, 0x00, 0x00, 0x00, 0xAB, 0xAA, 0x2A, 0x3F]);
         assert_eq!(sets(1.0), [0xC7, 0x81, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F]);
+    }
+
+    #[test]
+    fn patch_accepts_stock_or_ultrawide_full_scale() {
+        let mut buf = sets(1.0);
+        unsafe { apply_at(buf.as_mut_ptr() as usize, 0.8) }.unwrap();
+        assert_eq!(buf, sets(0.8));
+        assert!(unsafe { apply_at(buf.as_mut_ptr() as usize, 0.75) }.is_err());
     }
 }

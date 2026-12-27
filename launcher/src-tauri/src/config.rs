@@ -83,6 +83,8 @@ pub struct LaunchOptions {
     pub renderer: String,
     /// Of this computer: off where it causes trouble. What the firmware has off stays off.
     pub resizable_bar: bool,
+    /// noasden's VIPT (`VODKA_PT_FULL=1`), an experiment: NVIDIA RTX on Windows, the normal renderer.
+    pub path_tracing: bool,
     pub resolution: String,
     pub skip_intro: bool,
     pub stream_budget: Option<u64>,
@@ -197,6 +199,7 @@ impl LaunchOptions {
             custom_env: defaults.custom_env,
             renderer: defaults.renderer,
             resizable_bar: defaults.resizable_bar,
+            path_tracing: defaults.path_tracing,
             ..self.clone()
         }
     }
@@ -221,6 +224,7 @@ impl LaunchOptions {
             custom_env: local.custom_env.clone(),
             renderer: local.renderer.clone(),
             resizable_bar: local.resizable_bar,
+            path_tracing: local.path_tracing,
             ..self.clone()
         }
     }
@@ -232,6 +236,7 @@ impl Default for LaunchOptions {
             console: "series-x".into(),
             renderer: RENDERERS[0].into(),
             resizable_bar: true,
+            path_tracing: false,
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,

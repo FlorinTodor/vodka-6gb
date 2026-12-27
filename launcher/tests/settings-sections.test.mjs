@@ -1055,6 +1055,27 @@ test('only zero keyboard gas rise displays Off', () => {
   assert.equal(nearestGasRamp(5000), '1500')
 })
 
+test('path tracing is an experiment that says why it cannot be turned on, and can always be turned off', () => {
+  const field = launchFields.find(field => field.key === 'pathTracing')
+  assert.equal(field.control, 'toggle')
+  assert.ok(settingsSections([]).find(section => section.id === 'graphics').keys.includes('pathTracing'))
+  const render = readFileSync(new URL('../src/render.ts', import.meta.url), 'utf8')
+  const rules = render.slice(render.indexOf("if (key === 'pathTracing'"), render.indexOf('// Whoever has it on already can always go back.'))
+  const dim = new Function('key', 'state', 'isNvidiaGpu', 'settingValue', 't', rules + '\nreturn { disabled: false }')
+  const ask = (key, { on = false, linux, nvidia = true, renderer = 'normal', nr = 'off' } = {}) =>
+    dim(key, { config: { linux, launch: { pathTracing: on, renderer } } }, () => nvidia, () => nr, (text, ...args) => text.replace('{0}', args[0]))
+  assert.equal(ask('pathTracing').disabled, false)
+  assert.match(ask('pathTracing', { linux: {} }).offHint, /Linux/)
+  assert.match(ask('pathTracing', { nvidia: false }).offHint, /NVIDIA RTX/)
+  assert.match(ask('pathTracing', { renderer: 'native' }).offHint, /Normal renderer/)
+  assert.equal(ask('pathTracing', { nr: 'on' }).offHint, 'Turn off Neural Rendering first.')
+  assert.equal(ask('pathTracing', { on: true, nvidia: false, renderer: 'native', nr: 'on' }).disabled, false)
+  assert.equal(ask('frame_generation').disabled, false)
+  assert.equal(ask('frame_generation', { on: true }).offHint, 'Turn off Path tracing first.')
+  assert.equal(ask('neural_rendering', { on: true }).disabled, true)
+  assert.equal(ask('neural_rendering', { on: true, nr: 'on' }).disabled, false)
+})
+
 test('Resizable BAR follows the firmware and keeps the saved choice', () => {
   const field = launchFields.find(field => field.key === 'resizableBar')
   assert.equal(field.control, 'toggle')

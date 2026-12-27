@@ -36,7 +36,7 @@ function renderDlssRuntimeCallouts(): string {
     { enabled: selectedRuntimes().recommended.some(pkg => pkg.id === 'dlss-latewarp'),
       id: 'dlss-latewarp', label: t('Reflex 2 Frame Warp') },
     { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
-    { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: t('DLSS Ray Reconstruction') },
+    { enabled: dlssAvailable && (settingValue('ray_reconstruction') === 'on' || state.config.launch.pathTracing), id: 'dlss-rr', label: t('DLSS Ray Reconstruction') },
     // The frame generator row already offers a single install for its entire stack.
     { enabled: dlssAvailable && state.config.launch.dlssInt8 !== 'off' && selectedFrameGenProvider() !== 'int8',
       id: 'dlss-int8', label: t('DLSS INT8 Accelerator') },

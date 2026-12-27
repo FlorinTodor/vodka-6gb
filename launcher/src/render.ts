@@ -157,7 +157,7 @@ function isIntelGpu(): boolean {
 function selectedRuntimes() {
   return runtimePlan(state.packages, state.hardware, {
     upscaler: settingValue('upscaler'), generator: settingValue('frame_generator'),
-    generation: settingValue('frame_generation'), rr: settingValue('ray_reconstruction'),
+    generation: settingValue('frame_generation'), rr: state.config.launch.pathTracing ? 'on' : settingValue('ray_reconstruction'),
     int8: state.config.launch.dlssInt8 !== 'off', unlocker: state.config.launch.useMfgUnlocker,
     customUnlocker: !!state.config.launch.mfgUnlocker,
     frameWarp: settingValue('frame_warp'),
@@ -326,6 +326,16 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   // What the firmware has off no program can turn on. The saved choice stays.
   if (key === 'resizableBar' && state.hardware?.resizableBar === false) {
     return { disabled: true, offHint: t('Off in your BIOS, or your card, driver or Windows does not support it. Look for Resizable BAR or Smart Access Memory in the BIOS.') }
+  }
+  // Path tracing and these were never tested together. What is on can always be turned off.
+  if (key === 'pathTracing' && !state.config.launch.pathTracing) {
+    if (state.config.linux) return { disabled: true, offHint: t('Not tested on Linux yet.') }
+    if (!isNvidiaGpu()) return { disabled: true, offHint: t('Path tracing needs an NVIDIA RTX card.') }
+    if (state.config.launch.renderer === 'native') return { disabled: true, offHint: t('Path tracing needs the Normal renderer.') }
+    if (settingValue('neural_rendering') === 'on') return { disabled: true, offHint: t('Turn off {0} first.', t('Neural Rendering')) }
+  }
+  if (state.config.launch.pathTracing && (key === 'frame_generation' || key === 'neural_rendering' && settingValue(key) !== 'on')) {
+    return { disabled: true, offHint: t('Turn off {0} first.', t('Path tracing')) }
   }
   // Whoever has it on already can always go back.
   if (key === 'renderer' && state.config.launch.renderer !== 'native') {

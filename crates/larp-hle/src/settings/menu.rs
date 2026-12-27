@@ -7,7 +7,9 @@ mod controls;
 mod framegen;
 mod input;
 mod mouse;
+mod pathtracing;
 pub(crate) mod pointer;
+mod tracing_tab;
 mod view;
 
 #[cfg(test)]
@@ -139,6 +141,11 @@ pub(super) struct Menu {
     frame_gen: larp_gpu::dlssfg::Live,
     /// Whether a PlayStation controller is connected (the DualSense tab).
     playstation: bool,
+    /// The path tracing as last shown, and the picture picked for its next start.
+    tracing: Option<larp_gpu::path_tracing::Status>,
+    picture: Option<usize>,
+    /// And the settings.
+    look: Option<usize>,
 }
 
 impl Menu {

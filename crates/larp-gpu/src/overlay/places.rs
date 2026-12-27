@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use larp_overlay::settings::{Row, Target};
-use larp_overlay::{Notice, PerfView, Point, SettingsView, Theme};
+use larp_overlay::{Notice, PathTracingView, PerfView, Point, SettingsView, Theme};
 use super::copy::{self, Output, Pool, Prepared};
 use super::fit::{self, Room};
 use crate::host::Host;
@@ -26,6 +26,7 @@ pub(super) const PLACES: [Place; 4] = [Place::Corner, Place::Top, Place::Alert, 
 
 enum Scene {
     Settings(SettingsView),
+    PathTracing(PathTracingView),
     Perf(PerfView),
     Notice(Notice),
 }
@@ -68,7 +69,7 @@ impl Place {
             // notice was replaced.
             let follows = match (&*slot.scene, &*scene) {
                 (Scene::Settings(a), Scene::Settings(b)) => a.tab == b.tab,
-                (Scene::Perf(_), Scene::Perf(_)) => true,
+                (Scene::Perf(_), Scene::Perf(_)) | (Scene::PathTracing(_), Scene::PathTracing(_)) => true,
                 _ => false,
             };
             if !follows {
@@ -175,7 +176,8 @@ impl Job {
     fn draw(&self, host: &Host) -> Result<Option<Arc<Prepared>>, ()> {
         let size = self.output.size;
         let fit = match &*self.scene {
-            Scene::Settings(_) => fit::settings(size, self.output.percent),
+            // Both are of the same size, in the middle.
+            Scene::Settings(_) | Scene::PathTracing(_) => fit::settings(size, self.output.percent),
             Scene::Perf(view) => fit::corner(size, view.size(), self.output.percent, self.output.position),
             Scene::Notice(view) => fit::notice(size, self.room, view),
         };
@@ -185,6 +187,7 @@ impl Job {
         let theme = &theme.for_opacity(self.output.opacity);
         let picture = match &*self.scene {
             Scene::Settings(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
+            Scene::PathTracing(view) => view.draw(fit.scale, self.output.opacity),
             Scene::Perf(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
             Scene::Notice(view) => view.draw_with_opacity(theme, fit.scale, fit.most, self.output.opacity),
         };
@@ -226,6 +229,10 @@ fn draw_panels(requests: Receiver<()>) {
 
 pub fn show_settings(view: SettingsView) {
     Place::Middle.show(Scene::Settings(view));
+}
+
+pub fn show_path_tracing(view: PathTracingView) {
+    Place::Middle.show(Scene::PathTracing(view));
 }
 
 /// A drag can retain the transform from its press even as F10 resizes.

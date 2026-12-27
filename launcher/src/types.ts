@@ -40,6 +40,7 @@ export interface LaunchOptions {
   console: string
   renderer: 'normal' | 'native'
   resizableBar: boolean
+  pathTracing: boolean
   resolution: string
   skipIntro: boolean
   streamBudget: number | null

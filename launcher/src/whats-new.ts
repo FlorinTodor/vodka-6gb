@@ -18,6 +18,7 @@ export const news: Record<string, News> = {
   crashReports: { since: '1.1.0', tag: 'New' },
   renderer: { since: '1.1.2', tag: 'New' },
   resizableBar: { since: '1.1.2', tag: 'New', linux: true },
+  pathTracing: { since: '1.1.4', tag: 'New' },
 }
 
 const NEWS_KEY = 'vodka.news'

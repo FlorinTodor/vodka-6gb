@@ -25,7 +25,7 @@ fn page() -> SettingsView {
     rows.extend(vec![setting("Sun shadows", Control::Switch(true)); 12]);
     SettingsView {
         version: "0.7.8".into(),
-        tabs: ["Graphics", "Display", "Controls", "Key bindings", "Controller", "Advanced"].map(String::from).into(),
+        tabs: ["Graphics", "Display", "Controls", "Key bindings", "Controller", "DualSense", "Advanced", "Path tracing"].map(String::from).into(),
         tab: 0,
         limiter: None,
         fps: None,
@@ -58,14 +58,18 @@ fn control(view: &SettingsView, index: usize) -> Rect {
 #[test]
 fn every_tab_is_whole_beside_the_others() {
     let mut view = page();
-    for count in [5, view.tabs.len()] {
-        view.tabs.truncate(count.max(5));
+    let all = view.tabs.clone();
+    // Seven is what VODKA has: its names keep their size.
+    for count in [5, 7, all.len()] {
+        view.tabs = all[..count].to_vec();
+        let style = tab_style(&view);
+        assert!(if count > 7 { (14.0..=TAB.size).contains(&style.size) } else { style == TAB }, "{count}: {}", style.size);
         for (i, rect) in tabs(&view) {
-            let name = measure(&view.tabs[i], TAB);
+            let name = measure(&view.tabs[i], style);
             assert!(rect.width >= name + 20.0, "{}: {} of {name}", view.tabs[i], rect.width);
             assert!(rect.right() <= CLOSE.x);
             // The name is not shortened, and the menu goes around every tab.
-            assert_eq!(fit(&view.tabs[i], TAB, rect.inset(5.0).width), view.tabs[i]);
+            assert_eq!(fit(&view.tabs[i], style, rect.inset(5.0).width), view.tabs[i]);
             let menu = menu(&view).unwrap();
             assert!(menu.x < rect.x && menu.right() > rect.right() && menu.right() <= CLOSE.x + 4.0);
         }
@@ -96,7 +100,7 @@ fn pointer_hits_controls_before_their_rows() {
     let mut right = LOGO.right();
     for (i, rect) in tabs(&view) {
         assert!(rect.x >= right && rect.right() <= CLOSE.x);
-        assert!(measure(&view.tabs[i], TAB) <= rect.inset(5.0).width);
+        assert!(measure(&view.tabs[i], tab_style(&view)) <= rect.inset(5.0).width);
         assert_eq!(view.target(rect.center()), Some(Target::Tab(i)));
         right = rect.right();
     }

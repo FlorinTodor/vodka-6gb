@@ -243,6 +243,12 @@ fn audio_defaults_fill_only_unset_fields() {
     );
 }
 
+/// Whether the game starts with the path tracer: on Windows, with the normal renderer.
+/// Other cards than NVIDIA's lose the choice in `configure_for_vendor`.
+pub(super) fn traces_paths(launch: &config::LaunchOptions) -> bool {
+    cfg!(windows) && launch.path_tracing && launch.renderer != "native"
+}
+
 fn build_for_adapter(
     ctx: &LaunchContext,
     config: &Config,
@@ -544,6 +550,17 @@ fn build_for_adapter(
     }
     if !launch.resizable_bar {
         child.env("LARP_RESIZABLE_BAR", "off");
+    }
+    if kind == Kind::Play && traces_paths(launch) {
+        child.env("VODKA_PT_FULL", "1");
+        // Its light comes out of DLSS Ray Reconstruction, and nobody tested it with generated frames.
+        child.env("LARP_UPSCALER", "dlss");
+        child.env("LARP_FRAME_GENERATION", "off");
+        // Where its menu keeps the profile chosen in the game.
+        let folder = config.paths.data_dir.join("path-tracing");
+        if folder.is_absolute() && (folder.is_dir() || write && std::fs::create_dir_all(&folder).is_ok()) {
+            child.env("VODKA_PT_OUT", folder);
+        }
     }
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");

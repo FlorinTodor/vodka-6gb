@@ -168,7 +168,9 @@ struct Params {
     width: u32,
     height: u32,
     strength: f32,
-    _pad: u32,
+    /// 1: even areas are left as they are. What little grain a denoised picture
+    /// keeps is all that sharpening would find there.
+    calm: u32,
 }
 
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
@@ -275,7 +277,7 @@ cbuffer Params : register(b0) {
     uint g_width;
     uint g_height;
     float g_strength;
-    uint g_pad;
+    uint g_calm;
 };
 
 Texture2D<float4> g_src : register(t0);
@@ -357,6 +359,7 @@ float3 rcas_filter(float3 b, float3 d, float3 e, float3 f, float3 h, float s) {
     float minL = min(min(min(bL, dL), min(fL, hL)), eL);
     nz = saturate(abs(nz) * rcp(max(maxL - minL, 1e-5)));
     nz = -0.5 * nz + 1.0;
+    if (g_calm != 0u) nz *= smoothstep(0.02, 0.08, (maxL - minL) * rcp(max(maxL, 1e-4)));
 
     float3 mn4 = min(min(b, d), min(f, h));
     float3 mx4 = max(max(b, d), max(f, h));
@@ -938,7 +941,7 @@ pub(crate) fn record_from(
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
-    let params = Params { width, height, strength, _pad: 0 };
+    let params = Params { width, height, strength, calm: u32::from(crate::full_pt::wants_rr()) };
     // Validate before recording barriers or touching the list's descriptor heaps.
     let config;
     let nis = if mode == Mode::Nis {
@@ -1941,7 +1944,7 @@ mod tests {
                     crate::host::transition(&dst_tiled, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
                 ]);
 
-                let params = Params { width: c.width, height: c.height, strength: c.strength, _pad: 0 };
+                let params = Params { width: c.width, height: c.height, strength: c.strength, calm: 0 };
                 let (pso_a, pso_b) = if c.hdr { (&pso_hdr_ref, &pso_hdr_tiled) } else { (&pso_sdr_ref, &pso_sdr_opt) };
                 list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
                 list.SetComputeRootSignature(&pass.root);

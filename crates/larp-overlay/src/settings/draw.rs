@@ -49,7 +49,7 @@ fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
             }
             t.day
         };
-        centred(c, rect.inset(5.0), &view.tabs[i], TAB, colour);
+        centred(c, rect.inset(5.0), &view.tabs[i], tab_style(view), colour);
     }
     let hover = view.hover == Some(Target::Close);
     c.rounded(CLOSE, CLOSE.height / 2.0, if hover { on_sky.hover } else { t.night });

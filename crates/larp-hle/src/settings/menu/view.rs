@@ -19,6 +19,11 @@ pub(super) fn refresh(s: &mut State, now: Instant, mut dirty: bool) {
         let frame_gen = larp_gpu::dlssfg::live();
         dirty |= frame_gen != s.menu.frame_gen;
         s.menu.frame_gen = frame_gen;
+        if Tab::ALL[s.menu.page] == Tab::PathTracing {
+            let tracing = larp_gpu::path_tracing::status();
+            dirty |= tracing != s.menu.tracing;
+            s.menu.tracing = tracing;
+        }
         s.menu.sampled = Some(now);
     }
     if !dirty && generation == s.menu.limiter_seen {
@@ -33,6 +38,9 @@ pub(super) fn refresh(s: &mut State, now: Instant, mut dirty: bool) {
 }
 
 fn visible(s: &State, item: Item) -> bool {
+    if let Item::Tracing(line) = item {
+        return tracing_tab::visible(s, line);
+    }
     let Item::Option(key) = item else { return true };
     option(s, key).is_some() && catalog::usable(key) && catalog::relevant(key, &|k| {
         // A choice that waits for Enter changes no other row yet.
@@ -77,7 +85,7 @@ pub(super) fn build(s: &mut State) -> SettingsView {
     s.menu.items = items;
     let mut view = SettingsView {
         version: overlay::version().into(),
-        tabs: Tab::ALL.map(|t| t.name().to_owned()).into(),
+        tabs: Tab::shown().iter().map(|t| t.name().to_owned()).collect(),
         tab: page,
         limiter: overlay::advisor::latest().and_then(|d| d.limiter()),
         fps: s.menu.stats.0,
@@ -147,6 +155,11 @@ fn follows(s: &State, opt: &Opt) -> bool {
         && catalog::follows_trigger_strength(opt.def)
 }
 
+/// What the player has chosen for it, whatever stands in its place.
+pub(super) fn own_value(s: &State, opt: &Opt) -> String {
+    shown_value(s, opt, effective(s, opt))
+}
+
 fn shown_value(s: &State, opt: &Opt, number: Option<f64>) -> String {
     if framegen::is_auto(s, opt) { framegen::auto_label(&s.menu.frame_gen) } else { value(opt, number) }
 }
@@ -154,6 +167,7 @@ fn shown_value(s: &State, opt: &Opt, number: Option<f64>) -> String {
 fn setting(s: &State, item: Item) -> Setting {
     let pending = s.menu.shown_index(item);
     match item {
+        Item::Tracing(line) => tracing_tab::setting(s, line),
         Item::Option(key) => {
             let opt = option(s, key).unwrap();
             let def = opt.def;
@@ -192,7 +206,8 @@ fn setting(s: &State, item: Item) -> Setting {
                 // Its slider has only room for a number.
                 Some(FOLLOWS.into())
             } else {
-                None
+                // It says otherwise than the picture does: the rays took it over.
+                larp_gpu::path_tracing::takes(key).map(|_| "Path tracing".into())
             };
             let changed = opt.env.is_none() && saved.is_some_and(|i| {
                 default_value(s, opt).is_none_or(|v| (def.choices[i].value - v).abs() >= 1e-4)
@@ -245,10 +260,12 @@ fn fixed_info(title: &str, about: &str, var: &str) -> Info {
 fn info(s: &State, item: Item) -> Info {
     let report = match item {
         Item::Option(key) => framegen::report(s, key),
+        Item::Tracing(line) => return tracing_tab::info(s, line),
         Item::Control(_) | Item::Pad(_) => Default::default(),
     };
     let mut facts = Vec::new();
     let (title, about, applies, default, reset) = match item {
+        Item::Tracing(line) => return tracing_tab::info(s, line),
         Item::Option(key) => {
             let opt = option(s, key).unwrap();
             let words = catalog::words(key);
@@ -306,6 +323,7 @@ fn info(s: &State, item: Item) -> Info {
 
 pub(super) fn status(s: &State, item: Item) -> Option<Status> {
     let text = match item {
+        Item::Tracing(line) => return tracing_tab::status(line),
         Item::Control(_) if s.menu.rebind.is_some() => "Press a key or Mouse1 to Mouse5.".into(),
         Item::Control(_) => controls::active().err()?.to_owned(),
         Item::Pad(_) if s.menu.pad_rebind.is_some() => "Press a controller button within 5 seconds. Esc cancels.".into(),

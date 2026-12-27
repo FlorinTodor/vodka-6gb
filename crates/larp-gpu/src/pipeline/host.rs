@@ -573,6 +573,8 @@ pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
     /// The root parameter of its user data, and its size in dwords.
     pub(crate) user_data: Option<(u32, u32)>,
+    /// The root parameter of the path tracing's own buffer, on the passes it joins.
+    pub(crate) pt_world: Option<u32>,
     /// Root parameters of its root views: (title root parameter, ours).
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     /// Promoted static table CBVs: (table root parameter, table entry index, ours).
@@ -1945,6 +1947,7 @@ impl HostPipeline {
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
+                pt_world: None,
                 root_cbvs: Vec::new(),
                 promoted_cbvs: Vec::new(),
                 promoted_srvs: Vec::new(),
@@ -1978,6 +1981,26 @@ impl HostPipeline {
                         },
                     },
                     ShaderVisibility: visibility,
+                });
+            }
+            let takes_world = crate::full_pt::takes_world(&shader.hash);
+            if takes_world {
+                crate::full_pt::prepare();
+                tracing::info!(hash = %shader.hash, stage_fallback, stage_lean, replaced = translated.replaced,
+                    dwords = t.root_dwords(), taken = t.root_uavs.contains(&247), "PT full: stage");
+            }
+            if takes_world && !stage_fallback && !stage_lean && !t.root_uavs.contains(&247) && t.root_dwords() <= 62 {
+                stage.pt_world = Some(params.len() as u32);
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: 247,
+                            RegisterSpace: ROOT_CBV_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
                 });
             }
             for (slots, kind, out) in [
@@ -3238,6 +3261,7 @@ pub(super) mod tests {
         Stage {
             shader,
             user_data: Some((0, 8)),
+            pt_world: None,
             root_cbvs: vec![(1, 1)],
             promoted_cbvs: vec![(2, 0, 2)],
             root_srvs: vec![

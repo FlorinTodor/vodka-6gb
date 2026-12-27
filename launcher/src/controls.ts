@@ -100,6 +100,12 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [['normal', 'Normal'], ['native', 'Native']],
   },
   {
+    key: 'pathTracing',
+    label: 'Path tracing',
+    description: 'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Normal renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
+    control: 'toggle',
+  },
+  {
     key: 'useMfgUnlocker',
     label: 'Frame generation unlocker',
     description: 'Enables DLSS Frame Generation on RTX 20/30 when DLSS INT8 is off and unlocks 3×/4× Multi Frame Generation on RTX 40. RTX 40 at 2× and all RTX 50 modes work without it.',
@@ -565,6 +571,7 @@ export const graphicsTabFields: string[] = [
   'console',
   'renderer',
   'resizableBar',
+  'pathTracing',
   'display_mode',
   'gameDisplay',
   'hdr',
@@ -1225,6 +1232,7 @@ export function fitBadges(key: string, launch: LaunchOptions, display?: Display)
     case 'ray_reconstruction':
     case 'neural_rendering': return ['Experimental', 'Heavy VRAM']
     case 'frame_warp': return ['Experimental']
+    case 'pathTracing': return ['Experimental', 'Heavy VRAM']
     case 'dlssPreset': return ['M', 'L'].includes(launch.dlssPreset) ? ['Experimental'] : []
     case 'frame_generation': return ['Heavy VRAM']
     case 'console': return launch.console === 'series-x' ? ['Heavy VRAM'] : []

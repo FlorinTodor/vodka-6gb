@@ -435,16 +435,18 @@ unsafe impl Send for Pending {}
 // SAFETY: as above.
 unsafe impl Sync for Pending {}
 
+/// Bakes and culls: what they leave out does not come back in the next frame.
+fn runs_once(shader: &Shader) -> bool {
+    shader.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&shader.hash.as_str())
+}
+
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
         let is_compute = matches!(shaders.as_slice(), [only] if only.stage == "compute");
         let tier = if is_compute {
             TIER_NONE
-        } else if shaders
-            .iter()
-            .any(|s| s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
-        {
+        } else if shaders.iter().any(|s| runs_once(s)) {
             TIER_DRAWN
         } else if graphics
             .as_deref()
@@ -529,6 +531,13 @@ impl Pending {
             return prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures())
                 && preload_allowed_for(tier);
         }
+        // On a new driver cache each of the rest is a compile: only with RAM to
+        // spare, or the world's first ones would wait behind them.
+        let tier = if tier == TIER_DRAWN && !self.runs_once() && super::entry::later(&self.key) {
+            TIER_NO_DEPTH_SHADOW
+        } else {
+            tier
+        };
         (tier != TIER_NONE && preload_allowed_for(tier))
             || (self.asked.load(Ordering::Relaxed) == u64::MAX && extra_retention(self.base.is_some()))
     }
@@ -607,7 +616,9 @@ impl Pending {
             return;
         }
         let is_compute = self.computes();
-        let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        // (The world's first ones are made even so where the driver's cache is new.)
+        let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX
+            && !super::entry::awaited(&self.key);
         #[cfg(feature = "diagnostics")]
         self.evidence.record_make(is_compute, keep_preload, warming, self.first_request_frame().is_some());
         let expected = if warming { super::manifest::expected(&self.key) } else { None };
@@ -766,6 +777,10 @@ impl Pending {
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
+    }
+
+    fn runs_once(&self) -> bool {
+        self.shaders.iter().any(|s| runs_once(s))
     }
 
     fn culls(&self) -> bool {
@@ -1991,7 +2006,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     });
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    if !p.computes() && prior_draws().contains(p.key()) {
+    if !p.computes() && (prior_draws().contains(p.key()) || super::entry::awaited(p.key())) {
         p.mark_preload_drawn();
     } else if plan.cuts {
         mark_prediction(&p, lazy, true, false, &CUTS);

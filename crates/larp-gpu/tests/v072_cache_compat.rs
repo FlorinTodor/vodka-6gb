@@ -202,7 +202,9 @@ fn pipeline_keys() {
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "37ea12c865c11c3535d3e68d55b3ded42f715a1019eb735f65eace25d4f304be",
+        // With the path tracing's buffer in host.rs: a root parameter that only its passes get,
+        // and only with VODKA_PT_FULL=1 (`full_pt::takes_world`). Without it the keys are the same.
+        "eb170b5a1d38aa145b6ce9de22f245557c1839e9bd06f9c3e3f1beac44879b69",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.

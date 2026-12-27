@@ -1151,3 +1151,46 @@ fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
         "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'"
     );
 }
+
+#[test]
+fn path_tracing_starts_only_with_the_normal_renderer_on_nvidia() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, game) = (temp.path().join("runtime"), temp.path().join("game"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&game).unwrap();
+    fs::write(root.join("vodka-continued.exe"), b"exe").unwrap();
+    fs::write(game.join(GAME_EXE), b"exe").unwrap();
+    let mut config = Config {
+        paths: config::Paths {
+            game_dir: game,
+            larp_exe: root.join("vodka-continued.exe"),
+            data_dir: temp.path().join("data"),
+            cache_dir: temp.path().join("cache"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let value = |config: &Config, kind, name: &str| {
+        let child = prepare_command(config, &root, kind).unwrap();
+        child.get_envs().find(|(key, _)| key.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.map(|v| v.to_owned()))
+    };
+    assert_eq!(value(&config, Kind::Play, "VODKA_PT_FULL"), None);
+    assert!(!config.paths.data_dir.join("path-tracing").exists());
+
+    config.launch.path_tracing = true;
+    for (name, expected) in [("VODKA_PT_FULL", "1"), ("LARP_UPSCALER", "dlss"), ("LARP_FRAME_GENERATION", "off")] {
+        assert_eq!(value(&config, Kind::Play, name).unwrap(), expected, "{name}");
+    }
+    let folder = config.paths.data_dir.join("path-tracing");
+    assert_eq!(value(&config, Kind::Play, "VODKA_PT_OUT").unwrap(), folder.as_os_str());
+    assert!(folder.is_dir());
+    // It changes nothing about the shaders prepared for everyone.
+    assert_eq!(value(&config, Kind::Shaders, "VODKA_PT_FULL"), None);
+
+    let mut native = config.launch.clone();
+    native.renderer = "native".into();
+    assert!(traces_paths(&config.launch) && !traces_paths(&native));
+
+    configure_for_vendor(&mut config, Kind::Play, Some(0x1002)).unwrap();
+    assert_eq!(value(&config, Kind::Play, "VODKA_PT_FULL"), None);
+}

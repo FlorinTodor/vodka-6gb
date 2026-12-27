@@ -212,6 +212,11 @@ export const settingCopy: Record<string, SettingCopy> = {
   first_person_key: { label: 'First-person key' },
   panel_key: { label: 'Performance overlay key' },
   perf_alerts: { label: 'Performance alerts' },
+  pathTracing: {
+    label: 'Path tracing',
+    description:
+      'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Normal renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
+  },
   resizableBar: {
     label: 'Resizable BAR',
     description:

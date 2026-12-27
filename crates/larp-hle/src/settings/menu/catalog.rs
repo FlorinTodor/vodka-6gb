@@ -8,6 +8,7 @@ use crate::modules::gameinput::mnk;
 use crate::modules::gameinput::remap::Set;
 
 use super::controls::Id;
+use super::tracing_tab::Line;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -18,13 +19,20 @@ pub(super) enum Tab {
     Controller,
     DualSense,
     Advanced,
+    /// The last, so that no other moves with it ([`Tab::shown`]).
+    PathTracing,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 7] = [
+    pub(super) const ALL: [Tab; 8] = [
         Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Controller, Self::DualSense,
-        Self::Advanced,
+        Self::Advanced, Self::PathTracing,
     ];
+
+    /// Those this run has.
+    pub(super) fn shown() -> &'static [Tab] {
+        &Self::ALL[..Self::ALL.len() - usize::from(!larp_gpu::path_tracing::there())]
+    }
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -35,6 +43,7 @@ impl Tab {
             Self::Controller => "Controller",
             Self::DualSense => "DualSense",
             Self::Advanced => "Advanced",
+            Self::PathTracing => "Path tracing",
         }
     }
 }
@@ -45,6 +54,7 @@ pub(super) enum Item {
     Control(Id),
     /// One of [`PAD_ACTIONS`], or [`RESET_BUTTONS`].
     Pad(u8),
+    Tracing(Line),
 }
 
 pub(super) struct Group {
@@ -120,8 +130,25 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
         Tab::Controller => BUTTONS,
         Tab::DualSense => PLAYSTATION,
         Tab::Advanced => &[RENDERING, OVERRIDES, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD],
+        Tab::PathTracing => TRACING,
     }
 }
+
+const TRACING: &[Group] = &[
+    group("Light", &[Item::Tracing(Line::Power), Item::Tracing(Line::Split), Item::Tracing(Line::Profile)]),
+    group("Picture", &[Item::Tracing(Line::Picture), Item::Tracing(Line::Look), Item::Tracing(Line::Relaunch)]),
+    group("Running now", &[
+        Item::Tracing(Line::Rendered), Item::Tracing(Line::Upscaling), Item::Tracing(Line::Denoiser),
+        Item::Tracing(Line::Paths), Item::Tracing(Line::Card),
+    ]),
+    group("VODKA settings it takes over", &[
+        Item::Tracing(Line::Taken(0)), Item::Tracing(Line::Taken(1)), Item::Tracing(Line::Taken(2)),
+        Item::Tracing(Line::Taken(3)), Item::Tracing(Line::Taken(4)), Item::Tracing(Line::Taken(5)),
+        Item::Tracing(Line::Taken(6)), Item::Tracing(Line::Taken(7)), Item::Tracing(Line::Taken(8)),
+        Item::Tracing(Line::Taken(9)), Item::Tracing(Line::Taken(10)), Item::Tracing(Line::Taken(11)),
+        Item::Tracing(Line::Taken(12)), Item::Tracing(Line::Taken(13)), Item::Tracing(Line::Once),
+    ]),
+];
 
 const OVERRIDES: Group = Group {
     title: "Engine overrides",
@@ -855,7 +882,7 @@ mod tests {
     #[test]
     fn every_setting_and_control_appears_once_with_short_distinct_copy() {
         let mut expected = all();
-        for tab in Tab::ALL {
+        for &tab in Tab::shown() {
             let mut in_tab = std::collections::HashSet::new();
             for group in groups(tab) {
                 // Look behind, say, is a row on foot and one in each vehicle.
@@ -874,6 +901,7 @@ mod tests {
                             let w = pad_words(at);
                             (w.label, w.about)
                         }
+                        Item::Tracing(line) => super::super::tracing_tab::words(line),
                     };
                     assert!((1..=34).contains(&label.chars().count()), "{tab:?}: {label}");
                     assert!((1..=200).contains(&about.chars().count()), "{label}: {about}");

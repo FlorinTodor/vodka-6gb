@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Path tracing, an experiment, off by default:** the sun, lamps, bounced light, reflections, glass and water are worked out with rays and cleaned by Ray Reconstruction. NVIDIA RTX only, normal renderer only, and very heavy on the card. From **VIPT** by **noasden** ([source](https://github.com/noasden/VIPT), GPL-3.0). `VODKA_PT_FULL=1` turns it on.
 - **Native renderer, frame generation:** DLSS frame generation now works on RTX 20 and 30 cards, and 3x and 4x on RTX 40, with the MFG Unlocker or DLSS INT8 as in the normal renderer. Reflex stays on where a card is refused frame generation. By **ciborg900** ([#448](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/448), [#450](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/450)). Reported by **wolrkaiser** and **OBi** on Fluxer.
 - **Fewer freezes when Windows is short of memory:** the start skipped prepared shaders then, and the game waited for each one when it first needed it. Shaders it has drawn before are now loaded in the background once you play, as soon as 1 GB is free. `LARP_PRELOAD_LATER=0` turns it off.
 - **Series X is the default console quality** for new installations and new default settings. If you already use Vodka Continued, your choice stays. Series S is still recommended for cards with up to 10 GB. New installations also start on the **Quality** preset, so nothing is hidden and the picture is sharper than with Auto.

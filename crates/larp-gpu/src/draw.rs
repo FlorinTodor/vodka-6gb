@@ -9680,6 +9680,8 @@ impl State {
                         let k = u32::from(slot - larp_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));
+                        crate::full_pt::note_scene(&stage.shader.hash, k, title);
+                        let title = crate::full_pt::swap_scene(&stage.shader.hash, title);
                         let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
                             return false;
                         };
@@ -10637,8 +10639,15 @@ impl State {
             self.rect_indirect_cache = None;
             list.bump_indirect_epoch();
         }
+        if crate::full_pt::before(list, p, || self.view_shifts(list)) {
+            self.host_compute_lost();
+            if !self.bind(list, p, true) {
+                return;
+            }
+        }
         crate::barriers::before_dispatch(list);
         match p.group_base {
+            _ if crate::full_pt::skips(p) => (),
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
@@ -10654,6 +10663,9 @@ impl State {
             }
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
+        }
+        if crate::full_pt::after(list, p) {
+            self.host_compute_lost();
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -16485,13 +16497,24 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        if kind == DISPATCH && exec_kind == DISPATCH {
+            crate::full_pt::note_arguments(arguments);
+            if crate::full_pt::before(list, p, || self.view_shifts(list)) {
+                self.host_compute_lost();
+                if !self.bind(list, p, true) {
+                    return false;
+                }
+            }
+        }
         if kind == DISPATCH {
             crate::barriers::before_dispatch(list);
         }
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let signature = &self.last_sig.2.as_ref().unwrap().0;
-        if let Some((param, dword)) = parts {
+        if exec_kind == DISPATCH && crate::full_pt::skips(p) {
+            // Ours stands in its place.
+        } else if let Some((param, dword)) = parts {
             // USER_GROUP_BASE is bound as zero. This signature only
             // dispatches and cannot change any root argument. Restoring
             // the one modified word makes the original Sent image exact.
@@ -16518,6 +16541,11 @@ impl State {
                 list.list.ExecuteIndirect(
                     signature, max, bounded, at, count.map(|(buffer, _)| buffer), count.map_or(0, |(_, at)| at),
                 )
+            }
+        }
+        if exec_kind == DISPATCH {
+            if crate::full_pt::after(list, p) {
+                self.host_compute_lost();
             }
         }
         #[cfg(feature = "diagnostics")]

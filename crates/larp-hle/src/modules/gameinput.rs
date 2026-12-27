@@ -765,8 +765,13 @@ pub(crate) fn set_first_person_key(vk: u8) {
     }
 }
 
+/// F1, F2 and F3 belong to the path tracing in a run that has it.
+pub(crate) fn path_tracing_key(vk: u8) -> bool {
+    matches!(vk, 0x70..=0x72) && larp_gpu::path_tracing::there()
+}
+
 pub(crate) fn shortcut(vk: u8) -> bool {
-    vk != 0 && (vk == menu_key() || vk == FIRST_PERSON_KEY.load(Ordering::Relaxed) || is_perf_key(vk))
+    vk != 0 && (path_tracing_key(vk) || vk == menu_key() || vk == FIRST_PERSON_KEY.load(Ordering::Relaxed) || is_perf_key(vk))
 }
 
 pub(crate) fn is_perf_key(vk: u8) -> bool {
@@ -1258,7 +1263,8 @@ fn menu_back_sources_remain_distinct() {
 // B is joined across devices. Leave it down if any visible source is a
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32, chord: bool) -> u32 {
-    keys.retain(|key| key.virtual_key != FIRST_PERSON_KEY.load(Ordering::Relaxed) && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| key.virtual_key != FIRST_PERSON_KEY.load(Ordering::Relaxed)
+        && !path_tracing_key(key.virtual_key) && !mnk::closing_key(key.virtual_key, closing));
     let mut pad_block = if back != 0 && back & !closing == 0 { B } else { 0 };
     if chord && closing & crate::settings::TOGGLE != 0 {
         pad_block |= VIEW | MENU;

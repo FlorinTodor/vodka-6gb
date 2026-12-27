@@ -2,7 +2,7 @@
 //! DLSS on the card, through the recorder: a picture of one colour comes out as that colour, at the output's size.
 use super::sheet::fill;
 use super::*;
-use crate::render::dlss;
+use crate::render::{dlss, sharpen};
 use crate::render::textures::Tex;
 
 /// The middle texel of a texture of four halves, which is at home.
@@ -53,20 +53,29 @@ fn a_plain_picture_comes_out_plain_and_larger() {
         unsafe {
             let mut rec = std::mem::replace(&mut d.rec, Recorder::new(d.r.clone(), d.ctx, false, Arc::default()).unwrap());
             assert!(rec.aside(&textures, |list| textures.iter().zip(&these).for_each(|(t, (_, value))| fill(&d, list, t, *value))));
-            for _ in 0..8 {
+            for frame in 0..8 {
+                sharpen::ask(if frame == 0 { 0.0 } else { 0.5 });
+                sharpen::ask_mode(frame % 3);
                 let mut result = Err("nothing was recorded".to_owned());
-                rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], |list, given| {
-                    result = dlss::tests::picture(context, list, given, [render, output]);
+                rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], |open, given| {
+                    result = dlss::tests::picture(context, open, given, [render, output]);
+                    assert_eq!(open.sharpen.is_some(), frame != 0);
                 })
                 .unwrap();
                 result.unwrap();
+                // Read one settled picture per filter through the normal output.
+                if frame >= 5 {
+                    let got = middle(&d, &textures[3], output);
+                    println!("{render:?} to {output:?}, {:?}: {got:?}, of {want:?}", sharpen::mode());
+                    assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.03), "{got:?}");
+                }
             }
             rec.end();
             d.rec = rec;
         }
-        let got = middle(&d, &textures[3], output);
-        println!("{render:?} to {output:?}: {got:?}, of {want:?}");
-        assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.03), "{got:?}");
     }
+    sharpen::ask(0.0);
+    sharpen::ask_mode(0);
+    sharpen::trim_disabled();
     d.quiet();
 }

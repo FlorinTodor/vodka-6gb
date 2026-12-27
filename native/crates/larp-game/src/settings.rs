@@ -39,11 +39,10 @@ pub enum Target {
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
-    /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
-    /// to 1.
+    /// Sharpening strength for the DLSS picture, from 0 (off) to 1.
     Sharpening,
-    /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
-    /// 0 AMD RCAS (default), 1 AMD CAS.
+    /// Which sharpening filter runs on DLSS output:
+    /// 0 AMD RCAS (default), 1 AMD CAS, 2 NVIDIA NIS.
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
@@ -558,7 +557,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.",
+        about: "Sharpen the DLSS picture from off to 1.0. The default strength is 0.2.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -580,9 +579,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpener",
         page: Page::Picture,
         label: "DLSS sharpener",
-        about: "Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.",
+        about: "Choose AMD RCAS (anti-ringing and denoise, default), AMD CAS (contrast-adaptive sharpening) or NVIDIA NIS. Switches live.",
         target: Target::Sharpener,
-        choices: &[c("rcas", 0.0), c("cas", 1.0)],
+        choices: &[c("rcas", 0.0), c("cas", 1.0), c("nis", 2.0)],
         when: When::Now,
         env: Some("LARP_SHARPENER"),
     },

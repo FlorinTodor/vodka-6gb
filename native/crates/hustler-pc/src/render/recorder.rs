@@ -157,6 +157,8 @@ pub(crate) struct Open {
     pub(crate) marks: Vec<u64>,
     /// What its markers stand for, while the runtime keeps its commands ([`crash`]).
     pub(crate) crumbs: Vec<String>,
+    /// Only an upscale list can have a sharpening pass.
+    pub(crate) sharpen: Option<Arc<super::sharpen::Flight>>,
 }
 
 /// Borrow only the open list, leaving other recorder fields free to change. The recorder
@@ -1093,6 +1095,12 @@ impl Recorder {
     /// # Safety
     /// See [`Self::begin`].
     pub(crate) unsafe fn aside(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.aside_with(textures, |open| f(&open.list)) }
+    }
+
+    /// Like aside, with access to the resources kept by the list.
+    unsafe fn aside_with(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&mut Open)) -> bool {
         self.end();
         // SAFETY: the caller's.
         if !unsafe { self.begin() } {
@@ -1100,9 +1108,9 @@ impl Recorder {
         }
         textures.iter().for_each(|t| self.tracker.visit(t, Range::whole(t)));
         self.mark(clock::ASIDE, || "lists of our own".into());
-        let list = self.list();
-        self.tracker.emit(&list);
-        f(&list);
+        let open = self.open.as_mut().expect("just begun");
+        self.tracker.emit(&open.list);
+        f(open);
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
@@ -1115,7 +1123,7 @@ impl Recorder {
     ///
     /// # Safety
     /// See [`Self::begin`].
-    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&mut Open, &super::dlss::Given)) -> Result<u64, String> {
         // (What the engine said of these textures until now.)
         // SAFETY: the caller's, as below.
         unsafe { self.barriers() };
@@ -1130,19 +1138,20 @@ impl Recorder {
         self.tracker.wrote(&output);
         let all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).cloned().collect();
         let given = super::dlss::Given {
+            device: &r.device,
             color: &color.resource,
             depth: &depth.resource,
             motion: &motion.resource,
             exposure: exposure.as_ref().map(|t| &t.resource),
             output: &output.resource,
         };
-        let record = |list: &ID3D12GraphicsCommandList7| {
-            super::layouts::to_write(list, &output, true);
-            f(list, &given);
-            super::layouts::to_write(list, &output, false);
+        let record = |open: &mut Open| {
+            super::layouts::to_write(&open.list, &output, true);
+            f(open, &given);
+            super::layouts::to_write(&open.list, &output, false);
         };
         // SAFETY: the caller's.
-        if unsafe { self.aside(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
+        if unsafe { self.aside_with(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
     }
 
     /// The engine's segment ended: what it said of textures is said anew.

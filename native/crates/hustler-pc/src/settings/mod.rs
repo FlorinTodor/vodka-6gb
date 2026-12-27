@@ -20,7 +20,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When, auto_frame_rate, size, size_of, title_lists};
 
 use crate::engine;
-use crate::render::{GIVEN_UP, dlss, streamline};
+use crate::render::{GIVEN_UP, dlss, sharpen, streamline};
 
 /// An option, and what the player wants of it.
 struct Opt {
@@ -107,6 +107,9 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::Sharpening if word == "off" => Some(0.0),
+        Target::Sharpening => part(text, 0.0, 1.0),
+        Target::Sharpener => choice(of, text).flatten().map(|i| of.choices[i].value),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -287,6 +290,8 @@ fn tell(o: &Opt) {
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
         Target::FrameGeneration => streamline::generate(value),
         Target::Upscaler => dlss::choose(value),
+        Target::Sharpening => sharpen::ask(value.unwrap_or(0.2)),
+        Target::Sharpener => sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::UpscalerScale => dlss::choose_scale(value),
         Target::Reflex => streamline::hold_back(value),
         _ => {}
@@ -373,10 +378,10 @@ fn idle(of: &Setting) -> bool {
     match of.target {
         Reflex => return !streamline::there(),
         FrameGeneration => return !(streamline::there() && dlss::there()),
-        Upscaler | UpscalerScale => return !dlss::there(),
+        Upscaler | UpscalerScale | Sharpening | Sharpener => return !dlss::there(),
         _ => {}
     }
-    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
+    let later = [FrameWarp, RayReconstruction, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
     later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
@@ -768,6 +773,17 @@ mod tests {
             ("live_vsync", "4", Some(4.0)),
             ("live_vsync", "5", None),
             ("upscaler", "off", Some(0.0)),
+            ("upscaler_sharpening", "0.4", Some(0.4)),
+            ("upscaler_sharpening", "40%", Some(0.4)),
+            ("upscaler_sharpening", " OFF ", Some(0.0)),
+            ("upscaler_sharpening", "0.375", Some(0.375)),
+            ("upscaler_sharpening", "101%", None),
+            ("upscaler_sharpening", "NaN", None),
+            ("upscaler_sharpener", "rcas", Some(0.0)),
+            ("upscaler_sharpener", "CAS", Some(1.0)),
+            ("upscaler_sharpener", " nis ", Some(2.0)),
+            ("upscaler_sharpener", "2", Some(2.0)),
+            ("upscaler_sharpener", "on", None),
             ("first_person", "1", Some(1.0)),
         ];
         for (key, text, want) in all {
@@ -929,9 +945,35 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_defaults_and_live_choices_reach_the_renderer() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let mut all = opts("upscaler_sharpening = off\nupscaler_sharpener = nis\n");
+        let strength = opt(&mut all, "upscaler_sharpening");
+        assert_eq!(strength.def.env, Some("LARP_SHARPENING"));
+        assert_eq!(strength.def.target.layer_default(), Some("0.2"));
+        tell(strength);
+        assert_eq!(sharpen::strength(), 0.0);
+        strength.pick = None;
+        tell(strength);
+        assert_eq!(sharpen::strength(), 0.2);
+        let filter = opt(&mut all, "upscaler_sharpener");
+        assert_eq!(filter.def.env, Some("LARP_SHARPENER"));
+        assert_eq!(filter.def.target.layer_default(), Some("rcas"));
+        tell(filter);
+        assert_eq!(sharpen::mode(), sharpen::Mode::Nis);
+        filter.pick = None;
+        tell(filter);
+        assert_eq!(sharpen::mode(), sharpen::Mode::Rcas);
+        sharpen::ask(0.0);
+    }
+
+    #[test]
     fn a_menu_has_only_what_does_something() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
-        let nothing = ["reflex", "upscaler", "upscaler_mode", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        for key in ["upscaler", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener"] {
+            assert_eq!(hidden.contains(&key), !dlss::there(), "{key}");
+        }
+        let nothing = ["reflex", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         assert!(choose("no such thing", None).is_err());
     }

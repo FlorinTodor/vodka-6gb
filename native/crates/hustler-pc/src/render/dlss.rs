@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering:
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList7, ID3D12Resource};
+use super::{recorder::Open, sharpen};
+use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Resource};
 use windows::core::Interface;
 
 /// Both sides of the size the engine draws at are multiples of this: it makes targets of a sixteenth of them.
@@ -856,6 +857,7 @@ fn failed(why: &str) {
 
 /// The textures of one picture: colour, depth, motion, what it is lit by (if the engine says), and where it goes.
 pub(crate) struct Given<'a> {
+    pub(crate) device: &'a ID3D12Device,
     pub(crate) color: &'a ID3D12Resource,
     pub(crate) depth: &'a ID3D12Resource,
     pub(crate) motion: &'a ID3D12Resource,
@@ -899,12 +901,12 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     };
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
-    let recorded = super::hooks::upscale(list, objects, |list: &ID3D12GraphicsCommandList7, given: &Given| {
+    let recorded = super::hooks::upscale(list, objects, |open, given| {
         if super::framegen::on() {
             // SAFETY: an open list both are at home for, which keeps them.
-            copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
+            copies = unsafe { super::framegen::copies(&open.list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
         }
-        result = evaluate(ngx, ctx, list, given, [render, output], |map| {
+        result = evaluate(ngx, ctx, open, given, [render, output], |map| {
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if motion_scale[0] == 0.0 { 1.0 } else { motion_scale[0] });
@@ -933,7 +935,8 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     }
 }
 
-fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: &Given, [render, output]: [[u32; 2]; 2], say: impl FnOnce(&Map)) -> Result<(), String> {
+fn evaluate(ngx: &Ngx, ctx: &Context, open: &mut Open, given: &Given, [render, output]: [[u32; 2]; 2], say: impl FnOnce(&Map)) -> Result<(), String> {
+    let list = &open.list;
     let feature = {
         let mut there = ctx.feature.lock().unwrap_or_else(PoisonError::into_inner);
         if !there.as_ref().is_some_and(|f| f.of == taken() && f.output == output && render[0] <= f.render[0] && render[1] <= f.render[1]) {
@@ -957,17 +960,28 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
         }
         there.clone().expect("just there")
     };
+    // Capture everything before redirecting NGX. Even a failed evaluation may
+    // have recorded work, so the list owns the scratch and views from here on.
+    open.sharpen = sharpen::prepare_dlss_target(given.device, given.output, output, ctx.flags & FFX_HDR != 0);
+    let target = open.sharpen.as_ref().map_or(given.output, |flight| &flight.src);
     let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
     let _held = lock();
     map.set_resource(c"Color", given.color.as_raw());
-    map.set_resource(c"Output", given.output.as_raw());
+    map.set_resource(c"Output", target.as_raw());
     map.set_resource(c"Depth", given.depth.as_raw());
     map.set_resource(c"MotionVectors", given.motion.as_raw());
     map.set_resource(c"ExposureTexture", given.exposure.map_or(std::ptr::null_mut(), Interface::as_raw));
     say(&map);
     // SAFETY: a list that is being recorded, a feature that is kept until long after it ran, and its parameters.
     let result = unsafe { (ngx.evaluate)(list.as_raw(), feature.handle as *const c_void, map.params, std::ptr::null()) };
-    if succeeded(result) { Ok(()) } else { Err(format!("the core refuses ({result:#x})")) }
+    drop(_held);
+    if !succeeded(result) {
+        return Err(format!("the core refuses ({result:#x})"));
+    }
+    if let Some(flight) = &open.sharpen {
+        flight.record(list);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -986,9 +1000,9 @@ pub(super) mod tests {
     }
 
     /// One picture, as `dispatch` has it made.
-    pub(in crate::render) fn picture(context: *mut c_void, list: &ID3D12GraphicsCommandList7, given: &Given, sizes: [[u32; 2]; 2]) -> Result<(), String> {
+    pub(in crate::render) fn picture(context: *mut c_void, open: &mut Open, given: &Given, sizes: [[u32; 2]; 2]) -> Result<(), String> {
         let ctx = unsafe { &*context.cast::<Context>() };
-        evaluate(NGX.get().unwrap(), ctx, list, given, sizes, |map| {
+        evaluate(NGX.get().unwrap(), ctx, open, given, sizes, |map| {
             map.set_f32(c"Jitter.Offset.X", 0.0);
             map.set_f32(c"Jitter.Offset.Y", 0.0);
             map.set_f32(c"MV.Scale.X", 1.0);

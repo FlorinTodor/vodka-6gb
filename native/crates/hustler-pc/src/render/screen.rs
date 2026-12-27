@@ -185,6 +185,7 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
 
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
+        super::sharpen::trim_disabled();
         let frame = frames::so_far() + 1;
         // The picture is the one for a bright screen, if there is one (it comes second then); else the first.
         let under = planes.iter().position(|p| p.colours == BRIGHT).unwrap_or(0);

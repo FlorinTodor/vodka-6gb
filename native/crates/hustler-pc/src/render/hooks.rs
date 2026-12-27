@@ -15,8 +15,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Rel
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7;
-
 use super::buffers::Buffers;
 use super::clock;
 use super::device::Device;
@@ -28,7 +26,7 @@ use super::on256;
 use super::pool::{MORE, Pool};
 use super::present::FrameEnd;
 use super::screen::Screen;
-use super::recorder::{Inbox, Recorder, Renderer, Said, Work, waiting};
+use super::recorder::{Inbox, Open, Recorder, Renderer, Said, Work, waiting};
 use super::sheet::Sheets;
 use super::stock::Stock;
 use super::submit::Submission;
@@ -170,7 +168,7 @@ fn with(ctx: usize, compute: bool, what: &'static str, f: impl FnOnce(&mut Recor
 }
 
 /// The engine has an upscaler called in the list at `list`: `f` records ours, with the textures of `objects`.
-pub(super) fn upscale(list: usize, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+pub(super) fn upscale(list: usize, objects: [usize; 5], f: impl FnOnce(&mut Open, &super::dlss::Given)) -> Result<u64, String> {
     let s = STATE.get().ok_or("the renderer is not there")?;
     // The context whose list that is. (The engine's contexts stay for good.)
     // SAFETY: a context's own word; only its thread changes it, and if that is another thread it is another list.

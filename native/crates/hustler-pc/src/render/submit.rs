@@ -153,11 +153,18 @@ struct Pair {
     since: Instant,
 }
 
+/// Kept from recording through the fence of the batch that actually ran it.
+struct Ran {
+    pair: usize,
+    marks: Vec<u64>,
+    _sharpen: Option<Arc<super::sharpen::Flight>>,
+}
+
 /// What goes out with the next call, and what is told of with the next signal.
 #[derive(Default)]
 struct Going {
     group: Vec<Option<ID3D12CommandList>>,
-    ran: Vec<(usize, Vec<u64>)>,
+    ran: Vec<Ran>,
     notes: Vec<(u64, u32)>,
     signalled: u64,
 }
@@ -166,7 +173,7 @@ struct Going {
 struct Landing {
     n: u64,
     /// The pairs that are free again, and what was in them ([`Open::marks`]).
-    ran: Vec<(usize, Vec<u64>)>,
+    ran: Vec<Ran>,
     notes: Vec<(u64, u32)>,
     word: Arc<Word>,
     value: u64,
@@ -280,7 +287,7 @@ impl Submission {
                             super::listing::ran(open.name, which);
                             labels::went("run", which, open.name, 0);
                             g.group.push(Some(list));
-                            g.ran.push((open.number, open.marks));
+                            g.ran.push(Ran { pair: open.number, marks: open.marks, _sharpen: open.sharpen });
                             self.counts.ran[which].fetch_add(1, Relaxed);
                         }
                         _ => self.lost(open, &self.counts.wrong),
@@ -359,7 +366,7 @@ impl Submission {
                     }
                     landing.pop_front().expect("just seen")
                 };
-                for (pair, marks) in &l.ran {
+                for Ran { pair, marks, .. } in &l.ran {
                     if let Some(clock) = clock::there() {
                         clock.landed(card.kind, *pair, marks);
                     }
@@ -537,7 +544,7 @@ impl Lists for Submission {
         if let Some(number) = number {
             let p = &mut lock(&self.pairs)[number];
             (p.begun, p.since) = (true, Instant::now());
-            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() });
+            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), sharpen: None });
         }
         let kind_of = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE][kind];
         // SAFETY: plain creations.
@@ -548,7 +555,7 @@ impl Lists for Submission {
         };
         let mut pairs = lock(&self.pairs);
         pairs.push(Pair { allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now() });
-        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() })
+        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), sharpen: None })
     }
 
     fn send(&self, open: Open, token: usize) {

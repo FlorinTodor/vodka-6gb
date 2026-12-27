@@ -42,6 +42,41 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("screen.hlsl", "screen_pane.dxil", "-T ps_6_6 -E pane"),
     ("sheet.hlsl", "sheet_range.dxil", "-T cs_6_6 -E range"),
     ("sheet.hlsl", "sheet_tile.dxil", "-T cs_6_6 -E tile"),
+    (
+        "sharpen.hlsl",
+        "rcas.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT",
+    ),
+    (
+        "sharpen.hlsl",
+        "rcas_hdr.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D SHARPEN_HDR=1",
+    ),
+    (
+        "sharpen.hlsl",
+        "rcas_tile.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D SHARPEN_HDR=1 -D SHARPEN_RCAS_TILE=1",
+    ),
+    (
+        "sharpen.hlsl",
+        "cas.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D SHARPEN_CAS=1",
+    ),
+    (
+        "sharpen.hlsl",
+        "cas_hdr.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D SHARPEN_CAS=1 -D SHARPEN_HDR=1",
+    ),
+    (
+        "nis.hlsl",
+        "nis.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D NIS_HDR_MODE=0",
+    ),
+    (
+        "nis.hlsl",
+        "nis_hdr.dxil",
+        "-T cs_6_0 -E main -rootsig-define SHARPEN_ROOT -D NIS_HDR_MODE=1",
+    ),
     ("wake.hlsl", "wake.dxil", "-T cs_6_0 -E main"),
 ];
 
@@ -50,6 +85,7 @@ fn main() {
     let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc".into());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-changed=shaders");
+    println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/nis");
     // A different compiler can change DXIL even when the recipe is identical.
     if std::path::Path::new(&dxc).is_absolute() {
         println!("cargo:rerun-if-changed={}", dxc.to_string_lossy());

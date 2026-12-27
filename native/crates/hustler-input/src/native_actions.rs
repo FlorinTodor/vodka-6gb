@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Respect the dedicated driving hold in native slots.
 //! Surgical native RAGE control-system bridge for retail `b99f876b` (build `1.0.2.1`).
 //!
@@ -782,8 +783,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         }
 
         if subscribed {
-            let cfg = if seat == Seat::AircraftPilot {
-                mnk::pilot_native_actions(cfg, vk_down)
+            let cfg = if seat.is_aircraft() {
+                mnk::pilot_native_actions(cfg, seat, vk_down)
             } else {
                 cfg
             };
@@ -2244,7 +2245,7 @@ mod tests {
         use crate::vehicle::Seat;
         use StickContext::*;
         assert_eq!(StickContext::resolve(Radio as u8, || Seat::None), Minigame);
-        for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot, Seat::Passenger] {
+        for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot, Seat::DronePilot, Seat::Passenger] {
             assert_eq!(StickContext::resolve(Radio as u8, || seat), Radio);
         }
         assert_eq!(StickContext::resolve(Minigame as u8, || unreachable!()), Minigame);

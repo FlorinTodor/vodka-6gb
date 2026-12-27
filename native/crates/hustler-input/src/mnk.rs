@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Port skuzadev's vehicle wheel triggers (9339e184).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Port the Nitro hold and driving key hints
@@ -149,7 +150,7 @@ fn set_shortcut(key: &AtomicU8, vk: u8) {
     let _writer = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
     let mut snapshot = live.bindings.lock().unwrap_or_else(|e| e.into_inner());
     let next = Arc::make_mut(&mut snapshot);
-    next.flight = FlightControls::resolve(next);
+    next.resolve_flight();
     next.nitro = resolve_nitro(next);
     CONFIG_REV.fetch_add(1, Release);
 }
@@ -630,14 +631,16 @@ pub(crate) fn frame_action_settings(seat: Seat, held: impl Fn(u8) -> bool) -> Op
 
 /// The native slots are fed independently from the virtual pad. Apply the
 /// same pilot overrides there so G cannot toggle gear and QuickThrow together.
-pub(crate) fn pilot_native_actions(cfg: NativeActionSettings, held: impl Fn(u8) -> bool) -> NativeActionSettings {
+pub(crate) fn pilot_native_actions(
+    cfg: NativeActionSettings, seat: Seat, held: impl Fn(u8) -> bool,
+) -> NativeActionSettings {
     let Some(b) = load_bindings() else { return cfg };
     let manual = manual_stick_held(&b, user_unlocked(), &held);
     let seat = control_seat(
-        Seat::AircraftPilot, crate::vehicle::keyboard_driving(), force_on_foot_mode() || manual,
-        crate::native_actions::right_stick_context(|| Seat::AircraftPilot),
+        seat, crate::vehicle::keyboard_driving(), force_on_foot_mode() || manual,
+        crate::native_actions::right_stick_context(|| seat),
     );
-    if seat == Seat::AircraftPilot { b.flight.native(cfg) } else { cfg }
+    if seat.is_aircraft() { b.flight_for(seat).native(cfg) } else { cfg }
 }
 
 fn flag(input: &str) -> Option<bool> {
@@ -686,6 +689,7 @@ struct Bindings {
     aircraft_yaw_right: u8,
     aircraft_gear: u8,
     flight: FlightControls,
+    drone_flight: Option<Box<FlightControls>>,
     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
     /// (carjacking / lockpicking / fishing; default Alt).
     right_stick_mouse: u8,
@@ -694,10 +698,35 @@ struct Bindings {
     trigger_trim: [[u8; 2]; 2],
 }
 
+const STOCK_YAW: [u8; 2] = *b"QE";
+const STOCK_PITCH: [u8; 2] = [0x10, 0x11]; // Shift, Ctrl
+const STOCK_GEAR: u8 = b'G';
+
+impl Bindings {
+    fn resolve_flight(&mut self) {
+        let yaw = [self.aircraft_yaw_left, self.aircraft_yaw_right];
+        let pitch = [self.axes[10].as_slice(), self.axes[11].as_slice()];
+        self.flight = FlightControls::resolve(self, yaw, pitch, self.aircraft_gear);
+        // Reuse the pilot layout when it already has the stock flight keys.
+        // Both layouts honor shared movement, shortcuts and conflicts.
+        let stock = [&STOCK_PITCH[..1], &STOCK_PITCH[1..]];
+        self.drone_flight = (yaw != STOCK_YAW || pitch != stock || self.aircraft_gear != STOCK_GEAR)
+            .then(|| Box::new(FlightControls::resolve(self, STOCK_YAW, stock, STOCK_GEAR)));
+    }
+
+    fn flight_for(&self, seat: Seat) -> &FlightControls {
+        if seat == Seat::DronePilot {
+            return self.drone_flight.as_deref().unwrap_or(&self.flight);
+        }
+        &self.flight
+    }
+}
+
 /// Resolve collisions once per bindings revision. Keep the original lists for
 /// a panel, including alternates that may become available after another edit.
 #[derive(Clone, Default)]
 struct FlightControls {
+    yaw: [u8; 2],
     pitch: [Vec<u8>; 2],
     gear: u8,
     consumed: Vec<u8>,
@@ -706,7 +735,7 @@ struct FlightControls {
 }
 
 impl FlightControls {
-    fn resolve(b: &Bindings) -> Self {
+    fn resolve(b: &Bindings, yaw: [u8; 2], pitch: [&[u8]; 2], gear: u8) -> Self {
         let overlaps = |a, b| key_sides(a).iter().any(|side| key_sides(b).contains(side));
         let occupied = |vk| {
             // Program shortcuts and the sensitivity brackets run before gameplay sampling
@@ -714,27 +743,27 @@ impl FlightControls {
             if keys::is_the_programs(vk) || matches!(vk, 0xDB | 0xDD) {
                 return true;
             }
-            [b.aircraft_yaw_left, b.aircraft_yaw_right, b.right_stick_mouse].into_iter()
+            yaw.into_iter().chain([b.right_stick_mouse])
                 .chain(b.axes[..10].iter().flatten().copied())
                 .chain(b.focus.iter().copied())
                 .any(|other| overlaps(vk, other))
         };
         // Don't take a custom exit, camera or other button for landing gear.
-        let mut flight = Self::default();
-        if !occupied(b.aircraft_gear)
-            && !b.buttons.iter().any(|&(key, bit)| bit != LEFT_STICK && overlaps(key, b.aircraft_gear))
+        let mut flight = Self { yaw, ..Self::default() };
+        if !occupied(gear)
+            && !b.buttons.iter().any(|&(key, bit)| bit != LEFT_STICK && overlaps(key, gear))
         {
-            flight.gear = b.aircraft_gear;
+            flight.gear = gear;
         }
         for (direction, keys) in flight.pitch.iter_mut().enumerate() {
-            for &vk in &b.axes[10 + direction] {
+            for &vk in pitch[direction] {
                 // Stock Shift/A and Ctrl/LS yield only the side used for pitch.
                 let conflicts = b.buttons.iter().any(|&(key, bit)| {
                     overlaps(vk, key) && !(bit == A && overlaps(vk, 0x10))
                         && !(bit == LEFT_STICK && overlaps(vk, 0x11) && flight.gear != 0)
                 });
                 if !conflicts && !occupied(vk) && !overlaps(vk, flight.gear)
-                    && !b.axes[11 - direction].iter().any(|&other| overlaps(vk, other))
+                    && !pitch[1 - direction].iter().any(|&other| overlaps(vk, other))
                 {
                     keys.push(vk);
                 }
@@ -753,7 +782,6 @@ impl FlightControls {
         }
         // Resolve the existing pilot-only Space fallback once, so its
         // prompt and its button use the same decision.
-        let yaw = [b.aircraft_yaw_left, b.aircraft_yaw_right];
         let yaw_stole_rb = b.buttons.iter().any(|&(vk, bit)| {
             bit == RIGHT_SHOULDER && vk != 0 && yaw.contains(&vk)
         });
@@ -764,8 +792,8 @@ impl FlightControls {
             // The stock X and RB caps already carry Space and Q. Swap them
             // only when those exact primary keys trade places in flight.
             let first = |bit| b.buttons.iter().find(|&&(_, button)| button == bit).map(|&(vk, _)| vk);
-            if first(X) == Some(0x20) && first(RIGHT_SHOULDER) == Some(b.aircraft_yaw_left)
-                && flight.remaining(0x20) != 0 && flight.remaining(b.aircraft_yaw_left) != 0
+            if first(X) == Some(0x20) && first(RIGHT_SHOULDER) == Some(yaw[0])
+                && flight.remaining(0x20) != 0 && flight.remaining(yaw[0]) != 0
             {
                 flight.caps = larp_game::prompts::KeyCapLayout::foot(|source| match source {
                     7 => 11, 11 => 7, other => other,
@@ -1156,10 +1184,11 @@ fn decode_bindings(file: &str) -> Decoded {
         horn: b'N',
         nitro_key: 0,
         nitro: 0,
-        aircraft_yaw_left: b'Q',
-        aircraft_yaw_right: b'E',
-        aircraft_gear: b'G',
+        aircraft_yaw_left: STOCK_YAW[0],
+        aircraft_yaw_right: STOCK_YAW[1],
+        aircraft_gear: STOCK_GEAR,
         flight: FlightControls::default(),
+        drone_flight: None,
         right_stick_mouse: 0x12,
         light_triggers: [0; 2],
         trigger_trim: [[0; 2]; 2],
@@ -1350,7 +1379,7 @@ fn decode_bindings(file: &str) -> Decoded {
     b.bound_pad = b.buttons.iter().fold(0, |mask, &(_, bit)| mask | bit)
         | if b.axes[0].is_empty() { 0 } else { LT }
         | if b.axes[1].is_empty() { 0 } else { RT };
-    b.flight = FlightControls::resolve(&b);
+    b.resolve_flight();
     b.nitro = resolve_nitro(&b);
     // Older files do not declare Horn. Never take N from another action
     // (especially Y, which exits the vehicle). Honour an explicit choice.
@@ -2564,8 +2593,9 @@ fn eval_pad_at(
     let in_world = ui == UiMode::None;
     // Flight axes and gear remain available during Quick Navigation. Only
     // yaw and the Space override yield to the overlay.
-    let flying = in_world && seat == Seat::AircraftPilot;
-    let flight_key = |vk| if flying { b.flight.remaining(vk) } else { vk };
+    let flying = in_world && seat.is_aircraft();
+    let flight = b.flight_for(seat);
+    let flight_key = |vk| if flying { flight.remaining(vk) } else { vk };
     // Holding D-Pad Down opens the title's Quick Navigation / Camera overlay
     // (`CINEMATIC [Esc]`, `MARKERS [Tab][Q]`, `CAMERA 1/2/3 [Space]`); yield
     // Space handbrake and aircraft yaw/shoot overrides so overlay buttons work
@@ -2595,9 +2625,8 @@ fn eval_pad_at(
     let horn_active = driving_shortcuts && b.horn != 0;
     let handbrake_active = driving_shortcuts && seat == Seat::Driver && b.handbrake != 0;
     let piloting = flying && !quick_nav_held;
-    let yaw_left_vk = if piloting { b.aircraft_yaw_left } else { 0 };
-    let yaw_right_vk = if piloting { b.aircraft_yaw_right } else { 0 };
-    let shoot_fallback_vk = if piloting { b.flight.fire_fallback } else { 0 };
+    let [yaw_left_vk, yaw_right_vk] = if piloting { flight.yaw } else { [0; 2] };
+    let shoot_fallback_vk = if piloting { flight.fire_fallback } else { 0 };
     // While aiming on foot with `NativeActions = 1`, suppress the `SwitchShoulder` key
     // (default `X`) from pressing Xbox pad buttons (e.g. `X = Space, X`) so it only fires
     // native `INPUT_SWITCH_SHOULDER` without jumping/rolling/reloading.
@@ -2698,12 +2727,12 @@ fn eval_pad_at(
     let mut left_y = move_up - move_down;
 
     if flying {
-        if !b.flight.pitch[0].is_empty() {
+        if !flight.pitch[0].is_empty() {
             right_trigger = right_trigger.max(move_up);
             left_trigger = left_trigger.max(move_down);
-            left_y = axis(&b.flight.pitch[0]) - axis(&b.flight.pitch[1]);
+            left_y = axis(&flight.pitch[0]) - axis(&flight.pitch[1]);
         }
-        if b.flight.gear != 0 && held(b.flight.gear) {
+        if flight.gear != 0 && held(flight.gear) {
             buttons |= LEFT_STICK;
         }
     }
@@ -2990,7 +3019,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let driving = matches!(seat, Seat::Driver | Seat::BoatDriver);
     let cinematic = driving && any_cinematic;
     let (sprint_buttons, sprint_tap_release) =
-        lock_sprint().sample(b, held, ui == UiMode::None && !driving && seat != Seat::AircraftPilot, now);
+        lock_sprint().sample(b, held, ui == UiMode::None && !driving && !seat.is_aircraft(), now);
 
     let quick_nav = b.buttons.iter().any(|&(vk, bit)| bit == DOWN && vk != 0 && held(vk));
     let gameplay = in_world && !radial_wheel && !quick_nav
@@ -3024,8 +3053,8 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     } else if route_driving {
         gameplay_controls.layout = selected;
         driving_caps(b, seat, gameplay_controls.layout)
-    } else if in_world && seat == Seat::AircraftPilot && !quick_nav && !radial_wheel {
-        b.flight.caps
+    } else if in_world && seat.is_aircraft() && !quick_nav && !radial_wheel {
+        b.flight_for(seat).caps
     } else {
         larp_game::prompts::KeyCapLayout::default()
     };
@@ -3912,7 +3941,7 @@ mod tests {
     #[test]
     fn manual_rpm_is_explicit_and_yields_to_clicks_after_driving() {
         let b = stock_bindings();
-        for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot, Seat::Passenger] {
+        for seat in [Seat::Driver, Seat::BoatDriver, Seat::AircraftPilot, Seat::DronePilot, Seat::Passenger] {
             let mut mouse = Mouse::default();
             let at = Instant::now();
             let mut press = |ms, vks: &[u8]| {
@@ -5484,6 +5513,61 @@ mod tests {
             let native = b.flight.native(b.native_actions);
             assert_eq!((native.quick_throw, native.dive), (0, 0));
             assert_eq!((b.native_actions.quick_throw, b.native_actions.dive), (b'G', 0x11));
+        }
+    }
+
+    #[test]
+    fn drone_races_keep_stock_flight_keys_and_prompts_after_aircraft_edits() {
+        let this = concat!(module_path!(), "::drone_races_keep_stock_flight_keys_and_prompts_after_aircraft_edits");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        let stock = load_bindings().unwrap();
+        assert!(stock.drone_flight.is_none());
+        for (action, vk) in [
+            ("AircraftYawLeft", b'U'), ("AircraftYawRight", b'O'), ("AircraftGear", b'P'),
+            ("AircraftPitchForward", 0x68), ("AircraftPitchBack", 0x62),
+        ] {
+            set_binding(action, Some(vk)).unwrap();
+        }
+        let b = load_bindings().unwrap();
+        let before = text_of(&path).unwrap();
+        let drone = Seat::DronePilot;
+        let pilot = Seat::AircraftPilot;
+        for keys in [
+            &b"WD"[..], b"SA", b"Q", b"E", b"U", b"O", b"G", b"P", b" ",
+            &[0xA0], &[0xA2], &[0x68], &[0x62], &[0x28, b'Q', 0x20],
+        ] {
+            assert_eq!(
+                flight_pad(&b, keys, drone, UiMode::None), flight_pad(&stock, keys, pilot, UiMode::None),
+                "{keys:?}",
+            );
+        }
+        assert_eq!(b.flight_for(drone).caps.foot_label(7), Some(11));
+        assert_eq!(b.flight_for(drone).caps.foot_label(11), Some(7));
+        assert_eq!(b.flight_for(pilot).caps, larp_game::prompts::KeyCapLayout::default());
+        assert_eq!(flight_pad(&b, b"U", pilot, UiMode::None).buttons, X);
+        assert_eq!(flight_pad(&b, b"P", pilot, UiMode::None).buttons, LEFT_STICK);
+        assert_eq!(flight_pad(&b, &[0x68], pilot, UiMode::None).left_y, 1.0);
+        let native = |seat| b.flight_for(seat).native(b.native_actions);
+        assert_eq!(native(drone).quick_throw, 0);
+        assert_eq!(native(pilot).quick_throw, b'G');
+        assert_eq!(text_of(&path).unwrap(), before);
+        assert_eq!(parse(&before).unwrap().flight.gear, b'P');
+    }
+
+    #[test]
+    fn drone_flight_keeps_shared_keys_and_respects_conflicts() {
+        let b = parse("MoveUp = T\nY = G\nAircraftGear = P\nAircraftYawLeft = U").unwrap();
+        let drone = Seat::DronePilot;
+        assert_eq!(flight_pad(&b, b"T", drone, UiMode::None).right_trigger, 1.0);
+        assert_eq!(flight_pad(&b, b"G", drone, UiMode::None).buttons, Y);
+        assert_eq!(b.flight_for(drone).gear, 0);
+        assert_eq!(b.flight_for(Seat::AircraftPilot).gear, b'P');
+        assert_eq!(flight_pad(&b, b"T", drone, UiMode::Menu).right_trigger, 0.0);
+        for (driving, forced, context) in [
+            (false, false, StickContext::Idle), (true, true, StickContext::Idle),
+            (true, false, StickContext::Minigame),
+        ] {
+            assert_eq!(control_seat(drone, driving, forced, context), Seat::None);
         }
     }
 

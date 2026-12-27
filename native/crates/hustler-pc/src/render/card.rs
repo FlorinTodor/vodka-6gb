@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Apply the desktop startup restriction before device setup.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Log which DRED settings the native renderer requested.
 // VODKA Continued, 2026-12-27. Apply the launch cap to native local memory pressure and reporting.
@@ -179,7 +180,9 @@ fn adapter_id(luid: LUID) -> String {
 
 /// Only the launcher-pinned GPU can be identified before D3D12 capability checks.
 fn pinned_amd<T>(cards: Vec<(T, DXGI_ADAPTER_DESC1)>, requested: &str) -> Option<(T, DXGI_ADAPTER_DESC1)> {
-    cards.into_iter().find(|(_, desc)| desc.VendorId == AMD && adapter_id(desc.AdapterLuid) == requested)
+    cards.into_iter().find(|(_, desc)| {
+        desc.VendorId == AMD && adapter_id(desc.AdapterLuid) == requested && native_startup_limit(desc.VendorId, &desc.Description).is_none()
+    })
 }
 
 pub(super) fn amd_before_device() -> Option<(Vec<u8>, LUID)> {
@@ -284,6 +287,10 @@ pub(super) fn make() -> Result<(), String> {
             continue;
         }
         let name = String::from_utf16_lossy(&said.Description).trim_end_matches('\0').to_owned();
+        if let Some(why) = native_startup_limit(said.VendorId, &said.Description) {
+            refused.push(format!("{name}: {why}"));
+            continue;
+        }
         // This setting persists outside the installation. Never change it
         // during validation or ordinary native play.
         if said.VendorId == driver_profile::NVIDIA
@@ -361,6 +368,11 @@ mod tests {
             ..Default::default()
         };
         let pick = |id| pinned_amd(vec![(1, desc(AMD, 1)), (2, desc(0x10de, 2)), (3, desc(AMD, 3))], id).map(|(n, _)| n);
+        let mut blocked = desc(AMD, 1);
+        for (c, unit) in blocked.Description.iter_mut().zip("RX 6800 XT".encode_utf16()) {
+            *c = unit;
+        }
+        assert!(pinned_amd(vec![(1, blocked), (3, desc(AMD, 3))], "fffffffe00000001").is_none());
         assert_eq!(pick("fffffffe00000003"), Some(3));
         assert_eq!(pick("fffffffe00000001"), Some(1));
         for id in ["fffffffe00000002", "fffffffe00000004", "0000000000000003", "3", ""] {

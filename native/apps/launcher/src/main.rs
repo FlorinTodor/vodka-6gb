@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Supervise replacements and report their actual exit status.
 // VODKA Continued, 2026-12-27. Pass the desktop stop event to native play alone.
@@ -845,7 +846,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
-                "{e}\nNative launch stopped. Start VODKA normally to use the default renderer."
+                "{e}\nNative launch stopped. For the default renderer, select Normal under Settings > Graphics > Renderer in the desktop launcher."
             );
             ExitCode::FAILURE
         }

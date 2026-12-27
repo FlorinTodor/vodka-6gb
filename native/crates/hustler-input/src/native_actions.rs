@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Respect the dedicated driving hold in native slots.
 //! Surgical native RAGE control-system bridge for retail `b99f876b` (build `1.0.2.1`).
 //!
 //! Keeps our proven pad-emulation layer ([`crate::mnk`]), 1:1 `look_pull` mouse
@@ -692,10 +693,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
-        let cfg = mnk::native_action_settings().unwrap_or_default();
         let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
         let in_world = crate::vehicle::in_world() && crate::mouselook::menu_or_paused().is_none();
         let seat = if in_world { crate::vehicle::seat() } else { Seat::None };
+        let cfg = mnk::frame_action_settings(seat, vk_down).unwrap_or_default();
         let on_foot = in_world && seat == Seat::None;
         let layout_seat = (on_foot || (crate::vehicle::keyboard_driving()
             && matches!(seat, Seat::Driver | Seat::BoatDriver))).then_some(seat);

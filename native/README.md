@@ -56,7 +56,9 @@ Sharing requires an existing, enabled file that the launcher can read. If the fi
 
 For standalone `plan` or `play`, pass `--bindings` followed by the absolute path to an existing `.ini` file. Choose a file with keyboard input enabled. This uses the native parser and its existing fallback for disabled mappings. To block keyboard input, use `--controller-only` instead. Neither option changes the prepared package.
 
-Remove Mouse4 from Focus before testing. Try mapping forward to Z and A to Enter and Mouse4. Verify the bindings in F10 and in the game. Change forward to P, close the game, reload the desktop file and check P on the next shared launch. A launch with sharing off should still use your separate native keys. Some original controls, including Nitro and the aircraft roll and fire overrides, still need native support.
+Remove Mouse4 from Focus before testing. Try mapping forward to Z and A to Enter and Mouse4. Verify the bindings in F10 and in the game. Change forward to P, close the game, reload the desktop file and check P on the next shared launch. A launch with sharing off should still use your separate native keys. The aircraft roll and fire overrides still need native support.
+
+**Nitro** starts unbound. With keyboard driving on, choose a free key in the launcher or under **F10 > Keys and mouse**, or set `Nitro = LShift` in a test copy. Use a key you can hold. Keep Quick Navigation, manual stick control, the sensitivity brackets and shortcuts free. F10 flags a conflicting saved key as in use. Tap to honk, hold for nitro in a car equipped with it. Boats use the same horn button. Left Shift should allow full steering without leaning. Right Shift should still lean. Check Sprint on foot, the horn key and Quick Navigation separately. Rebinding takes effect live. Restart to refresh the cached key icons.
 
 ### Controller-only play
 

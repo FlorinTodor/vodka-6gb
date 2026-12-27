@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Port the Nitro hold and driving key hints
+// from ClemEsBot1 (52887e01, dc9110ec). Reserve the key across input paths.
 // VODKA Continued, 2026-12-27. Preserve inferred layout on F10 edits.
 // Adapted from rdj415 via skuzadev (2e2d12bf).
 // VODKA Continued, 2026-12-27. Match desktop key names, pitch edits and unsigned virtual keys.
@@ -144,8 +146,9 @@ fn set_shortcut(key: &AtomicU8, vk: u8) {
     let Some(Some(live)) = STORE.get() else { return };
     let _writer = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
     let mut snapshot = live.bindings.lock().unwrap_or_else(|e| e.into_inner());
-    let next = FlightControls::resolve(&snapshot);
-    Arc::make_mut(&mut snapshot).flight = next;
+    let next = Arc::make_mut(&mut snapshot);
+    next.flight = FlightControls::resolve(next);
+    next.nitro = resolve_nitro(next);
     CONFIG_REV.fetch_add(1, Release);
 }
 
@@ -155,7 +158,7 @@ fn occupied_except_horn(b: &Bindings, key: u8) -> bool {
         || b.sprint.contains(&key)
         || b.focus.contains(&key)
         || [
-            b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear, b.right_stick_mouse,
+            b.nitro_key, b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear, b.right_stick_mouse,
             b.native_actions.headlights, b.native_actions.quick_throw, b.native_actions.switch_shoulder,
             b.native_actions.dive, b.native_actions.vehicle_aim,
         ].contains(&key)
@@ -437,6 +440,19 @@ pub(crate) struct NativeActionSettings {
     pub vehicle_aim: u8,
 }
 
+impl NativeActionSettings {
+    fn reserve_nitro(mut self, vk: u8) -> Self {
+        self.headlights = without_reserved(self.headlights, vk);
+        self.quick_throw = without_reserved(self.quick_throw, vk);
+        self.switch_shoulder = without_reserved(self.switch_shoulder, vk);
+        self.dive = without_reserved(self.dive, vk);
+        self.vehicle_aim = without_reserved(self.vehicle_aim, vk);
+        self.reserve_wheel_up = vk == WHEEL_UP;
+        self.reserve_wheel_down = vk == WHEEL_DOWN;
+        self
+    }
+}
+
 impl Default for NativeActionSettings {
     fn default() -> Self {
         Self {
@@ -487,6 +503,7 @@ pub const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "Left" },
     ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, Right" },
     ControlMeta { key: "Horn", aliases: &[], label: "Horn", about: "Sound the horn while driving. Ctrl and Shift are reserved for leaning by default.", default_text: "N" },
+    ControlMeta { key: "Nitro", aliases: &[], label: "Nitro (hold LS)", about: "Hold for nitro in equipped cars. Tap to honk. Requires keyboard driving.", default_text: "none" },
     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
@@ -530,6 +547,7 @@ SwitchShoulder = X
 Dive = Ctrl
 VehicleAim = Mouse2
 Horn = N
+Nitro = none
 Handbrake = Space
 AircraftYawLeft = Q
 AircraftYawRight = E
@@ -579,6 +597,21 @@ pub(crate) fn vehicle_settings() -> Option<VehicleSettings> {
 /// Surgical native-action bridge settings; `None` while mouse and keyboard is off.
 pub(crate) fn native_action_settings() -> Option<NativeActionSettings> {
     load_bindings().map(|b| b.native_actions)
+}
+
+/// Do not also fire a native action on the key reserved by the driving pad.
+pub(crate) fn frame_action_settings(seat: Seat, held: impl Fn(u8) -> bool) -> Option<NativeActionSettings> {
+    let b = load_bindings()?;
+    let cfg = b.native_actions;
+    if b.nitro == 0 || !cfg.enabled || !matches!(seat, Seat::Driver | Seat::BoatDriver)
+        || !crate::vehicle::keyboard_driving() || force_on_foot_mode() || crate::mouselook::radial_wheel_active()
+        || manual_stick_held(&b, user_unlocked(), &held)
+        || crate::native_actions::right_stick_context(|| seat) == StickContext::Minigame
+        || b.buttons.iter().any(|&(vk, bit)| bit == DOWN && held(vk))
+    {
+        return Some(cfg);
+    }
+    Some(cfg.reserve_nitro(b.nitro))
 }
 
 /// The native slots are fed independently from the virtual pad. Apply the
@@ -631,6 +664,9 @@ struct Bindings {
     land_literals: Vec<u8>,
     boat_literals: Vec<u8>,
     horn: u8,
+    /// Saved choice and the part usable after reserving shortcuts and overlays.
+    nitro_key: u8,
+    nitro: u8,
     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
@@ -1104,6 +1140,8 @@ fn decode_bindings(file: &str) -> Decoded {
         land_literals: Vec::new(),
         boat_literals: Vec::new(),
         horn: b'N',
+        nitro_key: 0,
+        nitro: 0,
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
         aircraft_gear: b'G',
@@ -1218,6 +1256,10 @@ fn decode_bindings(file: &str) -> Decoded {
                 b.focus.extend(keys);
                 return if all { Ok(()) } else { Err(err()) };
             }
+            if out.eq_ignore_ascii_case("Nitro") {
+                b.nitro_key = single()?;
+                return Ok(());
+            }
             if out.eq_ignore_ascii_case("Horn") {
                 b.horn = single()?;
                 horn_explicit = true;
@@ -1285,6 +1327,7 @@ fn decode_bindings(file: &str) -> Decoded {
         | if b.axes[0].is_empty() { 0 } else { LT }
         | if b.axes[1].is_empty() { 0 } else { RT };
     b.flight = FlightControls::resolve(&b);
+    b.nitro = resolve_nitro(&b);
     // Older files do not declare Horn. Never take N from another action
     // (especially Y, which exits the vehicle). Honour an explicit choice.
     if !horn_explicit && occupied_except_horn(&b, b'N') {
@@ -1300,13 +1343,13 @@ fn decode_bindings(file: &str) -> Decoded {
         [light_key(1, b'9'), light_key(1, b'0')],
     ];
     b.light_triggers = light_triggers;
-    // Lean and horn consume keys on both seats. Boats keep the land
+    // Lean, horn and nitro consume keys on both seats. Boats keep the land
     // handbrake key (normally Space for X). Only substitute a filtered
     // cap on a boat if the usual first key really is taken there.
     for (bit, source) in [(A, 6), (B, 5), (X, 7)] {
         let first = b.buttons.iter().find(|&&(_, button)| button == bit).map(|&(vk, _)| vk);
         let has_literal = literal_keys(&b, bit).next().is_some();
-        let taken_on_both = first.is_some_and(|vk| lean_key(vk) || vk == b.horn);
+        let taken_on_both = first.is_some_and(|vk| lean_key(vk) || vk == b.horn || vk == b.nitro);
         if has_literal && taken_on_both {
             b.boat_literals.push(source);
         }
@@ -1751,10 +1794,41 @@ fn driving_caps(b: &Bindings, seat: Seat, layout: PadLayout) -> larp_game::promp
         6 if boat_fire => Some(layout.source(11)),
         11 if boat_fire => None,
         // Raw stick bindings are not routed through the dedicated Horn action.
-        10 if b.horn == 0 => Some(10),
-        6 if seat == Seat::BoatDriver || b.handbrake == 0 => None,
+        10 if b.horn == 0 && b.nitro == 0 => Some(10),
+        6 if seat == Seat::BoatDriver || without_reserved(b.handbrake, b.nitro) == 0 => None,
         _ => Some(layout.source(source)),
     }, literal)
+}
+
+// A saved key can belong to a mode switch before the driving pad sees it.
+// Resolve both sides after reading the whole map, without rewriting old files.
+fn resolve_nitro(b: &Bindings) -> u8 {
+    let vk = b.nitro_key;
+    if vk == 0 || keys::is_the_programs(vk) || matches!(vk, 0xDB | 0xDD) {
+        return 0;
+    }
+    let mut free = without_reserved(vk, b.right_stick_mouse);
+    for &(key, bit) in &b.buttons {
+        if bit == DOWN {
+            free = without_reserved(free, key);
+        }
+    }
+    free
+}
+
+// A side-specific hold leaves the opposite side of a generic modifier available.
+fn without_reserved(vk: u8, reserved: u8) -> u8 {
+    if reserved == 0 {
+        return vk;
+    }
+    let [left, right] = key_sides(vk);
+    let taken = key_sides(reserved);
+    match (taken.contains(&left), taken.contains(&right)) {
+        (true, true) => 0,
+        (true, false) => right,
+        (false, true) => left,
+        (false, false) => vk,
+    }
 }
 
 fn lean_key(vk: u8) -> bool {
@@ -1766,11 +1840,11 @@ fn lean_key(vk: u8) -> bool {
 fn driving_fire_keys(b: &Bindings, handbrake: u8) -> impl Iterator<Item = u8> + '_ {
     b.axes[1].iter().copied().filter(|&vk| is_mouse_button(vk))
         .chain(b.buttons.iter().filter_map(|&(vk, bit)| (bit == RIGHT_SHOULDER).then_some(vk)))
-        .filter(move |&vk| vk != 0 && vk != b.horn && vk != handbrake && !lean_key(vk))
+        .filter(move |&vk| vk != 0 && vk != b.horn && vk != b.nitro && vk != handbrake && !lean_key(vk))
 }
 
 fn reserved_land_key(b: &Bindings, vk: u8) -> bool {
-    vk == b.handbrake || vk == b.horn || lean_key(vk)
+    vk == b.handbrake || vk == b.horn || vk == b.nitro || lean_key(vk)
 }
 
 fn literal_keys(b: &Bindings, bit: u32) -> impl Iterator<Item = u8> + '_ {
@@ -1783,7 +1857,9 @@ fn literal_keys(b: &Bindings, bit: u32) -> impl Iterator<Item = u8> + '_ {
 fn driving_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     use larp_core::pad::PadControl as C;
     let key = |vk| if vk == 0 { Vec::new() } else { vec![vk] };
-    let mut horn = key(b.horn);
+    // One hint covers both actions. Prefer the dedicated hold key.
+    let mut horn = key(b.nitro);
+    horn.extend(key(without_reserved(b.horn, b.nitro)));
     if horn.is_empty() {
         horn.extend(b.buttons.iter().filter_map(|&(vk, button)| {
             (button == LEFT_STICK && !lean_key(vk)).then_some(vk)
@@ -1796,14 +1872,15 @@ fn driving_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         }
     }
     let literal = |bit| literal_keys(b, bit).collect();
+    let axis = |i: usize| b.axes[i].iter().map(|&vk| without_reserved(vk, b.nitro)).filter(|&vk| vk != 0).collect();
     vec![
         (C::LeftStick, horn),
-        (C::A, key(b.handbrake)),
+        (C::A, key(without_reserved(b.handbrake, b.nitro))),
         (larp_game::prompts::LITERAL_A_SLOT, literal(A)),
         (C::X, literal(X)),
         (C::B, literal(B)),
-        (C::LeftTrigger, b.axes[4].clone()),
-        (C::RightTrigger, b.axes[5].clone()),
+        (C::LeftTrigger, axis(4)),
+        (C::RightTrigger, axis(5)),
         (C::RightShoulder, fire),
     ]
 }
@@ -1971,6 +2048,12 @@ pub fn format_binding(control_key: &str) -> String {
     if control_key.eq_ignore_ascii_case("Focus") {
         return fmt_list(&b.focus);
     }
+    if control_key.eq_ignore_ascii_case("Nitro") {
+        if b.nitro == 0 && b.nitro_key != 0 {
+            return format!("{} (in use)", vk_name(b.nitro_key));
+        }
+        return fmt_one(b.nitro);
+    }
     if control_key.eq_ignore_ascii_case("Horn") {
         return fmt_one(b.horn);
     }
@@ -2027,9 +2110,14 @@ pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String>
     save_edit(|text| {
         // Older files infer layout from the entire map. Keep the mode of the
         // latest validated file, even if the watcher has not seen it yet.
-        let auto = understood(text, true)?.0.auto_pad_layout;
+        let before = understood(text, true)?.0;
+        let auto = before.auto_pad_layout;
         let edited = upsert_ini_key(text, control_key, aliases, &val);
-        if understood(&edited, true)?.0.auto_pad_layout != auto {
+        let after = understood(&edited, true)?.0;
+        if after.nitro_key != 0 && after.nitro == 0 && (control_key == "Nitro" || before.nitro != 0) {
+            return Err(format!("{} is reserved. Choose a different key for Nitro.", vk_name(after.nitro_key)));
+        }
+        if after.auto_pad_layout != auto {
             return Ok(upsert_ini_key(&edited, "AutoPadLayout", &[], if auto { "1" } else { "0" }));
         }
         Ok(edited)
@@ -2187,7 +2275,7 @@ impl HeldLayout {
                 axis(0, 9) || axis(1, 12) || (moved(6) && b.sprint.iter().copied().any(continuous))
             } else {
                 axis(4, 9) || axis(5, 12) || axis(0, 9)
-                    || (moved(10) && continuous(b.horn))
+                    || (moved(10) && (continuous(b.horn) || (b.nitro != 0 && continuous(b.nitro))))
                     || (seat == Seat::Driver && moved(6) && continuous(b.handbrake))
                     || b.axes[1].iter().any(|&vk| continuous(vk) && moved(if is_mouse_button(vk) { 11 } else { 12 }))
             };
@@ -2382,10 +2470,7 @@ fn eval_pad(
     // Flight axes and gear remain available during Quick Navigation. Only
     // yaw and the Space override yield to the overlay.
     let flying = in_world && seat == Seat::AircraftPilot;
-    let other_held = |vk| {
-        let key = if flying { b.flight.remaining(vk) } else { vk };
-        key != 0 && held(key)
-    };
+    let flight_key = |vk| if flying { b.flight.remaining(vk) } else { vk };
     // Holding D-Pad Down opens the title's Quick Navigation / Camera overlay
     // (`CINEMATIC [Esc]`, `MARKERS [Tab][Q]`, `CAMERA 1/2/3 [Space]`); yield
     // Space handbrake and aircraft yaw/shoot overrides so overlay buttons work
@@ -2393,11 +2478,23 @@ fn eval_pad(
     let quick_nav_held = in_world
         && b.buttons
             .iter()
-            .any(|&(vk, bit)| bit == DOWN && other_held(vk));
+            .any(|&(vk, bit)| bit == DOWN && {
+                let key = flight_key(vk);
+                key != 0 && held(key)
+            });
     let driving = in_world && matches!(seat, Seat::Driver | Seat::BoatDriver);
     // The wheel shows literal button caps. Give it Space, Shift and Ctrl
     // while keeping steering, throttle and brake available.
     let driving_buttons = driving && !radial_wheel;
+    // The title uses a sustained stick click, even with NativeActions off.
+    // Give the overlay its normal keys and keep the other modifier side free.
+    let nitro = if driving_buttons && !quick_nav_held { b.nitro } else { 0 };
+    let boosting = nitro != 0 && held(nitro);
+    let held = |vk| {
+        let key = if boosting { without_reserved(vk, nitro) } else { vk };
+        key != 0 && held(key)
+    };
+    let other_held = |vk| held(flight_key(vk));
     let driving_shortcuts = driving_buttons && !cinematic && !quick_nav_held;
     let horn_active = driving_shortcuts && b.horn != 0;
     let handbrake_active = driving_shortcuts && seat == Seat::Driver && b.handbrake != 0;
@@ -2450,8 +2547,10 @@ fn eval_pad(
     // Only purpose-specific vehicle actions follow the active layout. An
     // additional manual LS (e.g. nitro on Num2) remains a literal pad click.
     let mut vehicle_actions = 0;
-    let driving_key = |vk| (horn_active && vk == b.horn) || (handbrake_active && vk == b.handbrake);
-    if horn_active && held(b.horn) {
+    let driving_key = |vk| {
+        (horn_active && vk == b.horn) || (handbrake_active && vk == b.handbrake) || (boosting && vk == nitro)
+    };
+    if boosting || (horn_active && held(b.horn)) {
         vehicle_actions |= LEFT_STICK;
     }
     if handbrake_active && held(b.handbrake) {
@@ -2518,6 +2617,7 @@ fn eval_pad(
         // VehicleAim is handled separately from the brake. Cinematic cameras
         // keep the original triggers for the speed prompts.
         if cinematic {
+            buttons |= vehicle_actions;
             left_trigger = left_trigger.max(move_down);
             right_trigger = right_trigger.max(move_up);
         } else {
@@ -4264,6 +4364,140 @@ mod tests {
         assert_eq!(caps.foot_label(12), Some(11));
         assert_eq!(controls.route(0, 1.0, 0.0), (LEFT_SHOULDER, 0.0, 0.0));
         assert_eq!(caps.foot_label(8), Some(9));
+    }
+
+    #[test]
+    fn nitro_holds_the_stick_without_leaning_or_firing() {
+        use larp_core::pad::PadControl as C;
+
+        let b = parse("NativeActions = 0\nNitro = LShift\nA = Shift, Enter\nMoveLeft = A\nHorn = N").unwrap();
+        let drive = |keys: &[u8]| flight_pad(&b, keys, Seat::Driver, UiMode::None);
+        let boost = drive(&[0xA0, b'A']);
+        assert_eq!((boost.buttons, boost.left_x, boost.left_y), (LEFT_STICK, -1.0, 0.0));
+        assert_eq!(drive(&[0xA1]).left_y, 1.0);
+        assert_eq!(drive(&[0xA0, 0xA1]).left_y, 1.0);
+        assert_eq!(drive(b"N").buttons, LEFT_STICK);
+        assert_eq!(drive(&[]).buttons, 0);
+        assert_eq!(flight_pad(&b, &[0xA0], Seat::None, UiMode::None).buttons, A);
+        assert_eq!(flight_pad(&b, &[0xA0], Seat::BoatDriver, UiMode::None).buttons, LEFT_STICK);
+        assert!(driving_keys_of(&b).contains(&(C::LeftStick, vec![0xA0, b'N'])));
+
+        let b = parse("Nitro = Q\nRB = Q, Mouse5\nX = Q, K\nMoveUp = Q\nFocus = Q").unwrap();
+        let boost = flight_pad(&b, b"Q", Seat::Driver, UiMode::None);
+        assert_eq!((boost.buttons, boost.right_trigger), (LEFT_STICK, 0.0));
+        let caps = driving_keys_of(&b);
+        assert!(caps.contains(&(C::RightShoulder, vec![6])));
+        assert!(caps.contains(&(C::X, vec![b'K'])));
+        assert!(caps.contains(&(C::RightTrigger, vec![])));
+        assert_eq!(flight_pad(&b, b"Q", Seat::Driver, UiMode::Menu).buttons, RIGHT_SHOULDER | X);
+    }
+
+    #[test]
+    fn nitro_respects_layout_changes_and_yields_to_overlays() {
+        let b = parse("Horn = none\nNitro = M\nRB = M\nDpadDown = Down\n").unwrap();
+        let swap = PadLayout::with_routes(&[(10, 6), (6, 10)]);
+        let pad = |vks: &[u8], cinematic, radial, layout| {
+            let keys = ks(vks);
+            eval_pad(
+                &b, |vk| key_held(keys, vk), keys, Seat::Driver, cinematic, radial,
+                UiMode::None, PadState::default(), 0, [0.0; 2], GameplayControls { layout, ..Default::default() },
+            ).buttons
+        };
+        let normal = PadLayout::default();
+        assert_eq!(pad(b"M", false, false, swap), A);
+        assert_eq!(driving_caps(&b, Seat::Driver, swap).driving_label(6), Some(10));
+        assert_eq!(pad(b"M", true, false, normal), LEFT_STICK);
+        assert_eq!(pad(b"M", false, true, normal), RIGHT_SHOULDER);
+        assert_eq!(pad(&[b'M', 0x28], false, false, normal), DOWN | RIGHT_SHOULDER);
+
+        let b = parse("Horn = none\nNitro = M").unwrap();
+        let mut route = HeldLayout::default();
+        let mut poll = |vks: &[u8], layout| {
+            let keys = ks(vks);
+            route.select(&b, Seat::Driver, layout, keys, |vk| key_held(keys, vk))
+        };
+        assert_eq!(poll(b"M", normal), normal);
+        assert_eq!(poll(b"M", swap), normal);
+        assert_eq!(poll(b"", swap), swap);
+    }
+
+    #[test]
+    fn nitro_reserves_shared_controls_only_on_the_driving_pad() {
+        let b = parse("Nitro = Space\nHandbrake = Space\nX = Space\n").unwrap();
+        assert_eq!(flight_pad(&b, &[0x20], Seat::Driver, UiMode::None).buttons, LEFT_STICK);
+        assert_eq!(flight_pad(&b, &[0x20], Seat::Passenger, UiMode::None).buttons, X);
+        assert_eq!(flight_pad(&b, &[0x20], Seat::None, UiMode::None).buttons, X);
+        let b = parse("Nitro = Mouse1\nRT = Mouse1").unwrap();
+        let drive = flight_pad(&b, &[1], Seat::Driver, UiMode::None);
+        assert_eq!((drive.buttons, drive.right_trigger), (LEFT_STICK, 0.0));
+        assert_eq!(flight_pad(&b, &[1], Seat::None, UiMode::None).right_trigger, 1.0);
+        let cfg = NativeActionSettings::default();
+        assert_eq!(cfg.reserve_nitro(b'H').headlights, 0);
+        assert_eq!(cfg.reserve_nitro(2).vehicle_aim, 0);
+        assert_eq!(cfg.reserve_nitro(0xA2).dive, 0xA3);
+        assert_eq!(cfg.reserve_nitro(0x11).dive, 0);
+        assert!(cfg.reserve_nitro(WHEEL_DOWN).reserve_wheel_down);
+        assert!(!cfg.reserve_nitro(WHEEL_DOWN).reserve_wheel_up);
+    }
+
+    #[test]
+    fn unavailable_nitro_keys_keep_navigation_and_the_horn_hint() {
+        use larp_core::pad::PadControl as C;
+
+        for name in ["Down", "LAlt", "RAlt", "LBracket", "RBracket", "F5"] {
+            let b = parse(&format!("Nitro = {name}\nDpadDown = Down\nHorn = N")).unwrap();
+            assert_eq!(b.nitro, 0, "{name}");
+            assert!(driving_keys_of(&b).contains(&(C::LeftStick, vec![b'N'])));
+            assert_eq!(flight_pad(&b, b"N", Seat::Driver, UiMode::None).buttons, LEFT_STICK);
+            let buttons = flight_pad(&b, &[key(name).unwrap()], Seat::Driver, UiMode::None).buttons;
+            assert_eq!(buttons, if name == "Down" { DOWN } else { 0 });
+        }
+
+        for (reserved, free) in [("LShift", 0xA1), ("RShift", 0xA0)] {
+            let b = parse(&format!("Nitro = Shift\nDpadDown = {reserved}\nHorn = N")).unwrap();
+            assert!(driving_keys_of(&b).contains(&(C::LeftStick, vec![free, b'N'])));
+            assert_eq!(flight_pad(&b, &[free], Seat::Driver, UiMode::None).buttons, LEFT_STICK);
+            let b = parse(&format!("Nitro = Shift\nRightStickMouse = {reserved}")).unwrap();
+            assert_eq!(b.nitro, free);
+            assert_eq!(flight_pad(&b, &[free], Seat::BoatDriver, UiMode::None).buttons, LEFT_STICK);
+        }
+    }
+
+    #[test]
+    fn nitro_rebind_saves_and_clears_a_dedicated_key() {
+        let this = concat!(module_path!(), "::nitro_rebind_saves_and_clears_a_dedicated_key");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        let meta = CONTROLS.iter().find(|c| c.key == "Nitro").unwrap();
+        assert_eq!(meta.default_text, "none");
+        assert_eq!(format_binding("Nitro"), "(unbound)");
+        assert!(parse_bindings("Nitro = LShift, BadKey", true).is_err());
+        let press = |b: &Bindings| flight_pad(b, b"M", Seat::Driver, UiMode::None).buttons;
+        set_binding("Nitro", Some(b'M')).unwrap();
+        assert_eq!(format_binding("Nitro"), "M");
+        let before = text_of(&path).unwrap();
+        for vk in [0x28, 0xA4, 0xA5, 0xDB, 0xDD, 0x74] {
+            assert!(set_binding("Nitro", Some(vk)).is_err());
+            assert_eq!(text_of(&path).unwrap(), before);
+        }
+        assert!(set_binding("DpadDown", Some(b'M')).is_err());
+        assert!(set_binding("RightStickMouse", Some(b'M')).is_err());
+        assert_eq!(text_of(&path).unwrap(), before);
+        assert!(check_shortcut(b'M').is_err());
+        assert_eq!(press(&load_bindings().unwrap()), LEFT_STICK);
+        assert_eq!(press(&parse(&text_of(&path).unwrap()).unwrap()), LEFT_STICK);
+        set_binding("Nitro", None).unwrap();
+        assert_eq!(press(&load_bindings().unwrap()), 0);
+        assert!(check_shortcut(b'M').is_ok());
+        assert!(text_of(&path).unwrap().contains("Nitro = none"));
+
+        let old = "Nitro = LAlt\r\nHorn = N\r\n";
+        save_atomic(&path, old).unwrap();
+        set_binding("Horn", Some(b'N')).unwrap();
+        assert_eq!(format_binding("Nitro"), "LAlt (in use)");
+        assert_eq!(text_of(&path).unwrap(), old);
+        set_binding("RightStickMouse", Some(0xA5)).unwrap();
+        assert_eq!(format_binding("Nitro"), "LAlt");
+        assert_eq!(flight_pad(&load_bindings().unwrap(), &[0xA4], Seat::Driver, UiMode::None).buttons, LEFT_STICK);
     }
 
     #[test]

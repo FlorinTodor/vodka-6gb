@@ -105,6 +105,7 @@ given one change at a time: while a former one still waits, the next one does to
 | `halves` | two threads record the lighting (below) |
 | `beside` | dispatches run beside the drawing, though there are eight recording threads (below) |
 | `ranges`, `tables` | two races between recording threads that a PC's speed brings out |
+| `requests` | a request that is emptied while the engine works on it is left alone: the engine read what it no longer held |
 | `textures` | streaming of textures names files and levels instead of memory |
 | `small` | the upscaler there is only on the console; a limit on how far the camera turns in a frame; how far reflected light reaches at the finest quality; the limit on how far apart the light's probes are, which the engine overwrote (after "ultra" every other quality was dark, dotted and slow); the dark edges when aiming |
 | `budget` | room for the back buffers of this output |

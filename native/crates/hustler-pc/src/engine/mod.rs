@@ -20,6 +20,7 @@ pub(crate) mod order;
 pub mod rain;
 mod rain_range;
 mod ranges;
+mod requests;
 mod small;
 mod tables;
 mod textures;
@@ -78,6 +79,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     // SAFETY: by contract.
     unsafe {
         ranges::install(base, hooks)?;
+        requests::install(base)?;
         tables::install(base, hooks)?;
         textures::install(base)?;
         small::install(base, hooks)?;

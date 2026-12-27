@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Log which DRED settings the native renderer requested.
 // VODKA Continued, 2026-12-27. Apply the launch cap to native local memory pressure and reporting.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
@@ -189,13 +190,16 @@ fn watched() {
         }
         if crash::watched() {
             let mut record: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
-            match D3D12GetDebugInterface(&mut record) {
-                Ok(()) => record.iter().for_each(|r| {
-                    if crash::on() {
+            match D3D12GetDebugInterface(&mut record).map(|()| record) {
+                Ok(Some(r)) => {
+                    let full = crash::on();
+                    if full {
                         r.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                     r.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                }),
+                    tracing::info!("PC renderer: DRED requested for {}", if full { "page faults and breadcrumbs" } else { "page faults" });
+                }
+                Ok(None) => tracing::warn!("PC renderer: DRED settings unavailable"),
                 Err(e) => tracing::warn!(error = %e, "PC renderer: there is no record of what the card does (LARP_D3D12_DRED)"),
             }
         }

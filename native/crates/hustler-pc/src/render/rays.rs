@@ -316,6 +316,8 @@ pub(crate) struct Rays {
     on: bool,
     /// Flags a structure is not brought up to date with, though it was built with them.
     not_again: u32,
+    /// A Radeon may never come back from rays into a structure with nothing in it, where the engine has one it has not built yet: such work is left out.
+    pub(super) waits_for_built: bool,
     frame: AtomicU64,
     old: Mutex<Vec<(u64, ID3D12Resource)>>,
     /// What became of each structure, if somebody looks at them ([`super::listing::follows_rays`]): when, what, its address, and a number.
@@ -443,7 +445,8 @@ impl Rays {
             nothing,
             least,
             on: std::env::var("LARP_PC_RENDER_RAYS").is_ok_and(|v| v.trim() == "0").not(),
-            not_again: if of_nvidia(device) { ALLOW_COMPACTION } else { 0 },
+            not_again: if vendor(device) == Some(0x10DE) { ALLOW_COMPACTION } else { 0 },
+            waits_for_built: vendor(device) == Some(0x1002),
             structures,
             pool,
             places,
@@ -749,12 +752,12 @@ impl Rays {
     }
 }
 
-/// Whether the card is one of NVIDIA's. (Its driver may stop for good where a structure that can be made smaller is brought up to date as one.)
-fn of_nvidia(device: &ID3D12Device) -> bool {
+/// Who made the card. (NVIDIA's driver may stop for good where a structure that can be made smaller is brought up to date as one.)
+fn vendor(device: &ID3D12Device) -> Option<u32> {
     // SAFETY: plain queries.
     unsafe {
         let of = |f: IDXGIFactory4| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())?.GetDesc1();
-        CreateDXGIFactory1().and_then(of).is_ok_and(|d| d.VendorId == 0x10DE)
+        CreateDXGIFactory1().and_then(of).ok().map(|d| d.VendorId)
     }
 }
 

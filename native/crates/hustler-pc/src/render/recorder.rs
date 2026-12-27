@@ -2277,7 +2277,10 @@ impl Recorder {
                 self.set(n, v.param, Kind::Shader, if va == 0 { nothing } else { va & !15 });
             }
             for v in &stage.structures {
-                let at = roots.table_at(v.slot).map_or(0, |i| self.structure_of(n, i, v.entry));
+                let at = match roots.table_at(v.slot) {
+                    Some(i) => self.structure_of(n, i, v.entry)?,
+                    None => 0,
+                };
                 self.set(n, v.param, Kind::Shader, at);
                 if let Some(param) = v.places {
                     let places = r.rays.beside(at).map_or(nothing, |place| r.rays.pool() + place);

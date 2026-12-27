@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -34,7 +35,7 @@ mod ps5_trigger;
 mod rumble;
 mod script;
 pub mod sticks;
-mod touchpad;
+pub mod touchpad;
 mod vehicle;
 mod xinput;
 

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
@@ -329,6 +330,8 @@ pub(crate) fn window_message(message: u32, wparam: usize, lparam: isize) {
             }
         }
         wm::WM_KILLFOCUS => {
+            // The window can lose focus and return between game frames.
+            crate::touchpad::block();
             crate::mnk::ALERT_KEY.release();
             forget_all();
             UNFOCUSED.store(true, Relaxed);

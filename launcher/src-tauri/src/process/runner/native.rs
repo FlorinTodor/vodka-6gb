@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -6,7 +7,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, Channel, Defaults, EDGE, KEYS, STICKS, UNSET};
+use crate::native_shortcuts::{BUTTON_KEYS, Channel, Defaults, EDGE, KEYS, STICKS, TOUCH, UNSET};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -158,6 +159,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
         sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         edge: EDGE.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
+        touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
 }
@@ -432,6 +434,13 @@ mod tests {
         std::fs::write(&path, edge).unwrap();
         assert_eq!(profile_defaults(dir), Defaults { edge: [16, 0, 7, UNSET], ..usual });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edge);
+        let touch = "[controller]\ncontroller_touchpad=swipes\ncontroller_touchpad_sensitivity=10\ncontroller_touchpad_invert=on\ncontroller_swipe_up=off\ncontroller_swipe_right_hold=touchpad click\ncontroller_swipe_left=bad\n";
+        std::fs::write(&path, touch).unwrap();
+        assert_eq!(profile_defaults(dir), Defaults {
+            touch: [3, 60, 1, 0, UNSET, UNSET, UNSET, UNSET, UNSET, UNSET, 16],
+            ..usual
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), touch);
         let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
         std::fs::write(&path, appearance).unwrap();
         assert_eq!(

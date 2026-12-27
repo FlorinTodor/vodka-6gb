@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -31,7 +32,7 @@ use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, S
 
 use crate::engine;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{EDGE, KEYS, STICKS, UNSET};
+use crate::start::desktop::shortcuts::{EDGE, KEYS, STICKS, TOUCH, UNSET};
 use crate::render::{GIVEN_UP, dlss, streamline};
 
 /// An option, and what the player wants of it.
@@ -338,6 +339,7 @@ pub fn load(path: PathBuf) {
         appearance_defaults(&mut opts, keys.appearance());
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
+        touch_defaults(&mut opts, keys.touch());
         if let Some(alerts) = keys.alerts()
             && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
         {
@@ -390,6 +392,7 @@ fn tell(o: &Opt) {
         Target::StickSensitivity(stick) => hustler_input::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => hustler_input::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::EdgeButton(button) => hustler_input::edge::set(button, value.unwrap_or(0.0) as u8),
+        Target::Touch(key) => hustler_input::touchpad::set(key, value.map(|v| v as f32)),
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PerfAlerts => crate::panels::set_alerts(value.unwrap_or(1.0) as u8),
         Target::PanelKey(_) => {
@@ -502,6 +505,14 @@ fn edge_defaults(opts: &mut [Opt], values: [u8; 4]) {
     for (key, value) in EDGE.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| c.value == f64::from(value));
+        }
+    }
+}
+
+fn touch_defaults(opts: &mut [Opt], values: [u8; TOUCH.len()]) {
+    for ((key, unit), value) in TOUCH.into_iter().zip(values) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
         }
     }
 }
@@ -983,6 +994,42 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn gestures_follow_the_desktop_until_overridden() {
+        let mut all = opts("[controller]\ncontroller_touchpad=off\ncontroller_swipe_up=off\ncontroller_touchpad_sensitivity=bad\n");
+        touch_defaults(&mut all, [3, 60, 1, 11, UNSET, 99, 14, 7, 8, UNSET, 16]);
+        for (key, usual, chosen) in [
+            ("controller_touchpad", "swipes", Some(0.0)),
+            ("controller_touchpad_sensitivity", "10", Some(3.0)),
+            ("controller_touchpad_invert", "on", Some(1.0)),
+            ("controller_swipe_up", "d-pad up", Some(0.0)),
+            ("controller_swipe_down", "d-pad down", None),
+            ("controller_swipe_left", "d-pad left", None),
+            ("controller_swipe_right", "d-pad right", Some(14.0)),
+            ("controller_swipe_up_hold", "L2", Some(7.0)),
+            ("controller_swipe_down_hold", "R2", Some(8.0)),
+            ("controller_swipe_left_hold", "off", None),
+            ("controller_swipe_right_hold", "touchpad click", Some(16.0)),
+        ] {
+            let o = opt(&mut all, key);
+            assert_eq!((o.usual().as_str(), o.value()), (usual, chosen), "{key}");
+            assert_eq!(o.def.page, larp_game::settings::Page::Controller);
+            assert_eq!(o.def.when, When::Now);
+            assert!(!idle(o.def) && !o.def.ini_only() && !o.def.at_launch() && !o.def.target.in_block());
+        }
+        for (index, (key, unit)) in TOUCH.into_iter().enumerate() {
+            for (pick, entry) in setting(key).choices.iter().enumerate() {
+                let mut values = [UNSET; TOUCH.len()];
+                values[index] = (entry.value * f64::from(unit)).round() as u8;
+                touch_defaults(&mut all, values);
+                let o = opt(&mut all, key);
+                o.pick = None;
+                assert_eq!(o.profile, Some(pick));
+                assert_eq!(o.value(), Some(entry.value));
+            }
+        }
     }
 
     #[test]

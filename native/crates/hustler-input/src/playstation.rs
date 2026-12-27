@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 //! PlayStation pads read straight from HID: the PS4's DualShock 4 (both
 //! revisions and Sony's wireless adapter) and the PS5's DualSense and
@@ -859,7 +860,7 @@ pub(super) fn release_report(
     )
 }
 
-pub(super) use host::{edge_ready, pads_into, rumble, stop_rumble};
+pub(super) use host::{edge_ready, pads_into, rumble, stop_rumble, touch_ready};
 use host::hid_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1001,11 +1002,8 @@ mod host {
         state: Option<PadState>,
         /// Raw back buttons, only from a full DualSense Edge report.
         back: Option<u8>,
-        /// For a split click, whether Create was also held in this report.
-        split_create: Option<bool>,
-        /// Active virtual D-pad button pulse emitted by a touchpad swipe, merged
-        /// on poll until its expiration so it never sticks if HID reports pause.
-        touch_pulse: Option<(u32, Instant)>,
+        /// Current touch capability, split click and expiring swipe.
+        touch: crate::touchpad::Sample,
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
         rumble: Motors,
@@ -1032,28 +1030,31 @@ mod host {
         lock().iter().any(|pad| pad.state.is_some() && pad.back.is_some())
     }
 
-    fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>) {
+    pub(in super::super) fn touch_ready() -> bool {
+        lock().iter().any(|pad| pad.state.is_some() && pad.touch.ready)
+    }
+
+    fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>, touch: &mut crate::touchpad::Poll) {
         out.clear();
         out.extend(pads.iter().filter_map(|pad| {
             let mut state = pad.state?;
-            apply_report_buttons(&mut state, pad.back, pad.split_create);
-            if let Some((buttons, expires)) = pad.touch_pulse
-                && now < expires
-            {
-                state.buttons |= buttons;
+            apply_report_buttons(&mut state, pad.back, pad.touch.split_create);
+            let physical = state;
+            if pad.touch.apply(&mut state, now, touch.context) && touch.track {
+                touch.before.push((pad.id, physical));
             }
             Some((pad.id, state))
         }));
     }
 
-    fn fill_states(pads: &[Pad], out: &mut Vec<(u64, PadState)>) {
-        fill_states_at(pads, Instant::now(), out);
+    fn fill_states(pads: &[Pad], out: &mut Vec<(u64, PadState)>, touch: &mut crate::touchpad::Poll) {
+        fill_states_at(pads, Instant::now(), out, touch);
     }
 
     /// Fills `out` with the open pads' latest states and connection ids, oldest
     /// connection first, without the pads that are silent or yet to report;
     /// the first call starts looking for them.
-    pub(in super::super) fn pads_into(out: &mut Vec<(u64, PadState)>) {
+    pub(in super::super) fn pads_into(out: &mut Vec<(u64, PadState)>, touch: &mut crate::touchpad::Poll) {
         static STARTED: LazyLock<()> = LazyLock::new(|| {
             let looking = std::thread::Builder::new().name("input: PlayStation pads".into()).spawn(|| {
                 while !RELEASING.load(Ordering::Acquire) {
@@ -1067,7 +1068,8 @@ mod host {
         });
         LazyLock::force(&STARTED);
         let pads = lock();
-        fill_states(&pads, out)
+        crate::touchpad::reports(pads.iter().any(|pad| pad.touch.ready));
+        fill_states(&pads, out, touch)
     }
 
     /// Asks pad `id` (a connection id from [`pads_into`]) to run its motors at
@@ -1151,8 +1153,7 @@ mod host {
             mac: None,
             state: None,
             back: None,
-            split_create: None,
-            touch_pulse: None,
+            touch: Default::default(),
             rumble: crate::Feedback::current().motors(0x8000, 0x4000),
             releasing,
         });
@@ -1174,8 +1175,7 @@ mod host {
             mac: None,
             state,
             back: None,
-            split_create: None,
-            touch_pulse,
+            touch: crate::touchpad::Sample { pulse: touch_pulse, ..Default::default() },
             rumble: Motors::default(),
             releasing: false,
         };
@@ -1189,7 +1189,9 @@ mod host {
         let pointer = out.as_ptr();
         let capacity = out.capacity();
 
-        fill_states_at(&pads, t0 + Duration::from_millis(20), &mut out);
+        let mut touch = crate::touchpad::Poll { track: true, ..Default::default() };
+        fill_states_at(&pads, t0 + Duration::from_millis(20), &mut out, &mut touch);
+        assert_eq!(touch.before, [(1, state)]);
         assert_eq!(
             out,
             [(
@@ -1204,7 +1206,9 @@ mod host {
         assert_eq!(out.as_ptr(), pointer);
 
         // Once expired, the swipe pulse stops merging automatically even without new HID reports.
-        fill_states_at(&pads, t0 + Duration::from_millis(80), &mut out);
+        touch.before.clear();
+        fill_states_at(&pads, t0 + Duration::from_millis(80), &mut out, &mut touch);
+        assert!(touch.before.is_empty());
         assert_eq!(out, [(1, state)]);
     }
 
@@ -1414,8 +1418,7 @@ mod host {
                             mac,
                             state: None,
                             back: None,
-                            split_create: None,
-                            touch_pulse: None,
+                            touch: Default::default(),
                             rumble: Motors::default(),
                             releasing: false,
                         });
@@ -1484,21 +1487,16 @@ mod host {
             product,
             bluetooth,
         } = link;
-        // Sets the state (and optional touchpad pulse update), returning the
-        // motor speeds the title wants.
-        let set = |state: Option<PadState>, back: Option<u8>, split_create: Option<bool>, pulse: Option<Option<(u32, Instant)>>| {
+        // Publish buttons and gestures from the same report together.
+        let set = |state: Option<PadState>, back: Option<u8>, touch| {
             lock().iter_mut().find(|pad| pad.id == id).map(|pad| {
                 pad.state = state;
                 pad.back = back;
-                pad.split_create = split_create;
-                if let Some(pulse) = pulse {
-                    pad.touch_pulse = pulse;
-                }
+                pad.touch = touch;
                 pad.rumble
             })
         };
-        let touchpad_mode = crate::touchpad::mode();
-        let mut touchpad = crate::touchpad::TouchpadTracker::new();
+        let mut touchpad = crate::touchpad::Reader::default();
         // SAFETY: unnamed manual-reset events; no security attributes.
         let (event, wrote) = unsafe {
             (
@@ -1620,7 +1618,7 @@ mod host {
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 touchpad.reset();
-                set(None, None, None, Some(None));
+                set(None, None, Default::default());
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
@@ -1633,45 +1631,19 @@ mod host {
             }
             let report = &reports.input[..got as usize];
             // The adapter without a pad: nothing held, and no pad listed.
-            let mut pulse_update: Option<Option<(u32, Instant)>> = None;
-            let mut split_create = None;
+            let mut touch = Default::default();
             let state = if product == DONGLE && dongle_empty(report) {
                 touchpad.reset();
-                pulse_update = Some(None);
                 Some(None)
             } else {
                 parse(kind, report, bluetooth).map(|state| {
-                    if touchpad_mode != crate::touchpad::TouchpadMode::Off {
-                        let packets =
-                            crate::touchpad::parse_report(kind, report, bluetooth);
-                        let (create_held, click_held) = raw_clicks(kind, report, bluetooth);
-                        let now = Instant::now();
-                        let out = touchpad.update(
-                            touchpad_mode,
-                            &packets,
-                            click_held,
-                            crate::mouselook::map_active(),
-                            crate::held_out(),
-                            now,
-                        );
-                        if out.click_as_menu {
-                            split_create = Some(create_held);
-                        }
-                        if out.clear_pulse {
-                            pulse_update = Some(None);
-                        }
-                        if out.pulse_buttons != 0 {
-                            pulse_update = Some(Some((
-                                out.pulse_buttons,
-                                now + crate::touchpad::PULSE_DURATION,
-                            )));
-                        }
-                    }
+                    let packets = crate::touchpad::parse_report(kind, report, bluetooth);
+                    touch = touchpad.report(&packets, raw_clicks(kind, report, bluetooth), Instant::now());
                     Some(state)
                 })
             };
             if let Some(state) = state
-                && let Some(asked) = set(state, crate::edge::buttons(product, report, bluetooth), split_create, pulse_update)
+                && let Some(asked) = set(state, crate::edge::buttons(product, report, bluetooth), touch)
             {
                 request = asked;
             }
@@ -2239,7 +2211,7 @@ mod tests {
 
     fn pads() -> Vec<(u64, PadState)> {
         let mut out = Vec::new();
-        pads_into(&mut out);
+        pads_into(&mut out, &mut Default::default());
         out
     }
 

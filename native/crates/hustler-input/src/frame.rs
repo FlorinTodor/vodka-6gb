@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
@@ -140,7 +141,13 @@ impl Reader {
     }
 
     /// The pads' part of a frame, after the Xbox pads were read; `read` reads the PlayStation pads.
-    fn pads(&mut self, mode: playstation::Mode, focused: bool, now: u64, read: impl FnOnce(&mut Vec<(u64, PadState)>)) -> Pads {
+    fn pads(
+        &mut self,
+        mode: playstation::Mode,
+        focused: bool,
+        now: u64,
+        read: impl FnOnce(&mut Vec<(u64, PadState)>, &mut crate::touchpad::Poll),
+    ) -> Pads {
         self.auto.sample(mode, &self.pads, now, &mut self.reports, read);
         let mut pads = self.pads;
         if focused {
@@ -185,6 +192,7 @@ pub(crate) fn next() -> Keys {
     let (out, (made, world)) = (crate::held_out(), crate::progress());
     FOCUSED.store(focused, Relaxed);
     THE_GAMES.store(focused && !out, Relaxed);
+    crate::touchpad::frame(focused && !out);
 
     let mut reader = lock(&READER);
     let reader = reader.get_or_insert_with(|| Reader::new(None));
@@ -286,6 +294,7 @@ pub(crate) fn nothing() -> Keys {
         reader.aircraft.reset();
     }
     THE_GAMES.store(false, Relaxed);
+    crate::touchpad::frame(false);
     lock(&SHOWN).next(PadState::REST);
     Keys::default()
 }
@@ -304,7 +313,7 @@ mod tests {
     const PRESSED: PadState = PadState { buttons: A, left_trigger: 0.5, left_x: -0.75, ..PadState::REST };
 
     fn frame(reader: &mut Reader, focused: bool, now: u64, reports: &[(u64, PadState)]) -> PadState {
-        reader.pads(Mode::Auto, focused, now, |out| out.extend_from_slice(reports)).all
+        reader.pads(Mode::Auto, focused, now, |out, _| out.extend_from_slice(reports)).all
     }
 
     #[test]
@@ -382,7 +391,7 @@ mod tests {
         for mode in [Mode::Auto, Mode::Native, Mode::Both] {
             let mut reader = Reader::new(None);
             let mut frame = |now, first, second| {
-                let pads = reader.pads(mode, true, now, |out| out.extend([(1, first), (2, second)]));
+                let pads = reader.pads(mode, true, now, |out, _| out.extend([(1, first), (2, second)]));
                 (pads.all, pads.used, reader.motors.clone())
             };
             // The first lies on its charging cable.
@@ -403,7 +412,7 @@ mod tests {
         for mode in [Mode::Auto, Mode::Native, Mode::Both, Mode::Off] {
             let mut reader = Reader::new(None);
             let frame = |reader: &mut Reader, focused, now| {
-                let pads = reader.pads(mode, focused, now, |out| out.push((1, PadState { buttons: X, ..PadState::REST })));
+                let pads = reader.pads(mode, focused, now, |out, _| out.push((1, PadState { buttons: X, ..PadState::REST })));
                 (pads.all, pads.used)
             };
             reader.pads[1] = Some(PRESSED);
@@ -439,7 +448,7 @@ mod tests {
         let mut reader = Reader::new(None);
         reader.pads[0] = Some(PadState { buttons: LEFT_SHOULDER, ..PadState::REST });
         let mut poll = |mode, focused, out, buttons| {
-            let pads = reader.pads(mode, focused, 0, |reports| {
+            let pads = reader.pads(mode, focused, 0, |reports, _| {
                 reports.push((9, PadState { buttons, ..PadState::REST }));
             });
             let mut pad = reader.game_pad(out, pads.all);
@@ -461,11 +470,11 @@ mod tests {
         let mut reader = Reader::new(Some(crate::script::from_text("0s down A")));
         reader.script.as_mut().unwrap().advance(Instant::now(), 1, false);
         for focused in [true, false] {
-            let pads = reader.pads(Mode::Auto, focused, 0, |_| {});
+            let pads = reader.pads(Mode::Auto, focused, 0, |_, _| {});
             assert_eq!((pads.all.buttons, pads.used), (A, None));
         }
         reader.pads[0] = Some(PadState { buttons: X, ..PadState::REST });
-        let pads = reader.pads(Mode::Auto, true, 0, |_| {});
+        let pads = reader.pads(Mode::Auto, true, 0, |_, _| {});
         assert_eq!((pads.all.buttons, pads.used), (A | X, Some(LastInput::Pad)));
     }
 

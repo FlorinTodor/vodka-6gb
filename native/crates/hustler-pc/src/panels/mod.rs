@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
@@ -296,9 +297,25 @@ fn leaves() -> Vec<Leaf> {
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
     let mut controls = controller::leaf();
     let status = hustler_input::edge::unavailable();
+    let touch = hustler_input::touchpad::unavailable();
     for option in all.iter().filter(|o| o.def.page == Page::Controller) {
         let mut row = item(option);
-        if let Some(reason) = status {
+        use larp_game::settings::{Target, TouchOption};
+        if let Target::Touch(key) = option.def.target {
+            if let Some(reason) = touch {
+                row.is = Is::Unavailable(reason);
+                row.about = "Connect a DualSense or DualShock 4 with HID enabled and full reports. Saved gestures stay intact.".into();
+            } else if !hustler_input::touchpad::map_ready() {
+                if key == TouchOption::TouchInvert {
+                    row.is = Is::Unavailable("No map hook");
+                }
+                if matches!(key, TouchOption::Touchpad | TouchOption::TouchSpeed | TouchOption::TouchInvert) {
+                    row.about = "Map gestures unavailable this launch. Swipes still work. Check NativeAim and MenuMouse or use controller-only mode.".into();
+                }
+            } else if key == TouchOption::Touchpad && !hustler_input::touchpad::zoom_ready() {
+                row.about = "One finger moves the map. Pinch zoom unavailable this launch. Swipes work outside the map.".into();
+            }
+        } else if let Some(reason) = status {
             row.is = Is::Unavailable(reason);
             row.about = "Connect a DualSense Edge with native HID input enabled. Full reports unlock these choices. Saved assignments stay intact.".into();
         }
@@ -439,7 +456,9 @@ impl Panels {
                 acts.extend(menu.settle());
                 acts.push(Act::Close);
             }
-            if menu.edge_changed(hustler_input::edge::unavailable) {
+            if menu.connection_changed("controller_edge_left_fn", hustler_input::edge::unavailable)
+                || menu.connection_changed("controller_touchpad", hustler_input::touchpad::unavailable)
+            {
                 menu.renew(leaves());
                 menu_changed = true;
             }

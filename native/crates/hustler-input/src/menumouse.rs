@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 //! The mouse on the title's menus and map, ported from Darner's
 //! `gameinput.rs` (v2026.12.04.01): the system cursor shows and points.
 //!
@@ -99,7 +100,53 @@ pub fn take_drag() -> Option<DragStep> {
     lock(&DRAG).take()
 }
 
+/// What fingers on a PlayStation pad's touchpad ask of the map since it last
+/// took it: the pan, as a drag about the middle of the screen, and the zoom,
+/// in the wheel's units (positive: in).
+#[derive(Default)]
+struct Touch {
+    context: u32,
+    pan: [f32; 2],
+    zoom: i32,
+}
+
+static TOUCH: Mutex<Touch> = Mutex::new(Touch { context: 0, pan: [0.0; 2], zoom: 0 });
+
+/// The touchpad on the open map: `pan` of its width and height, `zoom` in the
+/// wheel's units. The map's cursor is the pad's then, in the middle.
+pub(super) fn touch_map(context: u32, pan: [f32; 2], zoom: i32, pulls: bool) {
+    if (pan == [0.0; 2] && zoom == 0) || !pan.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    on_pad_activity();
+    // A drag pulls the map along; the view goes with the finger the other way.
+    let way = if pulls { 1.0 } else { -1.0 };
+    let mut touch = lock(&TOUCH);
+    if touch.context != context {
+        *touch = Touch { context, ..Default::default() };
+    }
+    touch.pan[0] += pan[0] * way;
+    touch.pan[1] += pan[1] * way;
+    touch.zoom = touch.zoom.saturating_add(zoom);
+}
+
+/// The touchpad's drag and zoom since they were last taken.
+pub fn take_touch() -> (Option<DragStep>, i32) {
+    let Touch { context, pan, zoom } = std::mem::take(&mut *lock(&TOUCH));
+    if context != crate::touchpad::context() {
+        return (None, 0);
+    }
+    let step = (pan != [0.0; 2]).then(|| DragStep {
+        prev_norm: [0.5; 2],
+        cur_norm: [0.5 + pan[0], 0.5 + pan[1]],
+        dx_px: (pan[0] * 1920.0).round() as i32,
+        dy_px: (pan[1] * 1080.0).round() as i32,
+    });
+    (step, zoom)
+}
+
 fn clear_map_inputs() {
+    *lock(&TOUCH) = Touch::default();
     ZOOM_WHEEL.store(0, Ordering::Relaxed);
     *lock(&DRAG) = None;
 }

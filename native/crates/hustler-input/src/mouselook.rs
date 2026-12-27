@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 //! Native 1:1 mouse aiming for retail b99f876b, ported from Darner's
 //! `mousehook.rs` (v2026.12.04.01; RVAs from the preferred base
@@ -193,7 +194,15 @@ pub fn installed() -> bool {
 /// # Safety
 /// As [`install`].
 pub(super) unsafe fn install_asked(base: usize) {
-    let Some(aim) = crate::mnk::aim_settings() else { return };
+    let Some(aim) = crate::mnk::aim_settings() else {
+        // The native loader leaves the external mouse loader absent.
+        // A controller still needs the map, without any mouse or UI hooks.
+        if crate::playstation::mode() != crate::playstation::Mode::Off {
+            // SAFETY: the same checked image, before the title starts.
+            unsafe { install_map(base, false) };
+        }
+        return;
+    };
     if !aim.native {
         tracing::info!("mouse aiming: through the right stick (NativeAim = 0)");
         return;
@@ -1056,6 +1065,7 @@ static LIVE_MAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
 static LIVE_MAP_CAM: AtomicUsize = AtomicUsize::new(0);
 static LAST_MAP_UPDATE_US: AtomicU64 = AtomicU64::new(0);
 static MAP_HOOKED: AtomicBool = AtomicBool::new(false);
+static MAP_DRAG_HOOKED: AtomicBool = AtomicBool::new(false);
 static MAP_ZOOM_HOOKED: AtomicBool = AtomicBool::new(false);
 static MAP_HELPERS_OK: AtomicBool = AtomicBool::new(false);
 static MAP_RAYCAST_OK: AtomicBool = AtomicBool::new(false);
@@ -1080,6 +1090,10 @@ pub fn ui_mode() -> UiMode {
         return UiMode::Map;
     }
     if menu_or_paused().is_some() { UiMode::Menu } else { UiMode::None }
+}
+
+pub(super) fn map_drag_hooked() -> bool {
+    MAP_DRAG_HOOKED.load(Ordering::Acquire)
 }
 
 /// The wheel zooms the map about the cursor (else the triggers zoom it).
@@ -1172,7 +1186,7 @@ unsafe fn map_active_at(base: usize, handler: u64, cam: u64, recent: bool) -> bo
 
 /// The title's map is open and updating.
 pub fn map_active() -> bool {
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     if base == 0 || !MAP_HOOKED.load(Ordering::Relaxed) {
         return false;
     }
@@ -1190,6 +1204,7 @@ pub fn map_active() -> bool {
 }
 
 fn forget_map() {
+    let _ = mm::take_touch();
     LIVE_MAP_HANDLER.store(0, Ordering::Release);
     LIVE_MAP_CAM.store(0, Ordering::Release);
     LAST_MAP_UPDATE_US.store(0, Ordering::Release);
@@ -1199,7 +1214,7 @@ fn forget_map() {
 unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved registers.
     let handler = unsafe { (*regs).rcx };
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     // SAFETY: checked pointers.
     unsafe {
         if base == 0
@@ -1220,7 +1235,7 @@ unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
 unsafe extern "C" fn map_bind_entered(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved registers.
     let handler = unsafe { (*regs).rcx };
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     // SAFETY: checked pointers.
     unsafe {
         if !map_handler_bound(base, handler) {
@@ -1252,7 +1267,7 @@ unsafe extern "C" fn map_center_cursor_before(regs: *mut Regs) {
     }
     // SAFETY: `callhook`'s saved registers.
     let regs = unsafe { &*regs };
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     if base == 0 || !ptr_ok(regs.rcx) || !ptr_ok(regs.rdx) {
         return;
     }
@@ -1360,27 +1375,52 @@ fn drag_pixels_delta(dx: i32, dy: i32, heading_deg: f32, zoom: f32) -> [f32; 2] 
     [(u * c + v * s) * k, (v * c - u * s) * k]
 }
 
+/// A touch gesture owns the centre. A separate mouse drag keeps its own pivot.
+fn map_inputs(
+    pad_only: bool,
+    drag: Option<mm::DragStep>,
+    wheel: i32,
+    touch: (Option<mm::DragStep>, i32),
+) -> (Option<mm::DragStep>, i32, bool, [f32; 2]) {
+    if touch.0.is_some() || touch.1 != 0 {
+        (touch.0, touch.1, false, [0.5; 2])
+    } else if pad_only {
+        (None, 0, false, [0.5; 2])
+    } else {
+        (drag, wheel, mm::map_cursor_active(), mm::cursor_norm())
+    }
+}
+
+#[test]
+fn touch_owns_the_centre_and_controller_only_ignores_a_mouse_drag() {
+    let step = mm::DragStep { dx_px: 34, ..Default::default() };
+    assert_eq!(map_inputs(false, Some(step), 60, (None, -30)), (None, -30, false, [0.5; 2]));
+    assert_eq!(map_inputs(true, None, 60, (Some(step), 0)), (Some(step), 0, false, [0.5; 2]));
+    assert_eq!(map_inputs(true, Some(step), 60, (None, 0)), (None, 0, false, [0.5; 2]));
+}
+
 unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     let Some(ret) = MAP_CAM_CALLS.with(|c| c.borrow_mut().pop()) else {
         std::process::abort();
     };
     // SAFETY: the stub's return-address slot.
     unsafe { *slot = ret };
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire) as u64;
     let cam = rax;
     // SAFETY: pointers checked before the map's state is read.
     if base == 0 || !ptr_ok(cam) || cam & 0x0f != 0 || !unsafe { map_active_at(base, handler, cam, true) } {
-        let _ = (mm::take_drag(), mm::take_zoom_wheel());
+        let _ = (mm::take_drag(), mm::take_zoom_wheel(), mm::take_touch());
         return;
     }
     LIVE_MAP_CAM.store(cam as usize, Ordering::Release);
     LAST_MAP_UPDATE_US.store(now_us().max(1), Ordering::Release);
-    if !LOGGED_MAP.swap(true, Ordering::Relaxed) {
+    let pad_only = !MENUS_ON.load(Ordering::Relaxed);
+    if !pad_only && !LOGGED_MAP.swap(true, Ordering::Relaxed) {
         tracing::info!("menu mouse: the map is open, its cursor follows the mouse");
     }
-    if ui_mode() != UiMode::Map {
-        let _ = (mm::take_drag(), mm::take_zoom_wheel());
+    if !crate::frame::focused() || crate::held_out() || (!pad_only && ui_mode() != UiMode::Map) {
+        let _ = (mm::take_drag(), mm::take_zoom_wheel(), mm::take_touch());
         return;
     }
     // Opening: what is queued waits.
@@ -1388,9 +1428,8 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
         return;
     }
-    let drag = mm::take_drag();
-    let wheel = mm::take_zoom_wheel();
-    let follow = mm::map_cursor_active();
+    let (drag, wheel) = (mm::take_drag(), mm::take_zoom_wheel());
+    let (drag, wheel, follow, pivot) = map_inputs(pad_only, drag, wheel, mm::take_touch());
     if !follow && drag.is_none() && wheel == 0 {
         return;
     }
@@ -1444,7 +1483,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
                 } else {
                     let factor = 1.24_f32.powf((wheel as f32 / 120.0).clamp(-12.0, 12.0));
                     if factor.is_finite() && factor > 0.0 {
-                        let [x, y] = mm::cursor_norm();
+                        let [x, y] = pivot;
                         let pivot = Vec4([x, y, 0.0, 0.0]);
                         let zoom: unsafe extern "C" fn(u64, f32, *const [f32; 4]) -> u8 =
                             std::mem::transmute(base + MAP_ZOOM_STEP_PIVOT);
@@ -1742,8 +1781,7 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
 ///
 /// # Safety
 /// As [`install`].
-unsafe fn install_menus(base: usize) {
-    MENUS_ON.store(true, Ordering::Release);
+unsafe fn install_map(base: usize, mouse: bool) {
     let same = |rva: usize, bytes: &[u8]| image_bytes(base, rva, bytes.len()) == bytes;
     // SAFETY (each hook below): the title's image before the title
     // runs; each entry's prologue (or call site's target) is compared first.
@@ -1771,6 +1809,7 @@ unsafe fn install_menus(base: usize) {
                     callhook::redirect_call(base + MAP_GET_CAM_SITE, base + MAP_GET_CAM_TARGET, map_get_cam_before)
                 } {
                     Ok(()) => {
+                        MAP_DRAG_HOOKED.store(true, Ordering::Release);
                         MAP_ZOOM_HOOKED
                             .store(same(MAP_ZOOM_STEP_PIVOT, &MAP_ZOOM_STEP_PIVOT_PROLOGUE), Ordering::Release);
                         MAP_RAYCAST_OK.store(
@@ -1785,7 +1824,7 @@ unsafe fn install_menus(base: usize) {
                             && same(MAP_MARK_PANNED, &MAP_MARK_PANNED_PROLOGUE)
                             && same(MAP_MGR_RESET_IDLE, &MAP_MGR_RESET_IDLE_PROLOGUE);
                         MAP_HELPERS_OK.store(helpers, Ordering::Release);
-                        if helpers
+                        if mouse && helpers
                             && let Err(e) = unsafe {
                                 callhook::redirect_call(
                                     base + MAP_CENTER_CURSOR_SITE,
@@ -1809,6 +1848,15 @@ unsafe fn install_menus(base: usize) {
             Err(e) => tracing::warn!("menu mouse: no map drag (no return stub: {e})"),
         }
     }
+}
+
+/// # Safety
+/// As for `install_map`, with mouse menus requested.
+unsafe fn install_menus(base: usize) {
+    MENUS_ON.store(true, Ordering::Release);
+    // SAFETY: the caller's promise.
+    unsafe { install_map(base, true) };
+    let same = |rva: usize, bytes: &[u8]| image_bytes(base, rva, bytes.len()) == bytes;
     let fwui = same(FWUI_GET_BOUNDS, &FWUI_GET_BOUNDS_PROLOGUE)
         && same(FWUI_IS_FOCUSABLE_1, &FWUI_IS_FOCUSABLE_1_PROLOGUE)
         && same(FWUI_IS_FOCUSABLE_2, &FWUI_IS_FOCUSABLE_2_PROLOGUE)

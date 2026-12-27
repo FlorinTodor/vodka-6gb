@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
@@ -106,11 +107,28 @@ pub enum Target {
     StickSensitivity(Stick),
     StickCurve(Stick),
     EdgeButton(EdgeButton),
+    Touch(TouchOption),
     MenuScale,
     OverlayOpacity,
     /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
+}
+
+/// Finger gestures on full PlayStation HID reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchOption {
+    Touchpad,
+    TouchSpeed,
+    TouchInvert,
+    SwipeUp,
+    SwipeDown,
+    SwipeLeft,
+    SwipeRight,
+    SwipeHoldUp,
+    SwipeHoldDown,
+    SwipeHoldLeft,
+    SwipeHoldRight,
 }
 
 /// The four extra buttons on a DualSense Edge.
@@ -162,6 +180,16 @@ impl Target {
             // Direct native launches retain their original geometry and coverage.
             // Desktop Play supplies the launcher's defaults instead.
             Target::PanelPosition => Some("top-right"),
+            Target::Touch(key) => Some(match key {
+                TouchOption::Touchpad => "map and swipes",
+                TouchOption::TouchSpeed => "5",
+                TouchOption::SwipeUp => "d-pad up",
+                TouchOption::SwipeDown => "d-pad down",
+                TouchOption::SwipeLeft => "d-pad left",
+                TouchOption::SwipeRight => "d-pad right",
+                TouchOption::TouchInvert | TouchOption::SwipeHoldUp | TouchOption::SwipeHoldDown
+                | TouchOption::SwipeHoldLeft | TouchOption::SwipeHoldRight => "off",
+            }),
             Target::StickSensitivity(_) => Some("100%"),
             Target::StickCurve(_) => Some("linear"),
             Target::MenuScale => Some("100%"),
@@ -203,6 +231,7 @@ impl Target {
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::EdgeButton(_)
+            | Target::Touch(_)
             | Target::MenuScale
             | Target::OverlayOpacity
             | Target::PanelSide => false,
@@ -1122,6 +1151,119 @@ pub const SETTINGS: &[Setting] = &[
         choices: MENU_SCALES,
         when: When::Now,
         env: Some("LARP_MENU_SCALE"),
+    },
+    Setting {
+        key: "controller_touchpad",
+        page: Page::Controller,
+        label: "Touchpad",
+        about: "Not on PS5. One finger moves around the map, two zoom it. Swipes are D-pad presses outside the map. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::Touchpad),
+        choices: &[c("off", 0.0), c("map", 1.0), c("swipes", 3.0), c("map and swipes", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_touchpad_sensitivity",
+        page: Page::Controller,
+        label: "Touchpad sensitivity",
+        about: "How fast the touchpad moves and zooms the map, 1 to 10. Higher also takes shorter swipes. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::TouchSpeed),
+        choices: &[
+            c("1", 0.3), c("2", 0.45), c("3", 0.6), c("4", 0.8), c("5", 1.0), c("6", 1.25), c("7", 1.5),
+            c("8", 1.9), c("9", 2.4), c("10", 3.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_touchpad_invert",
+        page: Page::Controller,
+        label: "Invert touchpad map",
+        about: "Off: you move across the map the way your finger goes. On: your finger pulls the map along. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::TouchInvert),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_up",
+        page: Page::Controller,
+        label: "Swipe up",
+        about: "What this swipe on the touchpad presses while you play. Needs Swipes on under Touchpad. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeUp),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_down",
+        page: Page::Controller,
+        label: "Swipe down",
+        about: "What this swipe on the touchpad presses while you play. Needs Swipes on under Touchpad. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeDown),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_left",
+        page: Page::Controller,
+        label: "Swipe left",
+        about: "What this swipe on the touchpad presses while you play. Needs Swipes on under Touchpad. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeLeft),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_right",
+        page: Page::Controller,
+        label: "Swipe right",
+        about: "What this swipe on the touchpad presses while you play. Needs Swipes on under Touchpad. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeRight),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_up_hold",
+        page: Page::Controller,
+        label: "Swipe up and hold",
+        about: "Held down while the finger stays after the swipe. Off: only the swipe. Needs Swipes on. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeHoldUp),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_down_hold",
+        page: Page::Controller,
+        label: "Swipe down and hold",
+        about: "Held down while the finger stays after the swipe. Off: only the swipe. Needs Swipes on. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeHoldDown),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_left_hold",
+        page: Page::Controller,
+        label: "Swipe left and hold",
+        about: "Held down while the finger stays after the swipe. Off: only the swipe. Needs Swipes on. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeHoldLeft),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_swipe_right_hold",
+        page: Page::Controller,
+        label: "Swipe right and hold",
+        about: "Held down while the finger stays after the swipe. Off: only the swipe. Needs Swipes on. Also works with a PS4 controller.",
+        target: Target::Touch(TouchOption::SwipeHoldRight),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "controller_edge_left_paddle",

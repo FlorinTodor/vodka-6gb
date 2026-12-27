@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
@@ -125,13 +126,13 @@ impl Menu {
         self.changed = None;
     }
 
-    /// A connected Edge can switch from short to full reports. Rebuild the
+    /// A connected pad can switch from short to full reports. Rebuild the
     /// controller page on that transition, never over a pending choice.
-    pub(super) fn edge_changed(&self, status: impl FnOnce() -> Option<&'static str>) -> bool {
+    pub(super) fn connection_changed(&self, key: &str, status: impl FnOnce() -> Option<&'static str>) -> bool {
         if self.changed.is_some() {
             return false;
         }
-        let Some(row) = self.leaves.get(self.leaf).and_then(|leaf| leaf.items.iter().find(|i| i.key == "controller_edge_left_fn")) else {
+        let Some(row) = self.leaves.get(self.leaf).and_then(|leaf| leaf.items.iter().find(|i| i.key == key)) else {
             return false;
         };
         let shown = match row.is {
@@ -439,17 +440,17 @@ mod tests {
         let key = "controller_edge_left_fn";
         let page = |row| vec![Leaf { name: "Controller", items: vec![row] }];
         let mut m = Menu::new(page(item(key, Is::Unavailable("No Edge report"))));
-        assert!(!m.edge_changed(|| Some("No Edge report")));
+        assert!(!m.connection_changed(key, || Some("No Edge report")));
         assert!(m.act(Do::Right, t).is_empty());
         assert_eq!(m.settle(), None);
-        assert!(m.edge_changed(|| None));
+        assert!(m.connection_changed(key, || None));
         m.renew(page(one(key, 18)));
-        assert!(!m.edge_changed(|| None));
+        assert!(!m.connection_changed(key, || None));
         m.act(Do::Right, t);
-        assert!(!m.edge_changed(|| Some("No Edge report")));
+        assert!(!m.connection_changed(key, || Some("No Edge report")));
         assert_eq!(m.due(t + RESTS), Some(Act::Set { key, to: 1 }));
-        assert!(m.edge_changed(|| Some("No Edge report")));
-        assert!(!menu().edge_changed(|| panic!("unrelated page")));
+        assert!(m.connection_changed(key, || Some("No Edge report")));
+        assert!(!menu().connection_changed(key, || panic!("unrelated page")));
     }
 
     #[test]

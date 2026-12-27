@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -48,7 +49,22 @@ pub(crate) const EDGE: [&str; 4] = [
     "controller_edge_left_fn",
     "controller_edge_right_fn",
 ];
-const SIZE: usize = WITH_BUTTONS + EDGE.len();
+const WITH_EDGE: usize = WITH_BUTTONS + EDGE.len();
+// The ten sensitivity values from 0.3 to 3.0 are exact in twentieths.
+pub(crate) const TOUCH: [(&str, u8); 11] = [
+    ("controller_touchpad", 1),
+    ("controller_touchpad_sensitivity", 20),
+    ("controller_touchpad_invert", 1),
+    ("controller_swipe_up", 1),
+    ("controller_swipe_down", 1),
+    ("controller_swipe_left", 1),
+    ("controller_swipe_right", 1),
+    ("controller_swipe_up_hold", 1),
+    ("controller_swipe_down_hold", 1),
+    ("controller_swipe_left_hold", 1),
+    ("controller_swipe_right_hold", 1),
+];
+const SIZE: usize = WITH_EDGE + TOUCH.len();
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -96,6 +112,7 @@ pub(crate) struct Defaults {
     pub(crate) sticks: [u8; 4],
     pub(crate) buttons: Option<[[u8; 16]; 5]>,
     pub(crate) edge: [u8; 4],
+    pub(crate) touch: [u8; TOUCH.len()],
 }
 
 impl Default for Defaults {
@@ -111,6 +128,7 @@ impl Default for Defaults {
             sticks: [UNSET; 4],
             buttons: None,
             edge: [UNSET; 4],
+            touch: [UNSET; TOUCH.len()],
         }
     }
 }
@@ -174,6 +192,7 @@ impl Channel {
             sticks,
             buttons,
             edge,
+            touch,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -195,7 +214,7 @@ impl Channel {
                     }
                 }
                 // Keep a missing profile distinct from an explicit Off.
-                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge) {
+                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch)) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -275,12 +294,18 @@ impl Channel {
     }
 
     pub(crate) fn edge(&self) -> [u8; 4] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_EDGE, _>(|bytes| {
             std::array::from_fn(|i| {
                 let value = bytes[WITH_BUTTONS + i].load(Ordering::Acquire).wrapping_sub(1);
                 if value <= 16 { value } else { UNSET }
             })
         }).unwrap_or([UNSET; 4])
+    }
+
+    pub(crate) fn touch(&self) -> [u8; TOUCH.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_EDGE + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; TOUCH.len()])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -338,6 +363,7 @@ mod tests {
             scale: 125,
             sticks: [25, 0, 175, 1],
             edge: [1, 16, 0, UNSET],
+            touch: [3, 60, 1, 0, 1, 2, 3, 16, UNSET, 7, 8],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
         let desktop = Channel::connect(&id, Some(defaults)).unwrap();
@@ -353,6 +379,7 @@ mod tests {
             assert_eq!(game.sticks(), [25, 0, 175, 1]);
             assert_eq!(game.buttons(), defaults.buttons);
             assert_eq!(game.edge(), defaults.edge);
+            assert_eq!(game.touch(), defaults.touch);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -365,6 +392,7 @@ mod tests {
         assert_eq!(game.sticks(), [UNSET; 4]);
         assert_eq!(game.buttons(), None);
         assert_eq!(game.edge(), [UNSET; 4]);
+        assert_eq!(game.touch(), [UNSET; TOUCH.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

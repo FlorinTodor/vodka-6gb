@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
@@ -224,7 +225,9 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     }
     reader.out = out;
     let held = keys::frame(passed, if reader.every_press { keys::ALL } else { keys::LAST });
-    let typed = mnk::sample(window.filter(|_| !out), keys::was_unfocused(), held, passed.buttons());
+    let typed = mnk::sample(
+        window.filter(|_| !out), keys::was_unfocused(), held, passed.buttons(), pad.right_stick_active(),
+    );
     reader.every_press = typed.as_ref().is_some_and(|typed| typed.retain_taps);
     let keyboard = held.without(keys::MOUSE);
     let typed = typed.unwrap_or_else(|| mnk::Sample {

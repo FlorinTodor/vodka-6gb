@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's dedicated yaw (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
@@ -2641,6 +2642,17 @@ impl Mouse {
         sample
     }
 
+    // Even one count on the wheel can mask both axes in with_keys.
+    // Clear the held angle and filtered tail so neither returns on release.
+    fn yield_to_stick(&mut self, active: bool, manual: bool) {
+        if active && !manual {
+            self.stick = [0.0; 2];
+            self.pos_stick = [0.0; 2];
+            self.velocity = [0.0; 2];
+            self.last_motion = None;
+        }
+    }
+
     fn update_look(&mut self, delta: [i32; 2], now: Instant, elapsed: Duration, sensitivity: f32) {
         if delta != [0, 0] {
             self.last_motion = Some(now);
@@ -3064,7 +3076,10 @@ impl Sample {
 /// what the frame is given, `physical` the mouse's buttons down now (a bit per
 /// virtual key), `window` the title's, `None` while it is not in front or a
 /// panel of ours has the input, `lost` whether it lost the focus meanwhile.
-pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical: u32) -> Option<Sample> {
+/// The game's right stick can reclaim both axes unless RightStickMouse is held.
+pub(super) fn sample(
+    window: Option<HWND>, lost: bool, mut keys: Keys, physical: u32, right_stick_active: bool,
+) -> Option<Sample> {
     let b = load_bindings()?;
     let b = b.as_ref();
     let mut m = mouse();
@@ -3245,6 +3260,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     if gameplay && !analog {
         gameplay_controls.blocked_triggers = m.triggers.held_over;
     }
+    m.yield_to_stick(right_stick_active, rs_mouse_held);
     let pad = eval_pad_at(
         b,
         held,
@@ -4011,6 +4027,46 @@ mod tests {
              Focus = CapsLock, Mouse4\n",
         )
         .expect("stock bindings parse")
+    }
+
+    #[test]
+    fn right_stick_reclaims_a_held_mouse_angle() {
+        let mut mouse = Mouse::default();
+        mouse.update_positional_stick([1, -1], 0.135);
+        let angle = mouse.stick;
+        assert!(angle.iter().all(|v| *v != 0.0));
+
+        let drift = PadState { right_x: -0.25, right_y: 0.25, left_x: 1.0, buttons: RIGHT_STICK, ..PadState::REST };
+        mouse.yield_to_stick(drift.right_stick_active(), false);
+        assert_eq!(mouse.stick, angle);
+        for (x, y) in [(-1.0, 0.1), (0.02, 0.251)] {
+            let pad = PadState { right_x: x, right_y: y, ..drift };
+            mouse.yield_to_stick(pad.right_stick_active(), true);
+            assert_eq!(mouse.stick, angle);
+            mouse.yield_to_stick(pad.right_stick_active(), false);
+            let keys = PadState { right_x: mouse.stick[0], right_y: mouse.stick[1], ..PadState::REST };
+            assert_eq!(mouse.finish_sample(keys, false).merge(pad), pad);
+            mouse.update_positional_stick([0, 0], 0.135);
+            assert_eq!(mouse.stick, [0.0; 2]);
+            mouse.update_positional_stick([1, -1], 0.135);
+            assert_eq!(mouse.stick, angle);
+        }
+    }
+
+    #[test]
+    fn right_stick_clears_filtered_look_without_blocking_fresh_motion() {
+        let now = Instant::now();
+        let tick = Duration::from_millis(8);
+        let mut mouse = Mouse::default();
+        mouse.update_look([2, 1], now, tick, 0.135);
+        let angle = mouse.stick;
+        assert_ne!(angle, [0.0; 2]);
+        mouse.yield_to_stick(true, false);
+        assert_eq!(mouse.stick, [0.0; 2]);
+        mouse.update_look([0, 0], now + tick, tick, 0.135);
+        assert_eq!(mouse.stick, [0.0; 2]);
+        mouse.update_look([2, 1], now + tick * 2, tick, 0.135);
+        assert_eq!(mouse.stick, angle);
     }
 
     #[test]

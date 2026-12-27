@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 //! A gamepad's state as this crate keeps it, however it was made: an Xbox pad, a PlayStation pad, or keys and mouse. How several of them become the
 //! one pad the game sees, and which kind of device the player used last.
 
@@ -66,10 +67,16 @@ impl PadState {
         right_y: 0.0,
     };
 
+    /// Whether the right stick is held off its rest.
+    pub(crate) fn right_stick_active(&self) -> bool {
+        self.right_x.abs() > 0.25 || self.right_y.abs() > 0.25
+    }
+
     /// Whether anything on the pad is pressed or held off its rest.
     pub(crate) fn pressed(&self) -> bool {
         self.buttons != 0
-            || [self.left_trigger, self.right_trigger, self.left_x, self.left_y, self.right_x, self.right_y]
+            || self.right_stick_active()
+            || [self.left_trigger, self.right_trigger, self.left_x, self.left_y]
                 .iter()
                 .any(|v| v.abs() > 0.25)
     }

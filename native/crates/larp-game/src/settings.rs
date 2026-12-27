@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 //! The title's graphics settings the layer offers the player (the
 //! settings file and the menu over the game, `larp_hle::settings`):
 //! where each lies in the title's settings block, its type, the values
@@ -86,9 +87,11 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
-    /// F9 performance overlay size relative to the monitor's text scale.
+    /// Virtual key name when the player uses the default.
+    PanelKey(&'static str),
+    /// Performance overlay size relative to the monitor's text scale.
     PanelScale,
-    /// Which top corner the F9 performance overlay sits in
+    /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
 }
@@ -119,6 +122,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::VSync | Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
+            Target::PanelKey(key) => Some(key),
             Target::PanelSide => Some("right"),
         }
     }
@@ -149,6 +153,7 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::PanelKey(_)
             | Target::PanelSide => false,
         }
     }
@@ -335,6 +340,28 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Shared by settings.ini readers in the launcher and runtime. Aliases
+    /// resolve only to declared choices, never an arbitrary virtual key.
+    pub fn choice_index(&self, value: &str) -> Option<usize> {
+        let value = if matches!(self.target, Target::PanelKey(_)) {
+            match value.to_ascii_lowercase().as_str() {
+                "none" | "disabled" => "off",
+                "ins" => "insert",
+                "pgup" | "page up" => "pageup",
+                "pgdn" | "page down" => "pagedown",
+                "scrlk" | "scroll lock" => "scrolllock",
+                "prtsc" | "print screen" => "printscreen",
+                _ => value,
+            }
+        } else {
+            value
+        };
+        self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+            let number = value.parse::<f64>().ok()?;
+            self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
+        })
+    }
+
     /// Parsed and preserved in settings.ini, never listed by either settings UI.
     pub const fn ini_only(&self) -> bool {
         matches!(self.target, Target::FrameWarp)
@@ -396,7 +423,31 @@ const PANEL_SCALES: &[Choice] = &[
     c("250%", 2.5),
 ];
 
-/// The F9 overlay's corner.
+// skuzadev, VODKA Continued 39dce2ad, 903f3ef4 and 274bf1a8 (GPL-3.0-or-later).
+const PANEL_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f11", 0x7A as f64),
+    c("f12", 0x7B as f64),
+    c("insert", 0x2D as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
+    c("printscreen", 0x2C as f64),
+    c("off", 0x00 as f64),
+];
+
+/// The overlay's corner.
 const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
 
 const DENSITY_SCALE: &[Choice] = &[
@@ -646,7 +697,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the performance overlay).",
         target: Target::TextureDetail,
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
@@ -666,7 +717,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.",
+        about: "Switches to the character's view on foot and while driving. F7 toggles it by default. Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
@@ -856,10 +907,30 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "first_person_key",
+        page: Page::Picture,
+        label: "First-person key",
+        about: "Off frees F7 for another action. The performance overlay takes priority when assigned to F7.",
+        target: Target::PanelKey("f7"),
+        choices: &[c("f7", 118.0), c("off", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "panel_key",
+        page: Page::Picture,
+        label: "Performance overlay key",
+        about: "Cycle Off, Simple and Full. This key overrides other actions. Choose Off to disable the shortcut.",
+        target: Target::PanelKey("f9"),
+        choices: PANEL_KEYS,
+        when: When::Now,
+        env: Some("LARP_PANEL_KEY"),
+    },
+    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
-        about: "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+        about: "Resize the performance overlay and its text. Large sizes shrink to fit the screen.",
         target: Target::PanelScale,
         choices: PANEL_SCALES,
         when: When::Now,
@@ -868,8 +939,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "panel_side",
         page: Page::Picture,
-        label: "F9 panel side",
-        about: "Put the F9 performance overlay in the top right (the default) or the top left corner of the screen.",
+        label: "Performance overlay side",
+        about: "Put the performance overlay in the top right (the default) or the top left corner of the screen.",
         target: Target::PanelSide,
         choices: PANEL_SIDES,
         when: When::Now,
@@ -1062,6 +1133,29 @@ mod tests {
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
         let choices: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
         assert_eq!(choices, [("left", 0.0), ("right", 1.0)]);
+    }
+
+    #[test]
+    fn native_shortcuts_keep_the_original_choices_and_aliases() {
+        for (key, usual, count) in [("panel_key", "f9", 20), ("first_person_key", "f7", 2)] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.target.layer_default(), Some(usual));
+            assert_eq!((def.page, def.when, def.choices.len()), (Page::Picture, When::Now, count));
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+            for (i, c) in def.choices.iter().enumerate() {
+                assert_eq!(def.choice_index(&c.text.to_uppercase()), Some(i));
+                assert_eq!(def.choice_index(&c.value.to_string()), Some(i));
+            }
+            for invalid in ["f10", "121", "on", "1", "invalid"] {
+                assert_eq!(def.choice_index(invalid), None);
+            }
+            assert_eq!(def.choice_index("disabled"), def.choice_index("off"));
+        }
+        let panel = SETTINGS.iter().find(|s| s.key == "panel_key").unwrap();
+        for (alias, vk) in [("PgUp", 0x21), ("Page Down", 0x22), ("Ins", 0x2d), ("PrtSc", 0x2c), ("ScrLk", 0x91), ("None", 0)] {
+            assert_eq!(panel.choices[panel.choice_index(alias).unwrap()].value as u8, vk);
+        }
     }
 
     #[test]

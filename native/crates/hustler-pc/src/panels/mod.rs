@@ -1,6 +1,7 @@
+// VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 // VODKA Continued, 2026-12-26. Refresh frame generation status while its setting is selected.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
-//! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9) and the player's settings (F10).
+//! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9 by default) and the player's settings (F10).
 //!
 //! A thread of its own has them. It hears the keys from the window, reads the pads while the menu is open, does what the player wants, and paints a
 //! panel anew when something on it has changed. The renderer asks with every picture what lies over it: a look at one number as long as nothing does.
@@ -116,16 +117,28 @@ enum For {
 
 /// ... with the menu `open` or not.
 fn meant(message: u32, wparam: usize, lparam: isize, open: bool) -> For {
+    route(message, wparam, lparam, open, mnk::panel_key(), open && mnk::capturing_rebind())
+}
+
+fn route(message: u32, wparam: usize, lparam: isize, open: bool, panel: u8, capturing: bool) -> For {
     const ALT: isize = 1 << 29;
     const F4: usize = 0x73;
-    const F9: usize = 0x78;
     const F10: usize = 0x79;
+    const PRINT_SCREEN: usize = 0x2c;
+    // Page Up and Page Down turn pages in the open menu. Let rebind capture
+    // explain a reserved key instead of accidentally changing the overlay.
+    let figures = panel != 0 && wparam == usize::from(panel) && !(open && (capturing || matches!(panel, 0x21 | 0x22)));
     match (wparam, message) {
-        (F9 | F10, WM_KEYUP | WM_SYSKEYUP) => For::Nobody,
-        (F9, WM_KEYDOWN | WM_SYSKEYDOWN) => For::Figures,
-        (F10, WM_KEYDOWN | WM_SYSKEYDOWN) => For::Opening,
-        // (Windows closes the window for it, and that ends the game.)
         (F4, WM_SYSKEYDOWN) if lparam & ALT != 0 => For::Windows,
+        (F10, WM_KEYUP | WM_SYSKEYUP) => For::Nobody,
+        (F10, WM_KEYDOWN | WM_SYSKEYDOWN) => For::Opening,
+        // Windows may deliver Print Screen only on release. Handle it once even when both arrive.
+        (PRINT_SCREEN, WM_KEYDOWN | WM_SYSKEYDOWN) if panel as usize == PRINT_SCREEN => For::Nobody,
+        (PRINT_SCREEN, WM_KEYUP | WM_SYSKEYUP) if panel as usize == PRINT_SCREEN => {
+            if open && capturing { For::Menu } else { For::Figures }
+        }
+        (_, WM_KEYUP | WM_SYSKEYUP) if figures => For::Nobody,
+        (_, WM_KEYDOWN | WM_SYSKEYDOWN) if figures => For::Figures,
         (_, WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR) if open => For::Nobody,
         (_, WM_KEYDOWN | WM_SYSKEYDOWN) if open => For::Menu,
         _ => For::Windows,
@@ -138,7 +151,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     if THREAD.get().is_none() {
         return false;
     }
-    let again = lparam & STILL_DOWN != 0;
+    let again = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & STILL_DOWN != 0;
     match meant(message, wparam, lparam, open()) {
         For::Windows => return false,
         For::Figures if !again => {
@@ -475,6 +488,30 @@ fn done(menu: &mut Menu, act: Act) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_key_respects_windows_navigation_capture_and_off() {
+        let route_key = |key, open, capture| route(WM_KEYDOWN, key as usize, 0, open, key, capture);
+        for vk in [0x21, 0x22, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x91] {
+            assert_eq!(route_key(vk, false, false), For::Figures);
+            assert_eq!(route_key(vk, true, true), For::Menu);
+        }
+        for vk in [0x21, 0x22] {
+            assert_eq!(route_key(vk, true, false), For::Menu);
+        }
+        assert_eq!(route(WM_SYSKEYDOWN, 0x73, 1 << 29, true, 0x73, false), For::Windows);
+        assert_eq!(route(WM_KEYDOWN, 0x78, 0, false, 0, false), For::Windows);
+        assert_eq!(route(WM_KEYDOWN, 0x78, 0, false, 0x70, false), For::Windows);
+        assert_eq!(route(WM_SYSKEYDOWN, 0x79, 0, false, 0, false), For::Opening);
+        assert_eq!(route(WM_CHAR, 0x70, 0, false, 0x70, false), For::Windows);
+        assert_eq!(route_key(0x2c, false, false), For::Nobody);
+        // Rebind must still be listening at release, even when there was a down.
+        for (down, up) in [(WM_KEYDOWN, WM_KEYUP), (WM_SYSKEYDOWN, WM_SYSKEYUP)] {
+            assert_eq!(route(down, 0x2c, 0, true, 0x2c, true), For::Nobody);
+            assert_eq!(route(up, 0x2c, 1 << 30, true, 0x2c, true), For::Menu);
+        }
+        assert_eq!(route(WM_KEYUP, 0x2c, 1 << 30, false, 0x2c, false), For::Figures);
+    }
 
     #[test]
     fn keys_go_to_the_menu_only_while_it_is_open() {

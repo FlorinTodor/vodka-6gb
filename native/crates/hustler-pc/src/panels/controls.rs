@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! Keys and mouse on the menu: what `bindings.ini` says, each as an [`Item`], and what a change does to it (the input's own functions write the file
 //! and go by it from the next frame on).
 use hustler_input::AutoCenterMode;
@@ -123,7 +124,13 @@ pub(super) fn leaf() -> Leaf {
         items.extend(CONTROLS.iter().map(|c| {
             let (of, at) = (c.now)();
             let when = (c.key == "Prompts").then_some("From the next start on.");
-            Item { key: c.key, label: c.label, about: c.about.into(), when, is: Is::One { of, at } }
+            let about = match (c.key, mnk::panel_key()) {
+                ("KeyboardDriving", 0x74) | ("VehicleAutoCenter", 0x77) => {
+                    format!("{} The overlay currently takes this key.", c.about)
+                }
+                _ => c.about.into(),
+            };
+            Item { key: c.key, label: c.label, about, when, is: Is::One { of, at } }
         }));
         items.extend(mnk::CONTROLS.iter().map(|m| {
             let about = format!("{} (Usually: {}.)", m.about, m.default_text);

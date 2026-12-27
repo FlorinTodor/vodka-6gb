@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! What the player set (`docs/PC_SYSTEM.md`, "Settings"): `settings.ini` beside the saves, and what comes of it.
 //!
@@ -86,9 +87,7 @@ fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default") {
         return Some(None);
     }
-    let by_text = of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text));
-    let by_number = || text.parse::<f64>().ok().and_then(|n| of.choices.iter().position(|c| (c.value - n).abs() < 1e-4));
-    by_text.or_else(by_number).map(Some)
+    of.choice_index(text).map(Some)
 }
 
 /// A part of the whole: "75%", "0.75".
@@ -108,6 +107,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::PanelKey(_) => of.choice_index(text).map(|i| of.choices[i].value),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -280,6 +280,14 @@ fn tell(o: &Opt) {
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
+        Target::PanelKey(default) => {
+            let vk = value.unwrap_or_else(|| o.def.choices[o.def.choice_index(default).unwrap()].value) as u8;
+            match o.def.key {
+                "panel_key" => hustler_input::mnk::set_panel_key(vk),
+                "first_person_key" => hustler_input::mnk::set_first_person_key(vk),
+                _ => unreachable!(),
+            }
+        }
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
@@ -429,6 +437,12 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     }
     if pick.is_some_and(|i| i >= o.def.choices.len()) {
         return Err("it has no such choice".into());
+    }
+    if let Target::PanelKey(default) = o.def.target {
+        let selected = |p: Option<usize>| o.def.choices[p.unwrap_or_else(|| o.def.choice_index(default).unwrap())].value as u8;
+        if selected(o.pick) != selected(pick) {
+            hustler_input::mnk::check_shortcut(selected(pick))?;
+        }
     }
     o.pick = pick;
     let def = o.def;
@@ -739,6 +753,34 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn shortcut_values_survive_round_trips_and_reject_reserved_or_invalid_keys() {
+        for key in ["panel_key", "first_person_key"] {
+            let def = setting(key);
+            assert!(!idle(def));
+            let mut file = file::File::parse(&format!("[picture]\n{key} = default ; keep\nother = kept\n"));
+            for (i, c) in def.choices.iter().enumerate() {
+                file.set(key, c.text, def.page);
+                let saved = file.text();
+                assert!(saved.contains(" ; keep\nother = kept"));
+                let mut all = opts(&saved);
+                assert_eq!(opt(&mut all, key).pick, Some(i));
+                assert_eq!(meant(def, c.text), Some(c.value));
+            }
+            assert_eq!(choice(def, "default"), Some(None));
+            for bad in ["1", "yes", "on", "121", "f10"] {
+                assert_eq!(meant(def, bad), None);
+            }
+        }
+        let mut all = opts("panel_key = PgUp\npanel_key = f10\nfirst_person_key = disabled\n");
+        let panel = opt(&mut all, "panel_key");
+        panel.env = meant(panel.def, "print screen");
+        assert_eq!(panel.value(), Some(44.0));
+        panel.env = None;
+        assert_eq!(panel.value(), Some(33.0));
+        assert_eq!(opt(&mut all, "first_person_key").value(), Some(0.0));
     }
 
     #[test]

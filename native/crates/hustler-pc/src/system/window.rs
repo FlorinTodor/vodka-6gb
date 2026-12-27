@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! The game's window (docs/PC_SYSTEM.md, "The window"): an ordinary one, or one that covers the screen it is on.
 //!
 //! The engine makes one window as it starts and asks Windows for its messages once a frame, on the same thread; its own procedure only hands them
@@ -318,8 +319,6 @@ enum Wish {
 
 /// In what comes with a key: it was down already.
 const STILL_DOWN: isize = 1 << 30;
-/// The key for looking through the eyes of the person played.
-const F7: usize = 0x76;
 /// The name of a timer.
 const HELD: usize = 0x850;
 
@@ -368,7 +367,7 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
     if crate::panels::message(message, wparam, lparam) {
         return Some(0);
     }
-    if message == WM_KEYDOWN && wparam == F7 && lparam & STILL_DOWN == 0 {
+    if message == WM_KEYDOWN && wparam != 0 && wparam == usize::from(hustler_input::mnk::first_person_key()) && lparam & STILL_DOWN == 0 {
         crate::settings::change_first_person();
     }
     if let Some(answer) = MESSAGES.get().and_then(|messages| messages(window, message, wparam, lparam)) {

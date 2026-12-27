@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
 //! Mouse and keyboard as a pad, from `bindings.ini` (`LARP_MNK_BINDINGS`,
 //! the file's path; unset or a file that does not read: off). Ported from
 //! Darner's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
@@ -38,6 +39,70 @@ static REBIND_CAPTURING: AtomicBool = AtomicBool::new(false);
 static REBIND_MOUSE_VK: AtomicU8 = AtomicU8::new(0);
 /// Monotonic revision incremented on every live edit to `bindings.ini`.
 static CONFIG_REV: AtomicU64 = AtomicU64::new(1);
+
+static PANEL_KEY: AtomicU8 = AtomicU8::new(0x78);
+static FIRST_PERSON_KEY: AtomicU8 = AtomicU8::new(0x76);
+
+pub fn panel_key() -> u8 {
+    PANEL_KEY.load(Acquire)
+}
+
+pub fn first_person_key() -> u8 {
+    FIRST_PERSON_KEY.load(Acquire)
+}
+
+pub fn set_panel_key(vk: u8) {
+    set_shortcut(&PANEL_KEY, vk);
+}
+
+pub fn set_first_person_key(vk: u8) {
+    set_shortcut(&FIRST_PERSON_KEY, vk);
+}
+
+// Adapted from skuzadev's flight reservation refresh in VODKA Continued (274bf1a8).
+// A shortcut edit must not start mouse input, rewrite bindings or race a file reload.
+fn set_shortcut(key: &AtomicU8, vk: u8) {
+    let old = key.swap(vk, std::sync::atomic::Ordering::AcqRel);
+    if old == vk {
+        return;
+    }
+    keys::forget([old, vk].into_iter().collect());
+    let Some(Some(live)) = STORE.get() else { return };
+    let _writer = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
+    let mut snapshot = live.bindings.lock().unwrap_or_else(|e| e.into_inner());
+    let next = FlightControls::resolve(&snapshot);
+    Arc::make_mut(&mut snapshot).flight = next;
+    CONFIG_REV.fetch_add(1, Release);
+}
+
+fn occupied_except_horn(b: &Bindings, key: u8) -> bool {
+    b.buttons.iter().any(|&(vk, _)| vk == key)
+        || b.axes.iter().any(|axis| axis.contains(&key))
+        || b.sprint.contains(&key)
+        || b.focus.contains(&key)
+        || [
+            b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear, b.right_stick_mouse,
+            b.native_actions.headlights, b.native_actions.quick_throw, b.native_actions.switch_shoulder,
+            b.native_actions.dive, b.native_actions.vehicle_aim,
+        ].contains(&key)
+}
+
+/// Refuse a new live shortcut that would hide an existing game control.
+/// Files with a pre-existing conflict keep both values. The shortcut wins.
+pub fn check_shortcut(vk: u8) -> Result<(), String> {
+    if vk == 0 {
+        return Ok(());
+    }
+    let Some(b) = load_bindings().filter(|b| b.enabled) else { return Ok(()) };
+    if vk == b.horn || occupied_except_horn(&b, vk) {
+        return Err(format!("{} is bound in Keys and mouse. Change that binding first.", vk_name(vk)));
+    }
+    Ok(())
+}
+
+pub fn capturing_rebind() -> bool {
+    REBIND_CAPTURING.load(Acquire)
+}
 
 pub fn set_capturing_rebind(on: bool) {
     REBIND_CAPTURING.store(on, Release);
@@ -466,6 +531,7 @@ fn is_unbound(input: &str) -> bool {
     matches!(input.trim().to_ascii_lowercase().as_str(), "" | "none" | "unbound" | "off")
 }
 
+#[derive(Clone)]
 struct Bindings {
     enabled: bool,
     buttons: Vec<(u8, u32)>,
@@ -506,7 +572,7 @@ struct Bindings {
 
 /// Resolve collisions once per bindings revision. Keep the original lists for
 /// a panel, including alternates that may become available after another edit.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FlightControls {
     pitch: [Vec<u8>; 2],
     gear: u8,
@@ -519,7 +585,7 @@ impl FlightControls {
     fn resolve(b: &Bindings) -> Self {
         let overlaps = |a, b| key_sides(a).iter().any(|side| key_sides(b).contains(side));
         let occupied = |vk| {
-            // F5–F10 and the sensitivity brackets run before gameplay sampling
+            // Program shortcuts and the sensitivity brackets run before gameplay sampling
             // or change modes. They cannot supply a reliable flight control.
             if keys::is_the_programs(vk) || matches!(vk, 0xDB | 0xDD) {
                 return true;
@@ -1114,31 +1180,21 @@ fn decode_bindings(file: &str) -> Decoded {
         | if b.axes[0].is_empty() { 0 } else { LT }
         | if b.axes[1].is_empty() { 0 } else { RT };
     b.flight = FlightControls::resolve(&b);
-    let occupied = |key| {
-        b.buttons.iter().any(|&(vk, _)| vk == key)
-            || b.axes.iter().any(|axis| axis.contains(&key))
-            || b.sprint.contains(&key)
-            || b.focus.contains(&key)
-            || [
-                b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear, b.right_stick_mouse,
-                b.native_actions.headlights, b.native_actions.quick_throw, b.native_actions.switch_shoulder,
-                b.native_actions.dive, b.native_actions.vehicle_aim,
-            ].contains(&key)
-    };
     // Older files do not declare Horn. Never take N from another action
     // (especially Y, which exits the vehicle). Honour an explicit choice.
-    if !horn_explicit && occupied(b'N') {
+    if !horn_explicit && occupied_except_horn(&b, b'N') {
         b.horn = 0;
     }
     // Leave explicitly disabled triggers and custom bindings alone.
     let light_key = |axis: usize, key| {
-        if b.axes[axis].is_empty() || key == b.horn || occupied(key) { 0 } else { key }
+        if b.axes[axis].is_empty() || key == b.horn || occupied_except_horn(&b, key) { 0 } else { key }
     };
-    b.light_triggers = [light_key(0, b'U'), light_key(1, b'O')];
+    let light_triggers = [light_key(0, b'U'), light_key(1, b'O')];
     b.trigger_trim = [
         [light_key(0, b'7'), light_key(0, b'8')],
         [light_key(1, b'9'), light_key(1, b'0')],
     ];
+    b.light_triggers = light_triggers;
     // Lean and horn consume keys on both seats. Boats keep the land
     // handbrake key (normally Space for X). Only substitute a filtered
     // cap on a boat if the usual first key really is taken there.
@@ -1248,8 +1304,9 @@ fn controller_prompts(b: &Bindings) -> PromptMode {
     }
 }
 
+static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
+
 fn store() -> Option<&'static LiveStore> {
-    static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
             if std::env::var("LARP_MNK")
@@ -1538,8 +1595,15 @@ pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let Some(b) = load_bindings() else {
         return Vec::new();
     };
-    larp_game::prompts::use_driving_keys(driving_keys_of(&b));
-    bound_keys_of(&b)
+    // The title caches these labels at startup. Skip any binding already
+    // shadowed by an active shortcut, keeping usable alternates in order.
+    let mut driving = driving_keys_of(&b);
+    let mut foot = bound_keys_of(&b);
+    for (_, list) in driving.iter_mut().chain(&mut foot) {
+        list.retain(|&vk| !keys::shortcut(vk));
+    }
+    larp_game::prompts::use_driving_keys(driving);
+    foot
 }
 
 fn on_foot_layout(b: &Bindings, layout: PadLayout) -> PadLayout {
@@ -1775,15 +1839,16 @@ pub fn format_binding(control_key: &str) -> String {
     let Some(b) = load_bindings() else {
         return "(off)".to_owned();
     };
+    let label = |vk| if keys::shortcut(vk) { format!("{} (shortcut)", vk_name(vk)) } else { vk_name(vk) };
     let fmt_list = |vks: &[u8]| -> String {
         if vks.is_empty() {
             "(unbound)".to_owned()
         } else {
-            vks.iter().copied().map(vk_name).collect::<Vec<_>>().join(", ")
+            vks.iter().copied().map(label).collect::<Vec<_>>().join(", ")
         }
     };
     let fmt_one = |vk: u8| -> String {
-        if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
+        if vk == 0 { "(unbound)".to_owned() } else { label(vk) }
     };
     if control_key.eq_ignore_ascii_case("Sprint") {
         return fmt_list(&b.sprint);
@@ -1837,7 +1902,7 @@ pub fn format_binding(control_key: &str) -> String {
 /// Gives an action another key, or none. The program's own keys are refused.
 pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String> {
     if let Some(vk) = vk.filter(|&vk| keys::is_the_programs(vk)) {
-        return Err(format!("{} does something else already, as F5 to F10 all do.", vk_name(vk)));
+        return Err(format!("{} is already used by a shortcut.", vk_name(vk)));
     }
     let aliases = CONTROLS
         .iter()
@@ -3045,6 +3110,33 @@ mod tests {
         None
     }
 
+    #[test]
+    fn live_shortcuts_keep_the_file_and_refresh_flight_keys() {
+        let this = concat!(module_path!(), "::live_shortcuts_keep_the_file_and_refresh_flight_keys");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        set_panel_key(0);
+        set_first_person_key(0);
+        set_binding("AircraftPitchForward", Some(0x78)).unwrap();
+        set_binding("AircraftPitchBack", Some(0x62)).unwrap();
+        set_binding("Horn", Some(0x76)).unwrap();
+        assert!(check_shortcut(0x78).is_err() && check_shortcut(0x76).is_err());
+        assert!(check_shortcut(0).is_ok());
+        let before = std::fs::read(&path).unwrap();
+        let pitch = || load_bindings().unwrap().flight.pitch[0].clone();
+        assert_eq!(pitch(), [0x78]);
+        set_panel_key(0x78);
+        assert!(pitch().is_empty());
+        assert!(set_binding("Horn", Some(0x78)).is_err());
+        assert!(format_binding("AircraftPitchForward").contains("shortcut"));
+        set_panel_key(0x74);
+        assert!(keys::shortcut(0x74) && !keys::shortcut(0x78));
+        set_panel_key(0x70);
+        assert!(!keys::shortcut(0x74));
+        assert_eq!(pitch(), [0x78]);
+        assert!(set_binding("Horn", Some(0x70)).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
     /// Nobody can read the player's file when the game starts: it is played with the usual keys, nothing is written to it, and it counts as soon as it
     /// can be read. Then one of its lines is wrong: the others count, and can be changed.
     #[test]
@@ -3084,7 +3176,7 @@ mod tests {
         // The program's own keys are for nothing else, and what was there stays.
         for vk in 0x74..=0x79 {
             let why = set_binding("Horn", Some(vk)).unwrap_err();
-            assert!(why.starts_with(&vk_name(vk)) && why.contains("F5 to F10"), "{why}");
+            assert!(why.starts_with(&vk_name(vk)) && why.contains("shortcut"), "{why}");
         }
         assert_eq!((load_bindings().unwrap().horn, std::fs::read_to_string(&ini).unwrap()), (b'Q', mine.clone()));
         for vk in [0x73, 0x7A] {

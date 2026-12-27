@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port skuzadev's vehicle wheel triggers (9339e184).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Port the Nitro hold and driving key hints
 // from ClemEsBot1 (52887e01, dc9110ec). Reserve the key across input paths.
@@ -2709,9 +2710,9 @@ fn eval_pad_at(
 
     if driving {
         // W / S are gas / brake, Shift / Ctrl lean (left stick Y).
-        // VehicleAim is handled separately from the brake. Cinematic cameras
-        // keep the original triggers for the speed prompts.
-        if cinematic {
+        // Speed prompts and radial categories read literal LT/RT. Keep W/S
+        // available without sending a mouse click as vehicle fire.
+        if cinematic || radial_wheel {
             buttons |= vehicle_actions;
             left_trigger = left_trigger.max(move_down);
             right_trigger = right_trigger.max(move_up);
@@ -2723,10 +2724,10 @@ fn eval_pad_at(
             });
             let gas = b.axes[1].iter().copied().any(|vk| !is_mouse_button(vk) && vehicle_held(vk));
             let firing = b.axes[1].iter().copied().any(|vk| is_mouse_button(vk) && vehicle_held(vk));
-            if !radial_wheel && firing {
+            if firing {
                 vehicle_actions |= RIGHT_SHOULDER;
             }
-            // Keep explicit pad keys in other contexts (radial / quick nav).
+            // Keep explicit pad keys during Quick Navigation.
             if driving_shortcuts {
                 vehicle_actions |= buttons & (Y | RIGHT_SHOULDER);
                 buttons &= !(Y | RIGHT_SHOULDER);
@@ -4833,12 +4834,43 @@ mod tests {
                 assert_eq!((wheel.buttons, wheel.left_y, wheel.right_trigger), (button, 0.0, 1.0));
                 assert_eq!(sample(seat, false, UiMode::Menu, &[vk]).buttons, button);
             }
-            let released = sample(seat, true, UiMode::None, &[b'N', 1]);
-            assert_eq!((released.buttons, released.right_trigger), (0, 0.0));
+            for (held, lt, rt) in [
+                (&[b'N', 1][..], 0.0, 1.0),
+                (&[2][..], 1.0, 0.0),
+                (&[1, 2][..], 1.0, 1.0),
+                (&[b'S', 1][..], 1.0, 1.0),
+                (&[b'W', 2][..], 1.0, 1.0),
+                (&[][..], 0.0, 0.0),
+            ] {
+                let wheel = sample(seat, true, UiMode::None, held);
+                assert_eq!((wheel.buttons, wheel.left_trigger, wheel.right_trigger), (0, lt, rt));
+            }
+            let aim = sample(seat, false, UiMode::None, &[2]);
+            assert_eq!((aim.buttons, aim.left_trigger, aim.right_trigger), (0, 0.0, 0.0));
             let driving = sample(seat, false, UiMode::None, &[b'N', 1, 0xA0, 0x20]);
             let space = if seat == Seat::Driver { A } else { X };
             assert_eq!(driving.buttons, LEFT_STICK | RIGHT_SHOULDER | space);
             assert_eq!(driving.left_y, 1.0);
+        }
+    }
+
+    #[test]
+    fn vehicle_radial_triggers_follow_bindings_without_native_actions() {
+        let b = parse("NativeActions = 0\nGasRiseMs = 700\nMoveUp = W\nLT = Mouse4\nRT = Mouse5").unwrap();
+        for seat in [Seat::Driver, Seat::BoatDriver] {
+            for (down, lt, rt) in [
+                (&[1, 2][..], 0.0, 0.0),
+                (&[5][..], 1.0, 0.0),
+                (&[6][..], 0.0, 1.0),
+                (&[5, b'W'][..], 1.0, 1.0),
+            ] {
+                let keys = ks(down);
+                let pad = eval_pad(
+                    &b, |vk| key_held(keys, vk), keys, seat, false, true, UiMode::None,
+                    PadState::default(), 0, [0.0; 2], GameplayControls::default(),
+                );
+                assert_eq!((pad.buttons, pad.left_trigger, pad.right_trigger), (0, lt, rt));
+            }
         }
     }
 
@@ -5205,7 +5237,7 @@ mod tests {
             &b, |vk| vk == 1, Keys::default(), Seat::Driver, false, true,
             UiMode::None, PadState::default(), 0, [0.0; 2], GameplayControls::default(),
         );
-        assert_eq!(wheel.buttons, 0);
+        assert_eq!((wheel.buttons, wheel.right_trigger), (0, 1.0));
 
         // Cinematic Camera: Space yields back to X (Auto Drive), LMB/RMB stay RT/LT.
         let cin = eval_pad(

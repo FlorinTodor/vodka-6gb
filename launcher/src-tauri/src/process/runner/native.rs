@@ -62,12 +62,12 @@ fn emit_native(app: &AppHandle, status: &Status) {
 // The active profile is already saved under the settings gate. Read only
 // its title settings, never inactive profiles, arbitrary variables or an
 // alternative native data directory. No file is created for missing settings.
-fn shortcut_defaults(data: &Path) -> [u8; 3] {
+fn profile_defaults(data: &Path) -> ([u8; 3], u8) {
     if !data.is_absolute() {
-        return [UNSET; 3];
+        return ([UNSET; 3], UNSET);
     }
     let values = settings::load(data).unwrap_or_default();
-    KEYS.map(|key| {
+    let choice = |key: &str| {
         let Some(value) = values.get(key) else {
             return UNSET;
         };
@@ -76,7 +76,8 @@ fn shortcut_defaults(data: &Path) -> [u8; 3] {
         };
         def.choice_index(value)
             .map_or(UNSET, |i| def.choices[i].value as u8)
-    })
+    };
+    (KEYS.map(choice), choice("perf_overlay"))
 }
 
 fn menu_label(vk: u8) -> Option<String> {
@@ -110,7 +111,7 @@ impl Runner {
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         let (id, stop) = stop_event()?;
-        let defaults = shortcut_defaults(&saved.paths.data_dir);
+        let defaults = profile_defaults(&saved.paths.data_dir);
         let shortcuts = Channel::connect(&id, Some(defaults)).ok();
         let mut cmd = play_command(&helper, &saved, &id);
         cmd.current_dir(helper.parent().unwrap())
@@ -154,19 +155,29 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let path = settings::path(dir);
-        assert_eq!(shortcut_defaults(dir), [UNSET; 3]);
+        assert_eq!(profile_defaults(dir), ([UNSET; 3], UNSET));
         assert!(!path.parent().unwrap().exists());
         std::fs::create_dir(path.parent().unwrap()).unwrap();
-        let ini = "menu_key = F2\npanel_key = PgUp\nfirst_person_key = Disabled\n";
+        let ini =
+            "menu_key = F2\npanel_key = PgUp\nfirst_person_key = Disabled\nperf_overlay = Simple\n";
         std::fs::write(&path, ini).unwrap();
-        assert_eq!(shortcut_defaults(dir), [0x71, 0x21, 0]);
+        assert_eq!(profile_defaults(dir), ([0x71, 0x21, 0], 1));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
         std::fs::write(
             &path,
             "menu_key = F5\npanel_key = f10\nfirst_person_key = default\n",
         )
         .unwrap();
-        assert_eq!(shortcut_defaults(dir), [UNSET; 3]);
+        assert_eq!(profile_defaults(dir), ([UNSET; 3], UNSET));
+        for (mode, expected) in [
+            ("off", 0),
+            ("full", 2),
+            ("default", UNSET),
+            ("broken", UNSET),
+        ] {
+            std::fs::write(&path, format!("perf_overlay = {mode}\n")).unwrap();
+            assert_eq!(profile_defaults(dir), ([UNSET; 3], expected));
+        }
         for key in [0, 0x74, 0x78, UNSET] {
             assert_eq!(menu_label(key), None);
         }

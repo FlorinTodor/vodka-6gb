@@ -2512,7 +2512,7 @@ export default {
   "Softens the grainy edges of ray-traced lamp shadows. Only with Ray-traced local shadows (rt_local_shadows) on Medium or higher. Costs some GPU time.": "Làm mềm các cạnh sạn của bóng đổ từ đèn dùng dò tia. Chỉ có tác dụng khi bóng cục bộ dò tia (rt_local_shadows) ở mức trung bình trở lên. Tốn thêm thời gian GPU.",
   "Play native (Series X)": "Chơi ở chế độ gốc (Series X)",
   "Native game running": "Trò chơi đang chạy ở chế độ gốc",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut choices override desktop defaults.": "Cần gói Series X đã chuẩn bị. Bản lưu ở chế độ gốc được lưu riêng. Độ phân giải, hạn mức bộ nhớ, bộ nhớ đệm kết cấu và chẩn đoán GPU bật thủ công được giữ lại. Phím tắt trong chế độ gốc được ưu tiên hơn phím mặc định của trình khởi chạy.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "Cần gói Series X đã chuẩn bị. Bản lưu ở chế độ gốc được lưu riêng. Độ phân giải, hạn mức bộ nhớ, bộ nhớ đệm kết cấu và chẩn đoán GPU bật thủ công được giữ lại. Phím tắt và chế độ hiển thị hiệu suất trong chế độ gốc được ưu tiên hơn thiết lập của trình khởi chạy.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Chế độ gốc không hỗ trợ độ phân giải này. Chọn Mặc định hoặc 1920x1080 rồi thử lại.",
   "Native play failed. Check the native play log, package and preparation.": "Chạy chế độ gốc thất bại. Kiểm tra nhật ký chơi ở chế độ gốc, gói và quá trình chuẩn bị.",
 } satisfies Record<string, string>

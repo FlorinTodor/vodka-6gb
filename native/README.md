@@ -44,6 +44,12 @@ In the desktop launcher, save the active profile before **Play native**. Its set
 
 Choose F1 through F4 or F10 for `menu_key`. Alt+F4 still closes the game. If the menu and overlay have the same key at startup, F10 opens settings. Pick different keys in Picture to save the correction. Changes apply immediately. The desktop hint follows the running game when it reports a key. Older packages without this connection keep their own shortcuts.
 
+### Performance overlay
+
+In **Picture**, choose **Performance overlay** or use the overlay shortcut (F9 by default). Cycle between Off, Simple and Full. The game saves the mode in `perf_overlay` in native `settings.ini`. Simple shows compact frame statistics. Full adds the graph and system counters. Changing the shortcut to Off disables the key and leaves the menu available.
+
+Desktop native Play uses the active profile’s mode when the native choice is Default. A direct launch defaults to Off. Cycling to Off keeps the panel hidden on restart even when the desktop default is visible. Selecting Default restores the launch setting. A temporary `LARP_PERF_OVERLAY` override in the runtime never replaces the saved mode. In that case the shortcut cycles for the session only. The native launcher clears inherited overrides.
+
 ### Desktop launch options
 
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.

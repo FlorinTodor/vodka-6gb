@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
-//! One launch, including replacement processes. The desktop seeds three defaults
+// VODKA Continued, 2026-12-27. Append an optional overlay default.
+//! One launch, including replacement processes. The desktop seeds three shortcuts
 //! before spawning the helper. Only the game writes the fourth byte, the live
 //! menu key. No filenames, settings text, user IDs or game logs cross this channel.
 use std::io;
@@ -17,13 +18,20 @@ use windows::core::HSTRING;
 
 pub(crate) const KEYS: [&str; 3] = ["menu_key", "panel_key", "first_person_key"];
 pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
-const SIZE: usize = 4;
+// Keep the original four bytes at the same offsets for older launchers
+// and games. The optional fifth byte holds mode + 1, zero means absent.
+const PREFIX: usize = 4;
+const SIZE: usize = PREFIX + 1;
+
+fn overlay_mode(encoded: u8) -> Option<u8> {
+    encoded.checked_sub(1).filter(|mode| *mode <= 2)
+}
 
 pub(crate) struct Channel(OwnedHandle);
 
 impl Channel {
     /// The launcher creates the mapping first. The game only opens an existing one.
-    pub(crate) fn connect(id: &str, defaults: Option<[u8; 3]>) -> io::Result<Self> {
+    pub(crate) fn connect(id: &str, defaults: Option<([u8; 3], u8)>) -> io::Result<Self> {
         if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -50,8 +58,9 @@ impl Channel {
                 Self(OwnedHandle::from_raw_handle(raw.0))
             }
         };
-        if let Some(defaults) = defaults {
-            channel.with_bytes(|bytes| {
+        if let Some((defaults, mode)) = defaults {
+            channel.with_bytes::<SIZE, _>(|bytes| {
+                bytes[PREFIX].store(if mode <= 2 { mode + 1 } else { 0 }, Ordering::Release);
                 for (slot, value) in bytes.iter().zip(defaults) {
                     slot.store(value, Ordering::Release);
                 }
@@ -61,26 +70,38 @@ impl Channel {
     }
 
     // Map only on launch, a shortcut edit or a visible desktop status refresh.
-    fn with_bytes<T>(&self, f: impl FnOnce(&[AtomicU8; SIZE]) -> T) -> io::Result<T> {
-        // SAFETY: the mapping stays owned throughout the call. The four-byte view is
+    fn with_bytes<const N: usize, T>(&self, f: impl FnOnce(&[AtomicU8; N]) -> T) -> io::Result<T> {
+        // SAFETY: the mapping stays owned throughout the call. The mapped view is
         // aligned for byte atomics. No references escape the closure or survive unmap.
         unsafe {
-            let view = MapViewOfFile(HANDLE(self.0.as_raw_handle()), FILE_MAP_WRITE, 0, 0, SIZE);
+            let view = MapViewOfFile(HANDLE(self.0.as_raw_handle()), FILE_MAP_WRITE, 0, 0, N);
             if view.Value.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let result = f(&*view.Value.cast::<[AtomicU8; SIZE]>());
+            let result = f(&*view.Value.cast::<[AtomicU8; N]>());
             UnmapViewOfFile(view)?;
             Ok(result)
         }
     }
 
-    pub(crate) fn read(&self) -> io::Result<[u8; SIZE]> {
-        self.with_bytes(|bytes| std::array::from_fn(|i| bytes[i].load(Ordering::Acquire)))
+    // An older mapping may reject a larger view or supply a zeroed tail.
+    // Either leaves the four shortcut bytes usable and the mode unset.
+    #[allow(dead_code)] // Only the game reads the desktop default.
+    pub(crate) fn overlay(&self) -> Option<u8> {
+        let byte = self
+            .with_bytes::<SIZE, _>(|bytes| bytes[PREFIX].load(Ordering::Acquire))
+            .ok()?;
+        overlay_mode(byte)
+    }
+
+    pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
+        self.with_bytes::<PREFIX, _>(|bytes| {
+            std::array::from_fn(|i| bytes[i].load(Ordering::Acquire))
+        })
     }
 
     pub(crate) fn report(&self, menu: u8) -> io::Result<()> {
-        self.with_bytes(|bytes| bytes[3].store(menu, Ordering::Release))
+        self.with_bytes::<PREFIX, _>(|bytes| bytes[3].store(menu, Ordering::Release))
     }
 }
 
@@ -90,17 +111,26 @@ mod tests {
     use windows::core::GUID;
 
     #[test]
+    fn missing_and_unknown_overlay_bytes_do_not_override_native_choices() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, UNSET].map(overlay_mode),
+            [None, Some(0), Some(1), Some(2), None, None]
+        );
+    }
+
+    #[test]
     fn shortcut_defaults_survive_a_restart_and_the_hint_is_per_launch() {
         assert!(Channel::connect("bad", None).is_err());
         let id = format!("{:032x}", GUID::new().unwrap().to_u128());
         assert!(Channel::connect(&id, None).is_err());
         let keys = [0x72, UNSET, 0];
-        let desktop = Channel::connect(&id, Some(keys)).unwrap();
-        assert!(Channel::connect(&id, Some([0; 3])).is_err());
+        let desktop = Channel::connect(&id, Some((keys, 2))).unwrap();
+        assert!(Channel::connect(&id, Some(([0; 3], UNSET))).is_err());
         assert_eq!(desktop.read().unwrap(), [0x72, UNSET, 0, 0]);
         for vk in [0x72, 0x79, 0x71] {
             let game = Channel::connect(&id, None).unwrap();
             assert_eq!(game.read().unwrap()[..3], keys);
+            assert_eq!(game.overlay(), Some(2));
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }

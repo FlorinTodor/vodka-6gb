@@ -2342,7 +2342,7 @@ export default {
   "Needs {0} on {1} or higher.": "يتطلب ضبط {0} على {1} أو أعلى.",
   "Play native (Series X)": "تشغيل أصلي (Series X)",
   "Native game running": "اللعبة تعمل بالوضع الأصلي",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut choices override desktop defaults.": "يتطلب حزمة Series X مجهزة. ملفات الحفظ منفصلة. تنتقل إعدادات الدقة وميزانيات الذاكرة وذاكرة التخزين المؤقت للأنسجة وتشخيصات معالج الرسومات المفعّلة يدويًا. لاختصارات الوضع الأصلي أولوية على اختصارات المشغّل.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "يتطلب حزمة Series X مجهزة. ملفات الحفظ منفصلة. تنتقل إعدادات الدقة وميزانيات الذاكرة وذاكرة التخزين المؤقت للأنسجة وتشخيصات معالج الرسومات المفعّلة يدويًا. تُعطى الأولوية لاختصارات الوضع الأصلي وإعداد عرض الأداء فيه على إعدادات المشغّل.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "الدقة غير مدعومة في الوضع الأصلي. اختر الإعداد الافتراضي أو 1920x1080 وأعد المحاولة.",
   "Native play failed. Check the native play log, package and preparation.": "فشل التشغيل الأصلي. تحقق من سجل التشغيل الأصلي والحزمة وتجهيزها.",
 } satisfies Record<string, string>

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Apply desktop shortcut defaults and report the live menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
@@ -32,7 +33,7 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
-    /// Desktop shortcut default for this launch. Never written as a native selection.
+    /// Desktop default for this launch. Never written as a native selection.
     profile: Option<usize>,
     /// What an environment variable says.
     env: Option<f64>,
@@ -123,6 +124,13 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        // The legacy environment switch uses 1 for Full, unlike the INI.
+        Target::PerfOverlay => match word.as_str() {
+            "0" | "off" | "false" | "no" => Some(0.0),
+            "mini" | "small" | "simple" => Some(1.0),
+            "1" | "on" | "true" | "yes" | "full" | "2" => Some(2.0),
+            _ => None,
+        },
         Target::PanelKey(_) => of.choice_index(text).map(|i| of.choices[i].value),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
@@ -297,6 +305,11 @@ pub fn load(path: PathBuf) {
     let mut opts = options(&path, &file);
     let defaults = desktop::keys().and_then(|keys| keys.read().ok()).map_or([UNSET; 3], |[a, b, c, _]| [a, b, c]);
     shortcut_defaults(&mut opts, defaults);
+    if let Some(mode) = desktop::keys().and_then(|keys| keys.overlay())
+        && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfOverlay)
+    {
+        o.profile = o.def.choices.iter().position(|c| c.value == f64::from(mode));
+    }
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
         tracing::info!("settings: set for the program before this one, and nothing here does it yet: {}", not_yet.join(", "));
@@ -334,6 +347,7 @@ fn tell(o: &Opt) {
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
+        Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PanelKey(_) => {
             let vk = o.shortcut(o.pick);
             match o.def.key {
@@ -400,6 +414,36 @@ pub fn output() -> Option<(u32, u32)> {
 fn listed(w: u32, h: u32) -> (u32, u32) {
     let fits = TITLE_SIZES.iter().copied().filter(|&(lw, lh)| lw <= w && lh <= h);
     fits.max_by_key(|&(lw, lh)| u64::from(lw) * u64::from(lh)).unwrap_or((1280, 720))
+}
+
+/// Cycle the effective mode. An environment override lasts only for the
+/// session. Otherwise Off means default unless a desktop default would
+/// turn the panel back on at the next launch.
+fn advance_overlay(o: &mut Opt) -> bool {
+    let next = (o.value().unwrap_or(0.0) as usize + 1) % o.def.choices.len();
+    if let Some(env) = &mut o.env {
+        *env = o.def.choices[next].value;
+        return false;
+    }
+    o.pick = (next != 0 || o.profile.unwrap_or(0) != 0).then_some(next);
+    true
+}
+
+/// Called on the panel thread. Release the settings lock before doing I/O.
+/// A failed write still leaves the live mode in effect for the next press.
+pub(crate) fn cycle_overlay() -> Result<(), String> {
+    let (path, def) = {
+        let mut guard = state();
+        let s = guard.as_mut().ok_or("there are no settings")?;
+        let o = s.opts.iter_mut().find(|o| o.def.target == Target::PerfOverlay).ok_or("no performance overlay")?;
+        let save = advance_overlay(o);
+        tell(o);
+        if !save {
+            return Ok(());
+        }
+        (s.path.clone(), o.def)
+    };
+    keep_chosen(&path, def)
 }
 
 /// Whether the figures of how the game runs are on the left side, and how large they are.
@@ -812,6 +856,56 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn overlay_cycles_restore_at_startup_without_touching_other_lines() {
+        let def = setting("perf_overlay");
+        assert_eq!((def.target.layer_default(), def.page, def.when), (Some("off"), larp_game::settings::Page::Picture, When::Now));
+        assert!(!idle(def) && !def.at_launch() && !def.ini_only() && !def.target.in_block());
+        let text = "[picture]\r\nperf_overlay = simple ; keep\r\nunknown = kept\r\n";
+        let mut file = file::File::parse(text);
+        for (mode, name) in [(2.0, "full"), (0.0, "default"), (1.0, "simple")] {
+            let mut all = opts(&file.text());
+            let o = opt(&mut all, "perf_overlay");
+            assert!(advance_overlay(o));
+            assert_eq!(o.value().unwrap_or(0.0), mode);
+            file.set(def.key, o.pick.map_or("default", |i| def.choices[i].text), def.page);
+            assert_eq!(file.text(), text.replace("simple", name));
+            let mut reopened = opts(&file.text());
+            assert_eq!(opt(&mut reopened, def.key).value().unwrap_or(0.0), mode);
+        }
+    }
+
+    #[test]
+    fn overlay_switch_is_temporary_and_keeps_the_saved_choice() {
+        let mut all = opts("perf_overlay=1\n");
+        let o = opt(&mut all, "perf_overlay");
+        assert_eq!(o.value(), Some(1.0));
+        for (word, value) in [("off", 0.0), ("0", 0.0), ("No", 0.0), ("false", 0.0), (" mini ", 1.0),
+                              ("small", 1.0), ("simple", 1.0), ("1", 2.0), ("full", 2.0), ("2", 2.0), ("yes", 2.0)] {
+            assert_eq!(meant(o.def, word), Some(value));
+        }
+        for word in ["", "3", "broken"] {
+            assert_eq!(meant(o.def, word), None);
+        }
+        o.env = meant(o.def, "1");
+        for next in [0.0, 1.0, 2.0] {
+            assert!(!advance_overlay(o));
+            assert_eq!((o.value(), o.pick), (Some(next), Some(1)));
+        }
+    }
+
+    #[test]
+    fn cycling_off_overrides_a_visible_desktop_default() {
+        let mut all = opts("perf_overlay=default\n");
+        let o = opt(&mut all, "perf_overlay");
+        o.profile = o.def.choice_index("full");
+        assert_eq!(o.usual(), "full");
+        assert!(advance_overlay(o));
+        assert_eq!((o.value(), o.pick), (Some(0.0), Some(0)));
+        o.pick = None;
+        assert_eq!(o.value(), Some(2.0));
     }
 
     #[test]

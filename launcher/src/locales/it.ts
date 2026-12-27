@@ -2342,7 +2342,7 @@ export default {
   "Needs {0} on {1} or higher.": "Richiede {0} su {1} o superiore.",
   "Play native (Series X)": "Gioca in modalità nativa (Series X)",
   "Native game running": "Gioco in modalità nativa",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut choices override desktop defaults.": "Richiede un pacchetto Series X preparato. I salvataggi nativi sono separati. Si applicano risoluzione, limiti di memoria, cache delle texture e diagnostica GPU manuale. Le scorciatoie native hanno la precedenza su quelle del launcher.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "Richiede un pacchetto Series X preparato. I salvataggi nativi sono separati. Si applicano risoluzione, limiti di memoria, cache delle texture e diagnostica GPU manuale. Le scelte native per le scorciatoie e il pannello delle prestazioni hanno la precedenza su quelle del launcher.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Risoluzione non supportata in modalità nativa. Scegli Predefinita o 1920x1080 e riprova.",
   "Native play failed. Check the native play log, package and preparation.": "Avvio nativo non riuscito. Controlla il registro di gioco nativo, il pacchetto e la preparazione.",
 } satisfies Record<string, string>

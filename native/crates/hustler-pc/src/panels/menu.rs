@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Clear only the failed overlay save on a successful retry.
 // VODKA Continued, 2026-12-26. Keep the selected multiplier separate from DLSS-G output.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The player's settings on a panel: where the choice stands, what a key does to it, and how it looks. What comes of a change is not done here:
@@ -73,6 +74,12 @@ pub(super) enum Act {
 const ESCAPE: u8 = 0x1b;
 const DELETE: u8 = 0x2e;
 
+enum Notice {
+    Good,
+    Warning,
+    Failed(&'static str),
+}
+
 pub(super) struct Menu {
     leaves: Vec<Leaf>,
     leaf: usize,
@@ -82,7 +89,7 @@ pub(super) struct Menu {
     changed: Option<Instant>,
     listening: bool,
     /// What there is to say of the last change, and whether it went wrong.
-    said: Option<(String, bool)>,
+    said: Option<(String, Notice)>,
     generation: Option<Generation>,
     next_generation: Option<Instant>,
 }
@@ -119,20 +126,30 @@ impl Menu {
     }
 
     /// How it went with a change.
-    pub(super) fn went(&mut self, key: &str, how: Result<(), String>) {
+    pub(super) fn went(&mut self, key: &'static str, how: Result<(), String>) {
         let label = self.leaves.iter().flat_map(|leaf| &leaf.items).find(|item| item.key == key).map_or("", |item| item.label);
         let here = self.item().filter(|item| item.key == key).map(|item| item.when.unwrap_or_default());
         self.said = match (how, here) {
-            (Err(why), _) => Some((format!("{label}: {why}"), true)),
-            (Ok(()), Some(when)) => Some((format!("Kept. {when}").trim_end().to_owned(), false)),
+            (Err(why), _) => Some((format!("{label}: {why}"), Notice::Failed(key))),
+            (Ok(()), Some(when)) => Some((format!("Kept. {when}").trim_end().to_owned(), Notice::Good)),
             // (The player has gone on already.)
             (Ok(()), None) => return,
         };
     }
 
+    /// The shortcut works on any row. A successful retry clears its own
+    /// warning only. A temporary mode change need not have written anything.
+    pub(super) fn cycled(&mut self, result: Result<(), String>) {
+        match result {
+            Err(why) => self.went("perf_overlay", Err(why)),
+            Ok(()) if matches!(self.said, Some((_, Notice::Failed("perf_overlay")))) => self.said = None,
+            Ok(()) => {}
+        }
+    }
+
     /// Something is wrong that the player should know of.
     pub(super) fn tells(&mut self, wrong: String) {
-        self.said = Some((wrong, true));
+        self.said = Some((wrong, Notice::Warning));
     }
 
     /// The next key is for a control.
@@ -201,7 +218,7 @@ impl Menu {
             Is::Does if what == Do::Enter => Some(Act::Told(key)),
             Is::Fixed { by, .. } => {
                 let said = format!("{by} in the environment says it; it is not changed here.");
-                self.said = Some((said, true));
+                self.said = Some((said, Notice::Warning));
                 None
             }
             Is::Key(_) | Is::Does | Is::Unavailable(_) => None,
@@ -213,7 +230,7 @@ impl Menu {
         self.listening = false;
         let mut acts = vec![Act::Listen(false)];
         match (self.item().map(|item| item.key), vk) {
-            (_, ESCAPE) => self.said = Some(("It stays as it was.".into(), false)),
+            (_, ESCAPE) => self.said = Some(("It stays as it was.".into(), Notice::Good)),
             (Some(key), DELETE) => acts.push(Act::Bind { key, to: None }),
             (Some(key), vk) => acts.push(Act::Bind { key, to: Some(vk) }),
             (None, _) => {}
@@ -287,8 +304,9 @@ impl Menu {
         p.words([MARGIN, y], [INSIDE, 2.9], item.map_or("", |i| &i.about), How::of(TEXT).wrap());
         let y = p.more(1.5);
         let when = || item.and_then(|i| i.when).map(|when| (when.to_owned(), QUIET));
-        let said = self.said.as_ref().map(|(text, wrong)| (text.clone(), if *wrong { BAD } else { GOOD }));
-        if let Some(g) = self.generation.filter(|_| !matches!(self.said, Some((_, true)))) {
+        let wrong = matches!(self.said, Some((_, Notice::Warning | Notice::Failed(_))));
+        let said = self.said.as_ref().map(|(text, _)| (text.clone(), if wrong { BAD } else { GOOD }));
+        if let Some(g) = self.generation.filter(|_| !wrong) {
             let rate = |n: u32| if n == 0 { "--".to_string() } else { format!("{n}x") };
             let accepted = if g.accepted == 0 { "Off".to_string() } else { rate(g.accepted) };
             let kept = if said.is_some() { "Kept.   " } else { "" };
@@ -443,6 +461,24 @@ mod tests {
         assert_eq!(m.act(Do::Left, t), []);
         m.act(Do::LeafAfter, t);
         assert_eq!(m.item().unwrap().key, "a");
+    }
+
+    #[test]
+    fn overlay_retry_clears_its_warning_even_on_another_row() {
+        let rows = || vec![Leaf { name: "Picture", items: vec![one("scale", 3), one("perf_overlay", 4)] }];
+        let mut m = Menu::new(rows());
+        m.cycled(Err("read only".into()));
+        assert!(m.page().text().contains(&"perf_overlay: read only"));
+        m.renew(rows());
+        m.cycled(Ok(()));
+        assert!(m.said.is_none());
+        m.went("scale", Err("disk full".into()));
+        m.cycled(Ok(()));
+        assert!(m.page().text().contains(&"scale: disk full"));
+        m.act(Do::Down, Instant::now());
+        m.went("perf_overlay", Err("writer busy".into()));
+        m.cycled(Ok(()));
+        assert!(m.said.is_none());
     }
 
     #[test]

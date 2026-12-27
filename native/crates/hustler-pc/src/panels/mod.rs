@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Cycle the saved overlay on the panel thread.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 // VODKA Continued, 2026-12-26. Refresh frame generation status while its setting is selected.
@@ -51,6 +52,8 @@ static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
 
 /// What the thread hears of.
 enum Event {
+    /// Process every hotkey press in order, including during a pending menu edit.
+    Cycle,
     /// The menu was opened or closed, there are more or fewer figures, or the picture has another size.
     Changed,
     /// A key went down while the menu is open; again and again as long as it is held.
@@ -74,14 +77,14 @@ pub fn install() {
         Ok(_) => _ = THREAD.set(say),
         Err(e) => tracing::warn!("panels: there are none: {e}"),
     }
-    let begins = std::env::var("LARP_PERF_OVERLAY").unwrap_or_default();
-    let figures = match begins.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => 0,
-        "mini" | "small" | "simple" => 1,
-        _ => 2,
-    };
-    FIGURES.store(figures, Relaxed);
-    if figures > 0 {
+    // Settings are loaded before the worker starts.
+    if FIGURES.load(Relaxed) != 0 {
+        tell(Event::Changed);
+    }
+}
+
+pub(crate) fn set_overlay(mode: u8) {
+    if FIGURES.swap(mode, Relaxed) != mode {
         tell(Event::Changed);
     }
 }
@@ -154,10 +157,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     let again = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & STILL_DOWN != 0;
     match meant(message, wparam, lparam, open()) {
         For::Windows => return false,
-        For::Figures if !again => {
-            FIGURES.store((FIGURES.load(Relaxed) + 1) % 3, Relaxed);
-            tell(Event::Changed);
-        }
+        For::Figures if !again => tell(Event::Cycle),
         For::Opening if !again => {
             OPEN.fetch_xor(true, Relaxed);
             tell(Event::Changed);
@@ -349,8 +349,25 @@ impl Panels {
         let packed = PICTURE.load(Relaxed);
         let picture = [(packed >> 32) as u32, packed as u32];
         let another = std::mem::replace(&mut self.picture, picture) != picture;
-        let figures = FIGURES.load(Relaxed);
         let mut menu_changed = another;
+        if matches!(event, Some(Event::Cycle)) {
+            // Refreshing the menu discards its pending edit. Finish it first,
+            // including a pending overlay selection that this press advances.
+            if let Some(menu) = &mut self.menu
+                && let Some(act) = menu.settle()
+            {
+                done(menu, act);
+            }
+            let result = settings::cycle_overlay();
+            if let Err(why) = &result {
+                tracing::warn!("panels: perf_overlay: {why}");
+            }
+            if let Some(menu) = &mut self.menu {
+                menu.renew(leaves());
+                menu.cycled(result);
+                menu_changed = true;
+            }
+        }
         if open() && self.menu.is_none() {
             let mut menu = Menu::new(leaves());
             if let Some(first) = settings::trouble().or_else(|| mnk::trouble().into_iter().next()) {
@@ -404,6 +421,7 @@ impl Panels {
                 menu_changed |= menu.refresh_generation(now, render::streamline::generation);
             }
         }
+        let figures = FIGURES.load(Relaxed);
         let figures_due = figures > 0 && (another || figures != self.figures || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && figures == self.figures {
             return;

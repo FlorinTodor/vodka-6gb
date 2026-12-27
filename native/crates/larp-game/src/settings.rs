@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 //! The title's graphics settings the layer offers the player (the
@@ -90,6 +91,8 @@ pub enum Target {
     TrafficDensity,
     /// Virtual key name when the player uses the default.
     PanelKey(&'static str),
+    /// Off, compact or detailed performance figures.
+    PerfOverlay,
     /// Performance overlay size relative to the monitor's text scale.
     PanelScale,
     /// Which top corner the performance overlay sits in
@@ -121,7 +124,7 @@ impl Target {
             // (The blur of what is out of focus flickers with programs made from source: `ScreenEffect::by_default`.)
             Target::ScreenEffect(effect) => Some(if effect.by_default() { "on" } else { "off" }),
             Target::DisplayMode => Some("borderless"),
-            Target::VSync | Target::Hdr => Some("off"),
+            Target::VSync | Target::Hdr | Target::PerfOverlay => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelKey(key) => Some(key),
             Target::PanelSide => Some("right"),
@@ -154,6 +157,7 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::PanelSide => false,
         }
@@ -936,6 +940,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: PANEL_KEYS,
         when: When::Now,
         env: Some("LARP_PANEL_KEY"),
+    },
+    Setting {
+        key: "perf_overlay",
+        page: Page::Picture,
+        label: "Performance overlay",
+        about: "Show a compact frame rate display or detailed performance statistics.",
+        target: Target::PerfOverlay,
+        choices: &[c("off", 0.0), c("simple", 1.0), c("full", 2.0)],
+        when: When::Now,
+        env: Some("LARP_PERF_OVERLAY"),
     },
     Setting {
         key: "panel_scale",

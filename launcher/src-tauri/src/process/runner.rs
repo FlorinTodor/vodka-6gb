@@ -502,11 +502,15 @@ impl Runner {
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
             }
         }
+        #[cfg(windows)]
+        let native = native::chosen(config, kind);
+        #[cfg(not(windows))]
+        let native = false;
         let report = self.execute(
             first,
             output,
             kind == Kind::Play && config.launch.auto_minimize,
-            native::chosen(config, kind),
+            native,
         )?;
         if kind == Kind::Profile
             && report.exit.code() == Some(2)
@@ -654,6 +658,7 @@ impl Runner {
                         let _ = window.minimize();
                     }
                 }
+                #[cfg(windows)]
                 if native && output.status.kind == Kind::Play {
                     match native::stage(line) {
                         Some(native::Stage::Preparing) => {

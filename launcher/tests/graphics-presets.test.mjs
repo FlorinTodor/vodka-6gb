@@ -76,7 +76,7 @@ test('the labeled graphics buttons and search results save and restore Custom fo
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality', 'max-quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality', 'max-quality', 'portwatch'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -142,7 +142,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 5)
+    assert.equal(app.graphicsPresets().length, 6)
     for (const [id, mode, draw, density] of [
       ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
       ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
@@ -750,4 +750,55 @@ test('a new installation starts on Quality once, and settings that are there sta
   brought.values = { draw_scale: '70%' }
   await brought.startOnQuality()
   assert.deepEqual([known.writes.length, brought.writes.length], [0, 0])
+})
+
+test('the PortWatch test sets what a report asks for, and the next preset gives everything back', async () => {
+  for (const [arch, upscaler] of [['ampere', 'dlss'], ['rdna3', 'fsr']]) {
+    for (const next of ['quality', 'performance', 'custom']) {
+      const app = fixture(arch)
+      if (next !== 'performance') { // and once without storage
+        const kept = new Map()
+        app.localStorage = { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) }
+      }
+      const before = { frame_generation: '3x', perf_overlay: 'simple', draw_scale: '92%' }
+      Object.assign(app.values, before)
+      Object.assign(app.config.launch, { resolution: '1920x1080', ultrawide: true, rt: 'off' })
+      const launch = { ...app.config.launch }
+      await clickPreset(app, 'portwatch')
+      const { console, resolution, rt, ultrawide } = app.config.launch
+      assert.deepEqual([console, resolution, rt, ultrawide], ['series-x', '3840x2160', 'hardware', false])
+      for (const [key, value] of Object.entries({ upscaler, upscaler_mode: 'quality', frame_generation: 'off', perf_overlay: 'full', crowd_density: '100%', draw_scale: '100%' })) {
+        assert.equal(app.values[key], value, key)
+      }
+      // It has all the Quality tier has, but only one button is lit.
+      assert.deepEqual(Array.from(app.graphicsPresets().filter(app.matchesPreset), item => item.id), ['portwatch'])
+      const html = app.renderGraphicsTop({})
+      assert.match(presetButton(html, 'portwatch'), /aria-checked="true"/)
+      assert.match(html, /data-action="undo-preset"/)
+      // A second click must not remember the test itself.
+      await clickPreset(app, 'portwatch', html)
+      await clickPreset(app, next)
+      assert.deepEqual({ ...app.config.launch }, launch)
+      assert.equal(app.values.frame_generation, '3x')
+      assert.equal(app.values.perf_overlay, 'simple')
+      if (next === 'custom') assert.equal(app.values.draw_scale, '92%')
+      else assert.equal(app.graphicsPresets().find(app.matchesPreset).id, next)
+    }
+    const app = fixture(arch)
+    const [values, launch] = [{ ...app.values }, { ...app.config.launch, resolution: 'default', rt: 'hardware', ultrawide: false }]
+    app.config.launch = { ...launch }
+    app.applyGraphicsPreset('portwatch')
+    app.undoGraphicsPreset()
+    assert.deepEqual({ ...app.config.launch }, launch)
+    assert.deepEqual({ ...app.values }, values)
+  }
+})
+
+test('the PortWatch test keeps XeSS, whose Ultra Quality renders the same size', () => {
+  const app = fixture('rdna3')
+  app.values.upscaler = 'xess'
+  app.applyGraphicsPreset('portwatch')
+  assert.equal(app.values.upscaler, 'xess')
+  assert.equal(app.values.upscaler_mode, 'ultra quality')
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'portwatch')
 })

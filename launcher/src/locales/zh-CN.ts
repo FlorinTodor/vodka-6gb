@@ -314,6 +314,8 @@ export default {
   "Max FPS": "最高 FPS",
   "Max Quality": "最高画质",
   "Full resolution and more distant detail. For high-end cards.": "完整分辨率，远处细节更多。适合高端显卡。",
+  "PortWatch test": "PortWatch 测试",
+  "What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.": "PortWatch 报告的要求：由 1440p 输出 4K，开启光线追踪，不使用帧生成，显示 FPS。适合 12 GB 或以上显存。没有 4K 屏幕时，请先开启 DSR 或 VSR。选择下一个预设时会恢复你的设置。",
   "Highest FPS. Softer image, far fewer people and cars, distant things missing.": "帧数最高。画面较模糊，行人和车辆大幅减少，远处物体不显示。",
   "Recommended for 8 GB": "推荐用于 8 GB 显卡",
   "Recommended for your CPU": "推荐用于您的处理器",

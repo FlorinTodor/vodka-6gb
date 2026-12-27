@@ -300,6 +300,8 @@ export default {
   "Max FPS": "FPS tối đa",
   "Max Quality": "Chất lượng tối đa",
   "Full resolution and more distant detail. For high-end cards.": "Độ phân giải đầy đủ và nhiều chi tiết ở xa hơn. Dành cho card cao cấp.",
+  "PortWatch test": "Bài kiểm tra PortWatch",
+  "What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.": "Những gì báo cáo PortWatch yêu cầu: xuất 4K từ 1440p, bật dò tia, không tạo khung hình, hiển thị FPS. Dành cho VRAM từ 12 GB trở lên. Nếu không có màn hình 4K, hãy bật DSR hoặc VSR trước. Cài đặt của bạn sẽ trở lại khi chọn cấu hình tiếp theo.",
   "Highest FPS. Softer image, far fewer people and cars, distant things missing.": "FPS cao nhất. Hình ảnh kém nét hơn, ít người và xe hơn nhiều, thiếu vật thể ở xa.",
   "Recommended for 8 GB": "Khuyên dùng cho 8 GB",
   "Recommended for your CPU": "Khuyên dùng cho CPU của bạn",

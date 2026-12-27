@@ -315,6 +315,8 @@ export default {
   "Max FPS": "FPS max.",
   "Max Quality": "Qualité max.",
   "Full resolution and more distant detail. For high-end cards.": "Pleine résolution et plus de détails au loin. Pour les cartes haut de gamme.",
+  "PortWatch test": "Test PortWatch",
+  "What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.": "Ce que demande un rapport PortWatch : sortie 4K depuis 1440p, ray tracing activé, sans génération d’images, FPS affichés. Prévu pour 12 Go de VRAM ou plus. Sans écran 4K, activez d’abord DSR ou VSR. Vos réglages reviennent avec le préréglage suivant.",
   "Highest FPS. Softer image, far fewer people and cars, distant things missing.": "FPS maximaux. Image moins nette, beaucoup moins de passants et de voitures, éléments lointains absents.",
   "Recommended for 8 GB": "Recommandé pour 8 Go",
   "Recommended for your CPU": "Recommandé pour votre processeur",

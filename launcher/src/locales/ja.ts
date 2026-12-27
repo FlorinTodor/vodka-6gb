@@ -314,6 +314,8 @@ export default {
   "Max FPS": "最大 FPS",
   "Max Quality": "最高品質",
   "Full resolution and more distant detail. For high-end cards.": "フル解像度で遠くまで細かく表示します。ハイエンド GPU 向けです。",
+  "PortWatch test": "PortWatch テスト",
+  "What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.": "PortWatch のレポートに必要な設定です。1440p から 4K 出力、レイトレーシング オン、フレーム生成なし、FPS 表示。VRAM 12 GB 以上向けです。4K 画面がない場合は、先に DSR か VSR をオンにしてください。次のプリセットを選ぶと元の設定に戻ります。",
   "Highest FPS. Softer image, far fewer people and cars, distant things missing.": "FPS を最優先。画質はやや甘く、人と車が大幅に減り、遠くのものは表示されません。",
   "Recommended for 8 GB": "8 GB におすすめ",
   "Recommended for your CPU": "お使いの CPU におすすめ",

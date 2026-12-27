@@ -89,7 +89,7 @@ export function presetControls(compact: boolean) {
     data-action="graphics-preset" data-profile="custom" aria-checked="${!current && !pending}" tabindex="-1"
     ${restore ? `title="${tx('Restore custom settings')}"` : 'disabled'}><span>${tx('Custom')}</span></button>`
   const group = `<div class="${compact ? 'segmented' : 'looks'}" role="radiogroup" aria-label="${tx('Quality preset')}">${buttons}${custom}</div>`
-  const undo = history?.undo && !history.undo.launch.console
+  const undo = history?.undo && (!history.undo.launch.console || current?.id === 'portwatch')
     ? `<button type="button" class="link-btn" id="undo-preset" data-action="undo-preset"${pending ? ' disabled' : ''}>${tx('Undo')}</button>` : ''
   return { current, group, undo }
 }

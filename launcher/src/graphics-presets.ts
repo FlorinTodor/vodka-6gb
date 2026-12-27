@@ -23,6 +23,14 @@ const profiles = [
     hint: 'Full resolution and more distant detail. For high-end cards.' },
 ]
 
+// What portwatch-vi.xyz/lab asks of a test (read on 2026-12-27): 4K output from
+// 2560x1440, ray tracing on, the upscaler on its Quality mode, no generated frames
+// and a frame rate on the picture. Series X, a full crowd and full distance are ours:
+// the page compares with the Series X and says nothing about lower settings.
+const TEST = 'portwatch'
+const testLaunch = { console: 'series-x', resolution: '3840x2160', ultrawide: false, rt: 'hardware' } satisfies Partial<LaunchOptions>
+const testExtras: Values = { frame_generation: 'off', perf_overlay: 'full' }
+
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0
 // (49973e7, GPL-3.0) and larp-more-better v0.6.3 (GPL-3.0-or-later).
 // Only the console selector owns these detail overrides.
@@ -168,7 +176,7 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
   const pins = presetOverrides()
-  return profiles.map(profile => {
+  const tiers = profiles.map(profile => {
     const settings: Values = {
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
       texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
@@ -176,13 +184,32 @@ export function graphicsPresets() {
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
-    return { ...profile, launch: {}, settings }
+    return { ...profile, launch: {} as Partial<LaunchOptions>, settings }
   })
+  const quality = tiers.find(({ id }) => id === 'quality')!
+  // XeSS names the same share of the output Ultra Quality.
+  const xess = settingValue('upscaler') === 'xess'
+  const settings: Values = { ...quality.settings, ...(xess && { upscaler: 'xess', upscaler_mode: 'ultra quality' }), ...testExtras }
+  for (const key of pins) delete settings[key]
+  return [...tiers, {
+    ...quality, id: TEST, label: 'PortWatch test',
+    hint: 'What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.',
+    launch: { ...testLaunch } as Partial<LaunchOptions>, settings,
+  }]
 }
 
-export function matchesPreset({ settings }: GraphicsPreset): boolean {
-  return !state.hardwarePending &&
+function matches({ launch, settings }: GraphicsPreset): boolean {
+  return Object.entries(launch).every(([key, value]) => state.config.launch[key as keyof LaunchOptions] === value) &&
     Object.entries(settings).every(([key, value]) => settingValue(key) === value)
+}
+
+export function testing(): boolean {
+  return !state.hardwarePending && matches(graphicsPresets().find(({ id }) => id === TEST)!)
+}
+
+/** The test has everything the Quality tier has, and is not that tier. */
+export function matchesPreset(preset: GraphicsPreset & { id?: string }): boolean {
+  return !state.hardwarePending && matches(preset) && (preset.id === TEST || !testing())
 }
 
 /** Where the Performance tier clearly helps and keeps the picture clean: cards of up
@@ -280,6 +307,41 @@ function rememberCustom(undo: GraphicsPreset): void {
   }
 }
 
+// What the test replaced beside a tier's own keys: given back by the next preset, also after a restart.
+const extrasKey = () => mixKey().replace('custom-preset', 'before-test')
+
+function rememberExtras(): void {
+  const key = extrasKey()
+  const snapshot = JSON.stringify(presetUndo({ launch: testLaunch, settings: testExtras }))
+  try {
+    localStorage.setItem(key, snapshot)
+    sessionMixes.delete(key)
+  } catch {
+    sessionMixes.set(key, snapshot) // As for the custom mix.
+  }
+}
+
+function extrasBefore(): GraphicsPreset {
+  const defaults: Partial<LaunchOptions> = state.boot?.defaultLaunch ?? {}
+  const launch: Record<string, unknown> = Object.fromEntries(Object.entries(defaults).filter(([key]) => key in testLaunch))
+  const settings: Values = Object.fromEntries(Object.keys(testExtras).map(key => [key, 'default']))
+  try {
+    const key = extrasKey()
+    const saved = JSON.parse(sessionMixes.get(key) ?? localStorage.getItem(key) ?? 'null')
+    for (const [key, value] of Object.entries(testLaunch)) {
+      if (typeof saved?.launch?.[key] === typeof value) launch[key] = saved.launch[key]
+    }
+    for (const key of Object.keys(settings)) {
+      const value = saved?.settings?.[key]
+      if (typeof value === 'string' && value && !/[\r\n\0]/.test(value)) settings[key] = value
+    }
+  } catch {
+    // Unreadable: the defaults come back.
+  }
+  for (const key of presetOverrides()) delete settings[key]
+  return { launch: launch as Partial<LaunchOptions>, settings }
+}
+
 export function customPreset(): GraphicsPreset | undefined {
   const key = mixKey()
   try {
@@ -310,6 +372,7 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
   const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
   if (state.config.activeProfile === 'Default') forkDefaultProfile()
   if (leavingCustom) rememberCustom(undo)
+  if (tier === TEST) rememberExtras()
   historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
   applyPreset(edit, label)
   views.refreshSettingsViewPreservingFocus()
@@ -341,13 +404,18 @@ export function applyConsoleProfile(id: string): void {
 }
 
 export function applyGraphicsPreset(id: string): void {
+  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
+  const back = testing() ? extrasBefore() : undefined
+  const leaving = (edit: GraphicsPreset): GraphicsPreset => back
+    ? { launch: { ...back.launch, ...edit.launch }, settings: { ...back.settings, ...edit.settings } } : edit
   if (id === 'custom') {
     const saved = customPreset()
-    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(saved, t('Custom'))
+    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(leaving(saved), t('Custom'))
     return
   }
   const preset = graphicsPresets().find(item => item.id === id)
-  if (preset) applyWithUndo(preset, t(preset.label), id)
+  if (!preset || id === TEST && back) return
+  applyWithUndo(leaving(preset), t(preset.label), id)
 }
 
 export function undoGraphicsPreset(): void {

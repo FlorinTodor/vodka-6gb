@@ -314,6 +314,8 @@ export default {
   "Max FPS": "Макс. FPS",
   "Max Quality": "Макс. качество",
   "Full resolution and more distant detail. For high-end cards.": "Полное разрешение и больше деталей вдали. Для мощных видеокарт.",
+  "PortWatch test": "Тест PortWatch",
+  "What a PortWatch report asks for: 4K output from 1440p, ray tracing on, no frame generation, FPS shown. Made for 12 GB VRAM or more. Without a 4K screen, turn on DSR or VSR first. Your settings come back with the next preset.": "Что нужно для отчёта PortWatch: вывод 4K из 1440p, трассировка лучей включена, без генерации кадров, FPS на экране. Для 12 ГБ VRAM и больше. Без экрана 4K сначала включите DSR или VSR. Ваши настройки вернутся со следующим пресетом.",
   "Highest FPS. Softer image, far fewer people and cars, distant things missing.": "Максимум FPS. Менее чёткое изображение, намного меньше людей и машин, дальние объекты пропадают.",
   "Recommended for 8 GB": "Рекомендуется для 8 ГБ",
   "Recommended for your CPU": "Рекомендуется для вашего процессора",

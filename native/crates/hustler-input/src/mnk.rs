@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's dedicated yaw (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Port skuzadev's vehicle wheel triggers (9339e184).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
@@ -448,6 +449,7 @@ pub(crate) struct NativeActionSettings {
     pub switch_shoulder: u8,
     pub dive: u8,
     pub vehicle_aim: u8,
+    pub aircraft_yaw: [u8; 2],
 }
 
 impl NativeActionSettings {
@@ -475,6 +477,7 @@ impl Default for NativeActionSettings {
             switch_shoulder: b'X',
             dive: 0x11, // Ctrl
             vehicle_aim: 2, // Mouse2
+            aircraft_yaw: [0; 2],
         }
     }
 }
@@ -640,7 +643,15 @@ pub(crate) fn pilot_native_actions(
         seat, crate::vehicle::keyboard_driving(), force_on_foot_mode() || manual,
         crate::native_actions::right_stick_context(|| seat),
     );
-    if seat.is_aircraft() { b.flight_for(seat).native(cfg) } else { cfg }
+    if !seat.is_aircraft() {
+        return cfg;
+    }
+    let flight = b.flight_for(seat);
+    let mut cfg = flight.native(cfg);
+    if seat == Seat::AircraftPilot && cfg.enabled {
+        cfg.aircraft_yaw = flight.native_yaw(&b, held);
+    }
+    cfg
 }
 
 fn flag(input: &str) -> Option<bool> {
@@ -684,7 +695,7 @@ struct Bindings {
     /// Saved choice and the part usable after reserving shortcuts and overlays.
     nitro_key: u8,
     nitro: u8,
-    /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
+    /// Aircraft yaw keys (default Q / E), with X / B as the pad fallback.
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
     aircraft_gear: u8,
@@ -813,6 +824,20 @@ impl FlightControls {
             (false, true) => l,
             (false, false) => vk,
         }
+    }
+
+    // Wheel presses live on the virtual pad's own pulse timer. Keep those
+    // layouts on that path, including a wheel-bound Quick Navigation key.
+    fn native_yaw(&self, b: &Bindings, held: impl Fn(u8) -> bool) -> [u8; 2] {
+        let wheel = |vk| matches!(vk, WHEEL_UP | WHEEL_DOWN);
+        if self.yaw.into_iter().any(wheel) || b.buttons.iter().any(|&(vk, bit)| {
+            if bit != DOWN { return false; }
+            let key = self.remaining(vk);
+            key != 0 && (wheel(key) || held(key))
+        }) {
+            return [0; 2];
+        }
+        self.yaw.map(|vk| self.remaining(vk))
     }
 
     fn native(&self, mut cfg: NativeActionSettings) -> NativeActionSettings {
@@ -2541,6 +2566,7 @@ const PAD_SOURCES: [u32; 16] = [
 struct GameplayControls {
     layout: PadLayout,
     shoulder_bound: bool,
+    aircraft_native_yaw: bool,
     blocked_triggers: [bool; 2],
     sprint_tap_release: bool,
 }
@@ -2681,11 +2707,15 @@ fn eval_pad_at(
     if handbrake_active && held(b.handbrake) {
         vehicle_actions |= A;
     }
-    if yaw_left_vk != 0 && other_held(yaw_left_vk) {
-        buttons |= X;
-    }
-    if yaw_right_vk != 0 && other_held(yaw_right_vk) {
-        buttons |= B;
+    // Keep yaw reserved above. Only skip the synthetic X/B, never the
+    // player's own explicit phone buttons or a drone's stock controls.
+    if !gameplay_controls.aircraft_native_yaw || seat != Seat::AircraftPilot {
+        if yaw_left_vk != 0 && other_held(yaw_left_vk) {
+            buttons |= X;
+        }
+        if yaw_right_vk != 0 && other_held(yaw_right_vk) {
+            buttons |= B;
+        }
     }
     if shoot_fallback_vk != 0 && other_held(shoot_fallback_vk) {
         buttons |= RIGHT_SHOULDER;
@@ -3035,6 +3065,9 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     m.triggers.step(now, mode, [aiming, b.axes[1].iter().copied().any(&held)], mode.trim(b, held));
     let on_foot = foot_gameplay && !any_cinematic && !minigame_override && !analog;
     let mut gameplay_controls = GameplayControls::default();
+    gameplay_controls.aircraft_native_yaw = seat == Seat::AircraftPilot && b.native_actions.enabled
+        && crate::native_actions::aircraft_yaw_bound()
+        && b.flight.native_yaw(b, held) != [0; 2];
     // Menus, quick navigation, F5 and physical pads retain their own icons.
     let route_driving = in_world && driving && !radial_wheel && !quick_nav && !any_cinematic;
     let selected = if (on_foot && b.auto_pad_layout) || route_driving {
@@ -5514,6 +5547,38 @@ mod tests {
             assert_eq!((native.quick_throw, native.dive), (0, 0));
             assert_eq!((b.native_actions.quick_throw, b.native_actions.dive), (b'G', 0x11));
         }
+    }
+
+    #[test]
+    fn dedicated_yaw_keeps_phone_buttons_and_pad_fallback() {
+        let b = parse_bindings("AircraftYawLeft = U\nAircraftYawRight = I\nB = Backspace", true).unwrap();
+        assert_eq!(b.flight.native_yaw(&b, |_| false), [b'U', b'I']);
+        let press = |vks: &[u8], seat, ready| {
+            let keys = ks(vks);
+            let controls = GameplayControls { aircraft_native_yaw: ready, ..Default::default() };
+            eval_pad(&b, |vk| key_held(keys, vk), keys, seat, false, false, UiMode::None,
+                PadState::default(), 0, [0.0; 2], controls).buttons & (X | B)
+        };
+        for (key, bit) in [(b'U', X), (b'I', B)] {
+            assert_eq!(press(&[key], Seat::AircraftPilot, false), bit);
+            assert_eq!(press(&[key], Seat::AircraftPilot, true), 0);
+            assert_eq!(press(&[key, 8], Seat::AircraftPilot, true), B);
+            assert_eq!(press(&[], Seat::AircraftPilot, true), 0);
+        }
+        assert_eq!(press(b"QE", Seat::DronePilot, true), X | B);
+    }
+
+    #[test]
+    fn yaw_keys_yield_to_navigation_flight_axes_and_wheel_pulses() {
+        let keys = |text, vk| {
+            let b = parse_bindings(text, true).unwrap();
+            b.flight.native_yaw(&b, |key| key == vk)
+        };
+        assert_eq!(keys("DpadDown = J", b'J'), [0; 2]);
+        assert_eq!(keys("DpadDown = J", 0), [b'Q', b'E']);
+        assert_eq!(keys("MoveUp = W\nAircraftYawLeft = W", 0), [0, b'E']);
+        assert_eq!(keys("AircraftYawRight = WheelDown", 0), [0; 2]);
+        assert_eq!(keys("DpadDown = WheelUp", 0), [0; 2]);
     }
 
     #[test]

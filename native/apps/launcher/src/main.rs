@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Forward the original launcher's memory budgets to native play.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
@@ -16,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full]\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred faults|full] [--card-budget MB] [--stream-budget MB]\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -45,6 +46,19 @@ struct Session {
     profile: bool,
     warmup: bool,
     dred: Option<&'static str>,
+    card_budget: Option<u64>,
+    stream_budget: Option<u64>,
+}
+
+// Match the desktop launcher's range and require a lossless conversion to bytes.
+fn budget_mb(value: Option<&str>) -> Result<u64> {
+    value
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&mb| (512..=(u64::MAX >> 20)).contains(&mb))
+        .ok_or_else(|| {
+            "Expected a memory budget in whole MB, at least 512 and small enough to fit in bytes."
+                .into()
+        })
 }
 
 fn child(exe: &Path, cwd: &Path) -> Command {
@@ -201,12 +215,20 @@ impl Session {
         let mut skip_nvidia = false;
         let mut warmup = false;
         let mut dred = None;
+        let mut card_budget = None;
+        let mut stream_budget = None;
         let (mut nvidia, mut fetch) = (false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
+                "--card-budget" if card_budget.is_none() && action != Action::Prepare => {
+                    card_budget = Some(budget_mb(args.next())?);
+                }
+                "--stream-budget" if stream_budget.is_none() && action != Action::Prepare => {
+                    stream_budget = Some(budget_mb(args.next())?);
+                }
                 "--dred" if dred.is_none() && action != Action::Prepare => {
                     dred = Some(match args.next() {
                         Some("faults") => "faults",
@@ -244,6 +266,8 @@ impl Session {
             profile,
             warmup,
             dred,
+            card_budget,
+            stream_budget,
             fetch,
         })
     }
@@ -275,6 +299,16 @@ impl Session {
         }
         if self.warmup && !check {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
+        }
+        if !check {
+            for (key, budget) in [
+                ("LARP_CARD_BUDGET_MB", self.card_budget),
+                ("LARP_STREAM_BUDGET_MB", self.stream_budget),
+            ] {
+                if let Some(mb) = budget {
+                    cmd.env(key, mb.to_string());
+                }
+            }
         }
         if let Some(mode) = self.dred.filter(|_| !check) {
             cmd.env("LARP_D3D12_DRED", mode);
@@ -396,6 +430,12 @@ impl Session {
         let current = Generation::read(&self.root)?;
         self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
         if self.action == Action::Plan {
+            if let Some(mb) = self.card_budget {
+                println!("VRAM budget cap requested: {mb} MB");
+            }
+            if let Some(mb) = self.stream_budget {
+                println!("Streaming target requested: {mb} MB");
+            }
             if let Some(mode) = self.dred {
                 let details = if mode == "1" { "full" } else { mode };
                 println!("GPU crash diagnostics requested: {details}");

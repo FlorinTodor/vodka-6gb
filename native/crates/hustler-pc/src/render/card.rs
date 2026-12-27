@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Apply the launch cap to native local memory pressure and reporting.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
@@ -38,18 +39,45 @@ pub(super) fn get() -> Option<&'static Card> {
     CARD.get()
 }
 
-/// What this process has of the card's own memory, and how much of it Windows gives it (beyond that, some of it is put away elsewhere).
+/// Local usage and the effective budget for pressure decisions and F9.
+/// Keep the actual card size and non-local memory independent of this cap.
 pub(super) fn memory_used() -> Option<[u64; 2]> {
-    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    let [used, system] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    Some([used, local_budget(system)])
 }
 
-/// So much of what Windows gives us is left free, or the card's memory is short.
+fn requested_bytes(value: &str) -> Option<u64> {
+    let mb = value.trim().parse::<u64>().ok()?;
+    if mb < 512 { return None; }
+    mb.checked_mul(1 << 20)
+}
+
+pub(super) fn local_budget(system: u64) -> u64 {
+    // The request is per launch. Windows can revise its budget at any time.
+    static CAP: OnceLock<Option<u64>> = OnceLock::new();
+    let cap = CAP.get_or_init(|| {
+        let bytes = requested_bytes(&std::env::var("LARP_CARD_BUDGET_MB").ok()?)?;
+        tracing::info!("PC renderer: local memory budget capped at {} MiB", bytes >> 20);
+        Some(bytes)
+    });
+    capped_budget(system, *cap)
+}
+
+fn capped_budget(system: u64, cap: Option<u64>) -> u64 {
+    cap.map_or(system, |bytes| bytes.min(system))
+}
+
+/// Keep this much of the effective budget free for new work.
 const SHORT: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn low_memory(used: u64, budget: u64) -> bool {
+    budget.saturating_sub(used) < SHORT
+}
+
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    IS_SHORT.store(memory_used().is_some_and(|[used, room]| low_memory(used, room)), Relaxed);
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
@@ -290,6 +318,21 @@ pub(super) fn make() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_budget_and_pressure_boundaries() {
+        assert_eq!(requested_bytes("511"), None);
+        assert_eq!(requested_bytes("512"), Some(512 << 20));
+        assert_eq!(requested_bytes("17592186044416"), None);
+        let cap = requested_bytes("6144");
+        assert_eq!(capped_budget(0, cap), 0);
+        assert_eq!(capped_budget(4 << 30, cap), 4 << 30);
+        assert_eq!(capped_budget(8 << 30, cap), 6 << 30);
+        assert_eq!(capped_budget(8 << 30, None), 8 << 30);
+        assert!(!low_memory(4 << 30, (4 << 30) + SHORT));
+        assert!(low_memory(4 << 30, (4 << 30) + SHORT - 1));
+        assert!(low_memory(u64::MAX, 0));
+    }
 
     #[test]
     fn preparation_uses_only_the_pinned_amd_adapter() {

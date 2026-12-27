@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! From Windows' first call into our library to the engine's own entry point (`docs/PC_SYSTEM.md`, "The start").
@@ -122,7 +123,7 @@ fn game(at: &Folders) -> Result<Game, String> {
         messages: |window, message, wparam, lparam| hustler_input::window_message(window as isize, message, wparam, lparam),
         stop: hustler_input::shut_down,
         says: hustler_sound::line,
-        stream_budget: variable("LARP_STREAM_BUDGET_MB").and_then(|text| text.trim().parse::<u64>().ok()).map(|mb| mb << 20),
+        stream_budget: variable("LARP_STREAM_BUDGET_MB").and_then(|text| text.trim().parse::<u64>().ok()?.checked_mul(1 << 20)),
     })
 }
 

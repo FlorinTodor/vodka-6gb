@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Use the same effective VRAM budget for texture trimming and reuse.
 // VODKA Continued, 2026-12-26. Reuse the newest matching file texture without scanning its queue.
 // VODKA Continued, 2026-12-26. Drain spare textures in arrival order under memory pressure.
 // VODKA Continued, 2026-12-26. Account for file textures released before placement.
@@ -45,8 +46,6 @@ const MOVES: [(usize, u64); 2] = [(48, 8 << 20), (256, 48 << 20)];
 /// A heap that is not empty after so long is used again, and left alone for a while.
 const STUBBORN: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_secs(20);
-/// The card is short of memory when Windows lets us have less than so much more.
-const SHORT: u64 = 768 << 20;
 /// Textures nobody has any more stay for the next ones of their kind: so many bytes of them, for so long. (None while the card is short.)
 const SPARE: u64 = 192 << 20;
 const SPARE_FOR: Duration = Duration::from_secs(5);
@@ -766,13 +765,14 @@ impl Card {
         heaps.iter().flatten().flatten().fold((0, spares.bytes), |(all, free), h| (all + h.bytes, free + h.bytes - h.used))
     }
 
-    /// What Windows lets us have of the card's memory, and what we have.
+    /// The current local budget after the launch cap, and the actual usage.
     pub(super) fn budget(&self) -> Option<(u64, u64)> {
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
-        self.short.store(info.CurrentUsage + SHORT > info.Budget, Relaxed);
-        Some((info.Budget, info.CurrentUsage))
+        let budget = super::card::local_budget(info.Budget);
+        self.short.store(super::card::low_memory(info.CurrentUsage, budget), Relaxed);
+        Some((budget, info.CurrentUsage))
     }
 
     fn chunk(&self, bytes: u64) -> Result<Arc<Chunk>, String> {

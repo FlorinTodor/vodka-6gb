@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Check memory overrides and isolation.
 // VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
 // VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
@@ -300,4 +301,41 @@ fn crash_details_are_explicit_and_only_for_play() {
     }
     assert!(dir.session("prepare", &["--dred", "full"]).is_err());
     assert!(isolated(OsStr::new("larp_d3d12_dred")));
+}
+
+#[test]
+fn memory_budgets_are_explicit_and_runtime_only() {
+    let dir = Folder::new("budgets");
+    let card = "--card-budget";
+    let stream = "--stream-budget";
+    let values = |cmd: &Command| {
+        ["LARP_CARD_BUDGET_MB", "LARP_STREAM_BUDGET_MB"].map(|key| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.map(OsStr::to_owned))
+        })
+    };
+    for flag in [card, stream] {
+        assert!(dir.session("prepare", &[flag, "512"]).is_err());
+        for action in ["plan", "play"] {
+            assert!(dir.session(action, &[flag]).is_err());
+            for bad in ["", "0", "511", "-512", "3.5", "8192MB", "17592186044416"] {
+                assert!(dir.session(action, &[flag, bad]).is_err());
+            }
+            assert!(dir.session(action, &[flag, "512", flag, "1024"]).is_err());
+            assert!(dir.session(action, &[flag, "17592186044415"]).is_ok());
+        }
+    }
+    for action in ["plan", "play"] {
+        let session = dir.session(action, &[card, "6144", stream, "512"]).unwrap();
+        assert_eq!(
+            values(&session.runtime(&dir.0, false)),
+            [Some("6144".into()), Some("512".into())]
+        );
+        assert_eq!(values(&session.runtime(&dir.0, true)), [None, None]);
+        assert_eq!(values(&session.tool("shadermaker.exe")), [None, None]);
+        let plain = dir.session(action, &[]).unwrap();
+        assert_eq!(values(&plain.runtime(&dir.0, false)), [None, None]);
+        assert_eq!(plain.packages(), session.packages());
+    }
 }

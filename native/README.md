@@ -38,6 +38,11 @@ Shader preparation and play check the same GPU capabilities and use the same ada
 
 The launcher does not change NVIDIA driver profiles by default. Adding --allow-nvidia-profile to play with --nvidia allows a persistent change to the NVIDIA shader memory setting for larp.exe, which may affect other installations using that profile. The setting can outlast uninstall. Record the previous profile first. Preparation never requests this change.
 
+Use `--card-budget 6144` and `--stream-budget 2048` together or separately with `plan` or `play`. Both take whole MB (minimum 512, one MB is 1,048,576 bytes). They apply to one launch. Omit them for automatic behavior. Neither changes shader preparation or a saved profile.
+
+- The VRAM budget guides trimming and reuse. F9 shows usage against the lower of the requested and Windows local budgets. A missing Windows reading stays unavailable. Required allocations can exceed this target.
+- The streaming target lowers the game's texture and geometry category budgets when below its pool size. Required loads retain the full pool. An explicit target replaces the automatic small-card choice. Lower targets can reduce visible detail or cause more reloads.
+
 For one diagnostic launch, add `--dred full` to native play. This requests Direct3D device removal details, including page faults and the last recorded GPU commands where available. Use `--dred faults` to request only page fault information. Full checks can slow rendering. Leave both options out of performance comparisons. Plan accepts the same options for preview. Neither mode changes preparation or the next launch. Keep logs private and remove personal details before sharing any excerpts.
 
 Add --warmup-learned to native play to check locally discovered pipelines before play. Use the same flag with plan to preview the command. The launcher leaves this off by default. The first opted-in launch with a local list, and later changes to that list, can extend startup. The normal preparation window still lets you continue early. Unchanged lists can reuse their own readiness record. The normal background work and on-demand compilation remain available. Missing shader programs still require another prepare. This option does not wait for every resident pipeline or guarantee hitch-free play.

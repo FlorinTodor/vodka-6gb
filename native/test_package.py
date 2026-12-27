@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Check the prepared launcher passes memory budgets only to the game.
 # VODKA Continued, 2026-12-26. Check opt-in crash details across child processes.
 # VODKA Continued, 2026-12-26. Verify NVIDIA selection through the launcher.
 """Portable package checks and an optional Unix process fixture for the real native launcher."""
@@ -50,6 +51,9 @@ assert "LARP_PC_RENDER_SWAP" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
 playing = action == "-skipToIIS" and "VODKA_NATIVE_VALIDATE" not in os.environ
 assert os.environ.get("LARP_D3D12_DRED") == (os.environ.get("EXPECT_DRED") if playing else None)
+for kind in ("CARD", "STREAM"):
+    expected = os.environ.get(f"EXPECT_{kind}_MB") if playing else None
+    assert os.environ.get(f"LARP_{kind}_BUDGET_MB") == expected
 if action == "has" and args[-1] == "nvidia" and os.environ.get("FAIL") == "nvidia":
     sys.exit(9)
 if os.environ.get("FAIL") == action:
@@ -106,6 +110,7 @@ class Launch(unittest.TestCase):
                     [exe, action, game, *flags],
                     env=dict(os.environ, LOCALAPPDATA=str(base), LARP_PC_RENDER_SWAP="leak",
                              HUSTLER_AFTER="leak", LARP_D3D12_DRED="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
+                             LARP_CARD_BUDGET_MB="9999", LARP_STREAM_BUDGET_MB="9999",
                              VODKA_NATIVE_ALLOW_PROFILE="1", **env),
                     capture_output=True, text=True, timeout=20,
                 )
@@ -116,6 +121,10 @@ class Launch(unittest.TestCase):
             self.assertNotIn(details, run("plan"))
             for mode in ("full", "faults"):
                 self.assertIn(f"{details}: {mode}", run("plan", "--dred", mode))
+            budgets = ("--card-budget", "6144", "--stream-budget", "2048")
+            preview = run("plan", *budgets)
+            self.assertIn("VRAM budget cap requested: 6144 MB", preview)
+            self.assertIn("Streaming target requested: 2048 MB", preview)
             self.assertFalse(root.exists())
             run("play", success=False)
             run("prepare", "--fetch")
@@ -124,7 +133,8 @@ class Launch(unittest.TestCase):
             for step in ("pc-program", "stage", "make", "check", "-skipToIIS"):
                 run("prepare", success=False, FAIL=step)
                 self.assertEqual((root / "current").read_text(), first)
-            run("play", "--resolution", "1920x1080", "--dred", "faults", EXPECT_DRED="faults")
+            run("play", "--resolution", "1920x1080", "--dred", "faults", *budgets,
+                EXPECT_DRED="faults", EXPECT_CARD_MB="6144", EXPECT_STREAM_MB="2048")
             run("play", success=False, CARD="card2")
             run("play", success=False, ADAPTER="invalid")
             run("play", success=False, FAIL="has")

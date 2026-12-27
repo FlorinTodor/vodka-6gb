@@ -2,6 +2,7 @@
 // VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
 // VODKA Continued, 2026-12-27. Append an optional overlay default.
 // VODKA Continued, 2026-12-27. Extend the launch mapping with display preferences.
+// VODKA Continued, 2026-12-27. Normalize missing positions as suggested by lixonik.
 //! One launch, including replacement processes. The desktop seeds three shortcuts
 //! before spawning the helper. Only the game writes the fourth byte, the live
 //! menu key. No filenames, settings text, user IDs or game logs cross this channel.
@@ -52,6 +53,19 @@ fn overlay_mode(encoded: u8) -> Option<u8> {
     encoded.checked_sub(1).filter(|mode| *mode <= 2)
 }
 
+// Positions 0..=5 travel as 1..=6. An older launcher also wrote
+// UNSET literally. Treat that and other unknown bytes as absent.
+fn encode_position(position: u8) -> u8 {
+    if position <= 5 { position + 1 } else { 0 }
+}
+
+fn decode_position(byte: u8) -> u8 {
+    match byte {
+        1..=6 => byte - 1,
+        _ => UNSET,
+    }
+}
+
 pub(crate) struct Channel(OwnedHandle);
 
 impl Channel {
@@ -93,7 +107,7 @@ impl Channel {
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
                 bytes[PREFIX].store(if mode <= 2 { mode + 1 } else { 0 }, Ordering::Release);
-                bytes[5].store(position.saturating_add(1), Ordering::Release);
+                bytes[5].store(encode_position(position), Ordering::Release);
                 bytes[6].store(opacity, Ordering::Release);
                 bytes[7].store(scale, Ordering::Release);
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -134,10 +148,7 @@ impl Channel {
     pub(crate) fn appearance(&self) -> [u8; 3] {
         self.with_bytes::<SIZE, _>(|bytes| {
             [
-                bytes[5]
-                    .load(Ordering::Acquire)
-                    .checked_sub(1)
-                    .unwrap_or(UNSET),
+                decode_position(bytes[5].load(Ordering::Acquire)),
                 bytes[6].load(Ordering::Acquire),
                 bytes[7].load(Ordering::Acquire),
             ]
@@ -170,6 +181,21 @@ mod tests {
     }
 
     #[test]
+    fn positions_round_trip_and_unknown_bytes_are_absent() {
+        for position in 0..=5 {
+            assert_eq!(encode_position(position), position + 1);
+            assert_eq!(decode_position(position + 1), position);
+        }
+        assert_eq!(decode_position(0), UNSET);
+        for position in 6..=u8::MAX {
+            assert_eq!(encode_position(position), 0);
+        }
+        for byte in 7..=u8::MAX {
+            assert_eq!(decode_position(byte), UNSET);
+        }
+    }
+
+    #[test]
     fn shortcut_defaults_survive_a_restart_and_the_hint_is_per_launch() {
         assert!(Channel::connect("bad", None).is_err());
         let id = format!("{:032x}", GUID::new().unwrap().to_u128());
@@ -195,5 +221,15 @@ mod tests {
         }
         drop(desktop);
         assert!(Channel::connect(&id, None).is_err());
+
+        let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.appearance(), [UNSET; 3]);
+        assert_eq!(
+            desktop
+                .with_bytes::<SIZE, _>(|b| b[5].load(Ordering::Acquire))
+                .unwrap(),
+            0
+        );
     }
 }

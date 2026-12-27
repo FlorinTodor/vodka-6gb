@@ -18,6 +18,10 @@ python package.py
 
 Copy the resulting dist/native directory beside the launcher and command line binaries from the same checkout. The normal release remains unchanged. Only the five built binaries and their documentation and notices go into the optional folder. Do not copy player files or the local SDK cache into a package. Keep the corresponding source as described in [NOTICE.md](NOTICE.md).
 
+For packages built with `python package.py` from a clean checkout, the first runtime build line records `git-` and the full source commit when Git can verify the native and bundled library sources. For this automatic label the packager checks again after Cargo and stops staging if the commit or source status no longer matches. An explicit `HUSTLER_BUILD_ID` takes precedence. A source archive, modified inputs or missing Git can leave the build as `dev`. Direct Cargo builds still use their own label or `dev`. The source ID alone cannot identify the driver, compiler or game build.
+
+Run native preparation again after replacing the runtime DLL. To report a problem, include the build label and whether diagnostics were enabled. Keep full logs private.
+
 ## Prepare and play
 
 Run these commands from the test installation. Replace the example directory with your own game folder. The launcher accepts the same explicit --native arguments. The standalone native/vodka-native.exe accepts them without --native. Normal launch, preparation and F10 settings remain independent by default.

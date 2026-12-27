@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Check source labels and refuse stale packages.
 # VODKA Continued, 2026-12-27. Check the active desktop profile across launches.
 # VODKA Continued, 2026-12-27. Verify cache requests across native launches.
 # VODKA Continued, 2026-12-27. Check the prepared launcher passes memory budgets only to the game.
@@ -13,6 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import package
 
@@ -36,6 +38,56 @@ class Package(unittest.TestCase):
             )
             with self.assertRaises(FileExistsError):
                 package.stage(root, dest)
+
+
+class BuildIdentity(unittest.TestCase):
+    def test_only_a_clean_checkout_can_supply_a_revision(self):
+        sha = "a1" * 20
+        header = f"# branch.oid {sha}\n# branch.head (detached)\n".encode()
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            repo = Path(tmp)
+            with patch.object(package, "ROOT", repo / "native"), patch.object(subprocess, "run") as run:
+                self.assertIsNone(package.source_revision())
+                run.assert_not_called()
+                (repo / ".git").touch()  # A linked worktree has a file here.
+                run.return_value.stdout = header
+                self.assertEqual(package.source_revision(), sha)
+                paths = run.call_args.args[0]
+                for source in ("native", "third-party", ".cargo", "crates/larp-formats/src/bcpack"):
+                    self.assertIn(source, paths[paths.index("--") + 1:])
+                for status in (b"", b"# branch.oid (initial)\n", b"# branch.oid private-value\n",
+                               header + b"1 M. staged\n", header + b"1 .M changed\n",
+                               header + b"? untracked\n"):
+                    run.return_value.stdout = status
+                    self.assertIsNone(package.source_revision())
+                for failure in (FileNotFoundError(), subprocess.CalledProcessError(1, "git"),
+                                subprocess.TimeoutExpired("git", 10)):
+                    run.side_effect = failure
+                    self.assertIsNone(package.source_revision())
+
+    def test_build_id_goes_to_cargo_only_and_stale_output_is_not_staged(self):
+        sha = "ab" * 20
+        with patch.dict(os.environ, {}, clear=True), patch.object(package, "stage") as stage, \
+                patch.object(subprocess, "run") as cargo, patch.object(package, "source_revision") as revision:
+            revision.return_value = sha
+            package.build()
+            self.assertEqual(cargo.call_args.kwargs["env"]["HUSTLER_BUILD_ID"], "git-" + sha)
+            self.assertNotIn("HUSTLER_BUILD_ID", os.environ)
+            stage.assert_called_once()
+            revision.return_value = None
+            package.build()
+            self.assertNotIn("HUSTLER_BUILD_ID", cargo.call_args.kwargs["env"])
+            with patch.dict(os.environ, HUSTLER_BUILD_ID="release-label"):
+                revision.reset_mock()
+                package.build()
+                self.assertEqual(cargo.call_args.kwargs["env"]["HUSTLER_BUILD_ID"], "release-label")
+                revision.assert_not_called()
+            stage.reset_mock()
+            for after in (None, "12" * 20):
+                revision.side_effect = [sha, after]
+                with self.assertRaises(RuntimeError):
+                    package.build()
+            stage.assert_not_called()
 
 
 # Only the children are fixtures. Run the compiled launcher with real paths, status codes and files.

@@ -1,7 +1,9 @@
 """Build the optional native folder on Windows. Never read an installed game."""
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Identify native packages in the existing startup log.
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -42,17 +44,59 @@ def stage(release, destination):
         folder.rename(destination)
 
 
-def main():
-    if os.name != "nt":
-        raise SystemExit("Build with the x64 Visual Studio developer shell on Windows.")
+def source_revision():
+    """Only claim an identifiable checkout with clean native sources."""
+    repo = ROOT.parent
+    if ROOT.name != "native" or not (repo / ".git").exists() or any(key in os.environ for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "LARP_DEFLATE_SRC", "LARP_OPUS_SRC",
+    )):
+        return None
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=repo, check=True,
+            capture_output=True, timeout=10, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+        ).stdout
+
+    try:
+        git("ls-files", "--error-unmatch", "--", "native/package.py", "native/Cargo.lock")
+        # BCPack embeds two files from outside the native workspace.
+        # Cargo also reads the parent configuration and bundled libraries.
+        status = git("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames",
+                     "--untracked-files=normal",
+                     "--ignore-submodules=none", "--",
+                     "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Porcelain v2 puts branch metadata in # headers. Never copy names,
+    # paths or diagnostics into the build, only the complete object ID.
+    if any(not line.startswith(b"# ") for line in status.splitlines()):
+        return None
+    match = re.search(rb"(?m)^# branch\.oid ([0-9a-f]{40}|[0-9a-f]{64})\r?$", status)
+    return match[1].decode("ascii") if match else None
+
+
+def build():
+    env = os.environ.copy()
+    revision = None if "HUSTLER_BUILD_ID" in env else source_revision()
+    if revision:
+        env["HUSTLER_BUILD_ID"] = "git-" + revision
     target = ROOT / "target"
     subprocess.run(
         ["cargo", "build", "--locked", "--offline", "--release", "--target", TARGET,
          "--target-dir", str(target), "-p", "hustler-game", "-p", "hustler-shadermaker",
          "-p", "hustler-packtool", "-p", "vodka-native"],
-        cwd=ROOT, check=True,
+        cwd=ROOT, check=True, env=env,
     )
+    if revision and source_revision() != revision:
+        raise RuntimeError("Native sources changed or could no longer be verified. Rebuild before packaging.")
     stage(target / TARGET / "release", ROOT / "dist" / "native")
+
+
+def main():
+    if os.name != "nt":
+        raise SystemExit("Build with the x64 Visual Studio developer shell on Windows.")
+    build()
 
 
 if __name__ == "__main__":

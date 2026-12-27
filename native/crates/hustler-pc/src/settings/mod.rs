@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Apply desktop overlay preferences and preserve legacy corners.
 // VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Apply desktop shortcut defaults and report the live menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
@@ -71,6 +72,7 @@ impl Opt {
     fn text(&self, v: f64) -> String {
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
             (Some(c), _) => c.text.into(),
+            (None, Target::PanelScale | Target::MenuScale | Target::OverlayOpacity) => format!("{}%", (v * 100.0).round()),
             (None, Target::OutputSize { .. }) => {
                 let (w, h) = size_of(v);
                 format!("{w}x{h}")
@@ -116,6 +118,15 @@ fn part(text: &str, from: f64, to: f64) -> Option<f64> {
     (from..=to).contains(&part).then_some(part)
 }
 
+// Main accepts ratios, percentages and whole-number percentages.
+fn percent(text: &str, low: f64, high: f64) -> Option<f64> {
+    let fraction = part(text, low, high).or_else(|| {
+        let v = text.parse::<f64>().ok()? / 100.0;
+        (low..=high).contains(&v).then_some(v)
+    })?;
+    Some((fraction * 100.0).round() / 100.0)
+}
+
 /// What the text of an option's environment variable means.
 fn meant(of: &Setting, text: &str) -> Option<f64> {
     let text = text.trim();
@@ -131,6 +142,10 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             "1" | "on" | "true" | "yes" | "full" | "2" => Some(2.0),
             _ => None,
         },
+        Target::PanelPosition => of.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value),
+        Target::PanelScale => percent(text, 0.5, 2.5),
+        Target::MenuScale => percent(text, 0.75, 1.15),
+        Target::OverlayOpacity => percent(text, 0.4, 1.0),
         Target::PanelKey(_) => of.choice_index(text).map(|i| of.choices[i].value),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
@@ -310,6 +325,9 @@ pub fn load(path: PathBuf) {
     {
         o.profile = o.def.choices.iter().position(|c| c.value == f64::from(mode));
     }
+    if let Some(keys) = desktop::keys() {
+        appearance_defaults(&mut opts, keys.appearance());
+    }
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
         tracing::info!("settings: set for the program before this one, and nothing here does it yet: {}", not_yet.join(", "));
@@ -347,6 +365,9 @@ fn tell(o: &Opt) {
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
+        Target::PanelSide | Target::PanelPosition | Target::PanelScale | Target::MenuScale | Target::OverlayOpacity => {
+            crate::panels::restyle();
+        }
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PanelKey(_) => {
             let vk = o.shortcut(o.pick);
@@ -446,13 +467,62 @@ pub(crate) fn cycle_overlay() -> Result<(), String> {
     keep_chosen(&path, def)
 }
 
-/// Whether the figures of how the game runs are on the left side, and how large they are.
-pub(crate) fn panel_left() -> bool {
-    wanted(Target::PanelSide) == Some(0.0)
+fn appearance_defaults(opts: &mut [Opt], [position, opacity, scale]: [u8; 3]) {
+    use Target::*;
+    for o in opts {
+        let (byte, unit) = match o.def.target {
+            PanelPosition => (position, 1.0),
+            OverlayOpacity => (opacity, 100.0),
+            PanelScale => (scale, 100.0),
+            _ => continue,
+        };
+        o.profile = o.def.choices.iter().position(|c| c.value == f64::from(byte) / unit);
+    }
 }
 
-pub(crate) fn panel_scale() -> f32 {
-    wanted(Target::PanelScale).map_or(1.0, |v| v.clamp(0.25, 4.0) as f32)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Appearance {
+    pub position: u8,
+    pub opacity: f32,
+    pub scale: f32,
+    pub menu: f32,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { position: 1, opacity: 0.94, scale: 1.0, menu: 1.0 }
+    }
+}
+
+// The old F9 side sets the default corner when the new setting is
+// unselected. Both names use 0 for top left and 1 for top right.
+fn appearance_of(opts: &[Opt], preview: Option<(&str, Option<usize>)>) -> Appearance {
+    let mut appearance = Appearance::default();
+    let side = opts.iter().find(|o| o.def.target == Target::PanelSide);
+    for o in opts {
+        let pick = match preview {
+            Some((key, pick)) if key == o.def.key => pick,
+            _ => o.pick,
+        };
+        let choice = |i: usize| o.def.choices[i].value;
+        let value = o.env.or_else(|| pick.or(o.profile).map(choice));
+        match o.def.target {
+            Target::PanelPosition => {
+                appearance.position = o.env.or_else(|| side.and_then(|s| s.env))
+                    .or_else(|| pick.map(choice)).or_else(|| side.and_then(Opt::value))
+                    .or(value).unwrap_or(1.0) as u8;
+            }
+            Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.94) as f32,
+            Target::PanelScale => appearance.scale = value.unwrap_or(1.0) as f32,
+            Target::MenuScale => appearance.menu = value.unwrap_or(1.0) as f32,
+            _ => {}
+        }
+    }
+    appearance
+}
+
+pub(crate) fn appearance(preview: Option<(&str, Option<usize>)>) -> Appearance {
+    state().as_ref().map(|s| appearance_of(&s.opts, preview)).unwrap_or_default()
 }
 
 /// An option as a menu shows it.
@@ -482,17 +552,32 @@ fn blocked(target: Target) -> Option<crate::render::Unavailable> {
 
 pub(crate) fn shown() -> Vec<Shown> {
     let guard = state();
+    let side = guard.iter().flat_map(|s| &s.opts).find(|o| o.def.target == Target::PanelSide);
     let all = guard.iter().flat_map(|s| &s.opts).filter_map(|o| {
+        // Present the legacy left/right choices in the same position selector.
+        if o.def.target == Target::PanelSide {
+            return None;
+        }
         let unavailable = blocked(o.def.target);
         if o.def.at_launch() || o.def.ini_only() || (unavailable.is_none() && idle(o.def)) {
             return None;
         }
+        let mut usual = o.usual();
+        let mut fixed = o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default()));
+        if o.def.target == Target::PanelPosition && let Some(side) = side {
+            if let Some(v) = side.value() {
+                usual = o.text(v);
+            }
+            if fixed.is_none() && let Some(v) = side.env {
+                fixed = Some((o.text(v), "LARP_HUD_SIDE"));
+            }
+        }
         Some(Shown {
             unavailable,
             def: o.def,
-            usual: o.usual(),
+            usual,
             pick: o.pick,
-            fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
+            fixed,
         })
     });
     all.collect()
@@ -539,6 +624,9 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     let o = &s.opts[index];
     if let Some(by) = o.def.env.filter(|_| o.env.is_some()) {
         return Err(format!("{by} in the environment says it"));
+    }
+    if o.def.target == Target::PanelPosition && s.opts.iter().any(|s| s.def.target == Target::PanelSide && s.env.is_some()) {
+        return Err("LARP_HUD_SIDE in the environment says it".into());
     }
     if pick.is_some_and(|i| i >= o.def.choices.len()) {
         return Err("it has no such choice".into());
@@ -856,6 +944,64 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn overlay_appearance_preserves_native_and_legacy_preferences() {
+        let mut all = opts("");
+        assert_eq!(appearance_of(&all, None), Appearance::default());
+        appearance_defaults(&mut all, [UNSET, 0, 255]);
+        assert_eq!(appearance_of(&all, None), Appearance::default());
+        appearance_defaults(&mut all, [0, 80, 100]);
+        let desktop = Appearance { position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 };
+        assert_eq!(appearance_of(&all, None), desktop);
+        let mut all = opts("panel_side=right\npanel_scale=250%\noverlay_opacity=40%\nmenu_scale=115%\n");
+        appearance_defaults(&mut all, [4, 65, 75]);
+        let expected = Appearance { position: 1, opacity: 0.4, scale: 2.5, menu: 1.15 };
+        assert_eq!(appearance_of(&all, None), expected);
+        assert_eq!(appearance_of(&all, Some(("overlay_opacity", None))).opacity, 0.65);
+        assert_eq!(appearance_of(&all, Some(("panel_position", Some(5)))).position, 5);
+        assert_eq!(appearance_of(&all, None), expected);
+        opt(&mut all, "panel_position").pick = Some(2);
+        assert_eq!(appearance_of(&all, None).position, 2);
+        opt(&mut all, "panel_side").env = Some(0.0);
+        assert_eq!(appearance_of(&all, None).position, 0);
+        opt(&mut all, "panel_position").env = Some(3.0);
+        assert_eq!(appearance_of(&all, None).position, 3);
+    }
+
+    #[test]
+    fn overlay_percentages_and_positions_reject_invalid_overrides() {
+        for (key, value, expected) in [
+            ("menu_scale", "115", 1.15), ("menu_scale", "75%", 0.75), ("menu_scale", "0.95", 0.95),
+            ("overlay_opacity", "40", 0.4), ("overlay_opacity", " 72.5% ", 0.73),
+            ("panel_scale", "250%", 2.5), ("panel_scale", "50", 0.5), ("panel_scale", "1.24", 1.24),
+            ("panel_position", " Bottom-Center ", 5.0), ("panel_side", "off", 0.0), ("panel_side", "right", 1.0),
+        ] {
+            assert_eq!(meant(setting(key), value), Some(expected));
+        }
+        for (key, value) in [
+            ("menu_scale", "116"), ("menu_scale", "NaN"), ("overlay_opacity", "39%"), ("overlay_opacity", "101"),
+            ("panel_scale", "true"), ("panel_scale", "0.49"), ("panel_position", "on"), ("panel_position", "middle"),
+        ] {
+            assert_eq!(meant(setting(key), value), None);
+        }
+    }
+
+    #[test]
+    fn overlay_appearance_saves_choices_without_rewriting_legacy_keys() {
+        let mut file = file::File::parse("[picture]\n; keep\npanel_side = left\nother = kept\n");
+        for key in ["panel_position", "overlay_opacity", "menu_scale", "panel_scale"] {
+            let def = setting(key);
+            for (i, choice) in def.choices.iter().enumerate() {
+                file.set(key, choice.text, def.page);
+                let mut all = opts(&file.text());
+                assert_eq!(opt(&mut all, key).pick, Some(i));
+                assert!(file.text().contains("; keep\npanel_side = left\nother = kept\n"));
+            }
+            file.set(key, "default", def.page);
+        }
+        assert_eq!(appearance_of(&opts(&file.text()), None).position, 0);
     }
 
     #[test]

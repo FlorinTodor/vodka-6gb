@@ -2542,7 +2542,7 @@ export default {
   "Needs {0} on {1} or higher.": "{0} 설정이 {1} 이상이어야 합니다.",
   "Play native (Series X)": "네이티브로 플레이 (Series X)",
   "Native game running": "네이티브 게임 실행 중",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "준비된 Series X 패키지가 필요합니다. 네이티브 저장 데이터는 별도로 관리됩니다. 해상도, 메모리 예산, 텍스처 캐시와 수동으로 켠 GPU 진단 설정을 가져옵니다. 단축키와 성능 오버레이 모드는 네이티브 설정이 런처 기본값보다 우선합니다.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "준비된 Series X 패키지가 필요합니다. 네이티브 저장 데이터는 별도로 관리됩니다. 해상도, 메모리 예산, 텍스처 캐시와 수동으로 켠 GPU 진단 설정을 가져옵니다. 단축키와 오버레이는 네이티브 설정이 런처 기본값보다 우선합니다.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "네이티브에서 지원하지 않는 해상도입니다. 기본값 또는 1920x1080을 선택하고 다시 시도하세요.",
   "Native play failed. Check the native play log, package and preparation.": "네이티브 실행에 실패했습니다. 네이티브 플레이 로그, 패키지 및 준비 상태를 확인하세요.",
 } satisfies Record<string, string>

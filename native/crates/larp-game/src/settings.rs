@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port overlay appearance from skuzadev, Nikita and xicvz.
 // VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
@@ -95,6 +96,9 @@ pub enum Target {
     PerfOverlay,
     /// Performance overlay size relative to the monitor's text scale.
     PanelScale,
+    PanelPosition,
+    MenuScale,
+    OverlayOpacity,
     /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
@@ -128,6 +132,11 @@ impl Target {
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelKey(key) => Some(key),
             Target::PanelSide => Some("right"),
+            // Direct native launches retain their original geometry and coverage.
+            // Desktop Play supplies the launcher's defaults instead.
+            Target::PanelPosition => Some("top-right"),
+            Target::MenuScale => Some("100%"),
+            Target::OverlayOpacity => Some("94%"),
         }
     }
 
@@ -159,6 +168,9 @@ impl Target {
             | Target::PanelScale
             | Target::PerfOverlay
             | Target::PanelKey(_)
+            | Target::PanelPosition
+            | Target::MenuScale
+            | Target::OverlayOpacity
             | Target::PanelSide => false,
         }
     }
@@ -417,6 +429,36 @@ const DRAW_SCALE: &[Choice] = &[
     c("100%", 1.0),
     c("125%", 1.25),
     c("150%", 1.50),
+];
+// VODKA Continued 678d3eda, 05be3065 and 2efdc0f9 (GPL-3.0-or-later).
+const PANEL_POSITIONS: &[Choice] = &[
+    c("top-left", 0.0),
+    c("top-right", 1.0),
+    c("bottom-left", 2.0),
+    c("bottom-right", 3.0),
+    c("top-center", 4.0),
+    c("bottom-center", 5.0),
+];
+/// Opacity of the performance overlay, settings and notices.
+const OVERLAY_OPACITIES: &[Choice] = &[
+    c("40%", 0.40),
+    c("45%", 0.45),
+    c("50%", 0.50),
+    c("55%", 0.55),
+    c("60%", 0.60),
+    c("65%", 0.65),
+    c("70%", 0.70),
+    c("75%", 0.75),
+    c("80%", 0.80),
+    c("85%", 0.85),
+    c("90%", 0.90),
+    c("95%", 0.95),
+    c("100%", 1.0),
+];
+
+const MENU_SCALES: &[Choice] = &[
+    c("75%", 0.75), c("80%", 0.80), c("85%", 0.85), c("90%", 0.90), c("95%", 0.95),
+    c("100%", 1.0), c("105%", 1.05), c("110%", 1.10), c("115%", 1.15),
 ];
 const PANEL_SCALES: &[Choice] = &[
     c("50%", 0.50),
@@ -965,11 +1007,41 @@ pub const SETTINGS: &[Setting] = &[
         key: "panel_side",
         page: Page::Picture,
         label: "Performance overlay side",
-        about: "Put the performance overlay in the top right (the default) or the top left corner of the screen.",
+        about: "Legacy top corner. An explicit panel_position takes priority over this saved setting.",
         target: Target::PanelSide,
         choices: PANEL_SIDES,
         when: When::Now,
         env: Some("LARP_HUD_SIDE"),
+    },
+    Setting {
+        key: "panel_position",
+        page: Page::Picture,
+        label: "Performance overlay position",
+        about: "Choose where on the screen to show the performance overlay.",
+        target: Target::PanelPosition,
+        choices: PANEL_POSITIONS,
+        when: When::Now,
+        env: Some("LARP_PANEL_POSITION"),
+    },
+    Setting {
+        key: "overlay_opacity",
+        page: Page::Picture,
+        label: "Overlay opacity",
+        about: "Lower values show more of the game behind the performance overlay and settings. Text stays solid.",
+        target: Target::OverlayOpacity,
+        choices: OVERLAY_OPACITIES,
+        when: When::Now,
+        env: Some("LARP_OVERLAY_OPACITY"),
+    },
+    Setting {
+        key: "menu_scale",
+        page: Page::Picture,
+        label: "Settings menu size",
+        about: "Resize this menu and its text. The menu stays centered.",
+        target: Target::MenuScale,
+        choices: MENU_SCALES,
+        when: When::Now,
+        env: Some("LARP_MENU_SCALE"),
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
@@ -1141,6 +1213,24 @@ mod tests {
         for (choice, percent) in def.choices.iter().zip([50, 75, 100, 125, 150, 200, 250]) {
             assert_eq!(choice.text, format!("{percent}%"));
             assert_eq!(choice.value, f64::from(percent) / 100.0);
+        }
+    }
+
+    #[test]
+    fn appearance_choices_are_live_and_never_touch_the_engine_block() {
+        for (key, count, first, last) in [
+            ("panel_position", 6, "top-left", "bottom-center"),
+            ("menu_scale", 9, "75%", "115%"),
+            ("overlay_opacity", 13, "40%", "100%"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!((def.page, def.when), (Page::Picture, When::Now));
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+            assert_eq!(def.choices.len(), count);
+            assert_eq!((def.choices[0].text, def.choices[count - 1].text), (first, last));
+            for (i, choice) in def.choices.iter().enumerate() {
+                assert_eq!(def.choice_index(choice.text), Some(i));
+            }
         }
     }
 

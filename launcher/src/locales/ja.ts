@@ -2490,7 +2490,7 @@ export default {
   "Needs {0} on {1} or higher.": "{0}を「{1}」以上にする必要があります。",
   "Play native (Series X)": "ネイティブでプレイ (Series X)",
   "Native game running": "ネイティブで実行中",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "準備済みの Series X パッケージが必要です。ネイティブ版のセーブデータは別に保存されます。解像度、メモリ予算、テクスチャキャッシュ、手動で有効にした GPU 診断を引き継ぎます。ショートカットとパフォーマンス表示モードはランチャーよりもネイティブ版の設定が優先されます。",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "準備済みの Series X パッケージが必要です。ネイティブ版のセーブデータは別に保存されます。解像度、メモリ予算、テクスチャキャッシュ、手動で有効にした GPU 診断を引き継ぎます。ショートカットとオーバーレイはランチャーよりもネイティブ版の設定が優先されます。",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "ネイティブで未対応の解像度です。デフォルトまたは 1920x1080 を選んで再試行してください。",
   "Native play failed. Check the native play log, package and preparation.": "ネイティブでの実行に失敗しました。プレイログ、パッケージ、準備状況を確認してください。",
 } satisfies Record<string, string>

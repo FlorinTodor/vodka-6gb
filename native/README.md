@@ -50,6 +50,12 @@ In **Picture**, choose **Performance overlay** or use the overlay shortcut (F9 b
 
 Desktop native Play uses the active profile’s mode when the native choice is Default. A direct launch defaults to Off. Cycling to Off keeps the panel hidden on restart even when the desktop default is visible. Selecting Default restores the launch setting. A temporary `LARP_PERF_OVERLAY` override in the runtime never replaces the saved mode. In that case the shortcut cycles for the session only. The native launcher clears inherited overrides.
 
+In **Picture**, preview **Performance overlay position** in any corner or centered at the top or bottom. Change **Performance overlay size** from 50% to 250% and **Settings menu size** from 75% to 115%. **Overlay opacity** changes both backgrounds from 40% to 100%. Text stays solid and the preparation screen stays opaque. The panels shrink to fit small windows.
+
+Native `settings.ini` stores `panel_position`, `panel_scale`, `menu_scale` and `overlay_opacity`. Desktop **Play native** takes the saved position, overlay size and opacity from the active title settings when native choices are Default. Desktop defaults are top left and 80% opacity. Direct native launches default to top right and 94%. Both sizes default to 100%. An older native `panel_side` still selects a top corner until you pick a position. Returning to Default restores it.
+
+The runtime also accepts `LARP_PANEL_POSITION`, `LARP_PANEL_SCALE`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`. An explicit position override wins over the older `LARP_HUD_SIDE`. The native launcher clears inherited overrides. `--launcher-config` alone does not load the desktop title settings.
+
 ### Desktop launch options
 
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Cycle the saved overlay on the panel thread.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
@@ -52,6 +53,7 @@ static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
 
 /// What the thread hears of.
 enum Event {
+    Restyle,
     /// Process every hotkey press in order, including during a pending menu edit.
     Cycle,
     /// The menu was opened or closed, there are more or fewer figures, or the picture has another size.
@@ -81,6 +83,11 @@ pub fn install() {
     if FIGURES.load(Relaxed) != 0 {
         tell(Event::Changed);
     }
+}
+
+/// Wake the worker even if a scene script changed an otherwise static menu.
+pub(crate) fn restyle() {
+    tell(Event::Restyle);
 }
 
 pub(crate) fn set_overlay(mode: u8) {
@@ -312,6 +319,7 @@ struct Panels {
     pads: Pads,
     /// The figures: how much of them is painted, and when they are painted anew.
     figures: u8,
+    style: settings::Appearance,
     load: Option<Load>,
     next: Option<Instant>,
     /// The panels as they were painted last: the menu, the figures.
@@ -422,16 +430,23 @@ impl Panels {
             }
         }
         let figures = FIGURES.load(Relaxed);
-        let figures_due = figures > 0 && (another || figures != self.figures || self.next.is_none_or(|next| now >= next));
+        let before = self.style;
+        if menu_changed || matches!(event, Some(Event::Restyle)) || figures != self.figures {
+            self.style = settings::appearance(self.menu.as_mut().and_then(Menu::preview));
+        }
+        let opacity_changed = before.opacity != self.style.opacity;
+        menu_changed |= self.menu.is_some() && (opacity_changed || before.menu != self.style.menu);
+        let move_panel = opacity_changed || before.position != self.style.position || before.scale != self.style.scale;
+        let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && figures == self.figures {
             return;
         }
         self.figures = figures;
-        if picture[0] == 0 {
+        if picture.contains(&0) {
             return;
         }
         if menu_changed {
-            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|page| self.paint(&page, 1.0, Place::Middle));
+            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|page| self.paint(page, self.style.menu, Place::Middle));
         }
         if figures == 0 {
             (self.painted[1], self.next, self.load) = (None, None, None);
@@ -444,8 +459,7 @@ impl Panels {
             if all {
                 load.fill(&mut numbers, now);
             }
-            let place = if settings::panel_left() { Place::Left } else { Place::Right };
-            self.painted[1] = self.paint(&numbers.page(all), settings::panel_scale(), place);
+            self.painted[1] = self.paint(numbers.page(all), self.style.scale, Place::Panel(self.style.position));
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
         let any = !panes.is_empty();
@@ -454,19 +468,12 @@ impl Panels {
     }
 
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
-    fn paint(&mut self, page: &Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
-        let [width, height] = self.picture.map(|n| n as f32);
-        // Text is a little over a sixtieth of the picture high, and smaller where the panel would not fit.
-        let em = (height / 64.0 * scale).min(0.94 * width / page.size[0]).min(0.94 * height / page.size[1]).max(6.0);
-        match paint::paint(page, em) {
+    fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
+        page.covers = self.style.opacity;
+        let em = fit(self.picture, page.size, scale);
+        match paint::paint(&page, em) {
             Ok((size, texels)) => {
-                let free = [0, 1].map(|i| self.picture[i].saturating_sub(size[i]));
-                let margin = em.round() as u32;
-                let at = match place {
-                    Place::Middle => free.map(|n| n / 2),
-                    Place::Left => free.map(|n| margin.min(n)),
-                    Place::Right => [free[0].saturating_sub(margin), margin.min(free[1])],
-                };
+                let at = place.at(self.picture, size, em.round() as u32);
                 Some(Arc::new(Pane { at, size, texels }))
             }
             Err(why) => {
@@ -482,8 +489,28 @@ impl Panels {
 #[derive(Clone, Copy)]
 enum Place {
     Middle,
-    Left,
-    Right,
+    Panel(u8),
+}
+
+// Apply the minimum text size before fitting, so even small outputs contain
+// the whole panel. Text and geometry always receive the same scale.
+fn fit(picture: [u32; 2], page: [f32; 2], scale: f32) -> f32 {
+    let [width, height] = picture.map(|n| n as f32);
+    (height / 64.0 * scale).max(6.0).min(0.94 * width / page[0]).min(0.94 * height / page[1])
+}
+
+impl Place {
+    fn at(self, picture: [u32; 2], size: [u32; 2], margin: u32) -> [u32; 2] {
+        let [w, h] = [0, 1].map(|i| picture[i].saturating_sub(size[i]));
+        let Place::Panel(position) = self else { return [w / 2, h / 2] };
+        let x = match position {
+            1 | 3 => w.saturating_sub(margin),
+            4 | 5 => w / 2,
+            _ => w.min(margin),
+        };
+        let y = if matches!(position, 2 | 3 | 5) { h.saturating_sub(margin) } else { h.min(margin) };
+        [x, y]
+    }
 }
 
 /// Does what the player wanted, and lets the menu say how it went.
@@ -506,6 +533,27 @@ fn done(menu: &mut Menu, act: Act) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_positions_keep_the_edges_and_centers_at_every_size() {
+        let picture = [101, 81];
+        let panel = [30, 20];
+        let expected = [[5, 5], [66, 5], [5, 56], [66, 56], [35, 5], [35, 56]];
+        for (position, at) in expected.into_iter().enumerate() {
+            let place = Place::Panel(position as u8);
+            assert_eq!(place.at(picture, panel, 5), at);
+            for output in [[1, 1], [160, 90], [1280, 720], [3840, 2160]] {
+                for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5] {
+                    let page = [24.0, 40.0];
+                    let em = fit(output, page, scale);
+                    let size = page.map(|n| (n * em).ceil() as u32);
+                    let origin = place.at(output, size, em.round() as u32);
+                    assert!((0..2).all(|i| origin[i] + size[i] <= output[i]));
+                }
+            }
+        }
+        assert_eq!(Place::Middle.at(picture, panel, 5), [35, 30]);
+    }
 
     #[test]
     fn menu_key_routes_releases_and_keeps_alt_f4_available() {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Clear only the failed overlay save on a successful retry.
 // VODKA Continued, 2026-12-26. Keep the selected multiplier separate from DLSS-G output.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
@@ -160,6 +161,13 @@ impl Menu {
     fn item(&mut self) -> Option<&mut Item> {
         let at = self.places.get(self.leaf)?.0;
         self.leaves.get_mut(self.leaf)?.items.get_mut(at)
+    }
+
+    /// Drawing can preview a choice while an arrow is held. Only settle writes it.
+    pub(super) fn preview(&mut self) -> Option<(&'static str, Option<usize>)> {
+        self.changed?;
+        let item = self.item()?;
+        if let Is::One { at, .. } = item.is { Some((item.key, at.checked_sub(1))) } else { None }
     }
 
     /// The value that nobody knows of yet, if it has stood long enough.
@@ -461,6 +469,19 @@ mod tests {
         assert_eq!(m.act(Do::Left, t), []);
         m.act(Do::LeafAfter, t);
         assert_eq!(m.item().unwrap().key, "a");
+    }
+
+    #[test]
+    fn preview_does_not_commit_a_held_setting_or_lose_default() {
+        let mut m = Menu::new(vec![Leaf { name: "Picture", items: vec![one("panel_position", 7)] }]);
+        let now = Instant::now();
+        assert!(m.preview().is_none());
+        assert!(m.act(Do::Left, now).is_empty());
+        assert_eq!(m.preview(), Some(("panel_position", Some(5))));
+        assert!(m.act(Do::Right, now).is_empty());
+        assert_eq!(m.preview(), Some(("panel_position", None)));
+        assert_eq!(m.due(now + RESTS), Some(Act::Set { key: "panel_position", to: 0 }));
+        assert!(m.preview().is_none());
     }
 
     #[test]

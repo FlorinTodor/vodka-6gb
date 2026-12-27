@@ -781,7 +781,7 @@ async function launchNative(): Promise<void> {
   // Blur checks the new game folder before it enters the config queue.
   if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return
   if (!available() || profileEditBlocked()) return
-  const detail = t('Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.')
+  const detail = t('Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.')
   if (!await confirmAction(t('Play native (Series X)'), `<p><bdi>${esc(profile)}</bdi></p><p>${esc(detail)}</p>`, t('Play'))) return
   if (!available() || profileEditBlocked()) return
   state.starting = true

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
 // VODKA Continued, 2026-12-27. Append an optional overlay default.
+// VODKA Continued, 2026-12-27. Extend the launch mapping with display preferences.
 //! One launch, including replacement processes. The desktop seeds three shortcuts
 //! before spawning the helper. Only the game writes the fourth byte, the live
 //! menu key. No filenames, settings text, user IDs or game logs cross this channel.
@@ -21,7 +22,31 @@ pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
 // Keep the original four bytes at the same offsets for older launchers
 // and games. The optional fifth byte holds mode + 1, zero means absent.
 const PREFIX: usize = 4;
-const SIZE: usize = PREFIX + 1;
+const WITH_MODE: usize = PREFIX + 1;
+const SIZE: usize = WITH_MODE + 3;
+
+// Off, top-left and a missing value must stay distinct. The size and
+// opacity fields are whole percentages, not truncated fractional scales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Defaults {
+    pub(crate) keys: [u8; 3],
+    pub(crate) mode: u8,
+    pub(crate) position: u8,
+    pub(crate) opacity: u8,
+    pub(crate) scale: u8,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            keys: [UNSET; 3],
+            mode: UNSET,
+            position: UNSET,
+            opacity: UNSET,
+            scale: UNSET,
+        }
+    }
+}
 
 fn overlay_mode(encoded: u8) -> Option<u8> {
     encoded.checked_sub(1).filter(|mode| *mode <= 2)
@@ -31,7 +56,7 @@ pub(crate) struct Channel(OwnedHandle);
 
 impl Channel {
     /// The launcher creates the mapping first. The game only opens an existing one.
-    pub(crate) fn connect(id: &str, defaults: Option<([u8; 3], u8)>) -> io::Result<Self> {
+    pub(crate) fn connect(id: &str, defaults: Option<Defaults>) -> io::Result<Self> {
         if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -58,10 +83,20 @@ impl Channel {
                 Self(OwnedHandle::from_raw_handle(raw.0))
             }
         };
-        if let Some((defaults, mode)) = defaults {
+        if let Some(Defaults {
+            keys,
+            mode,
+            position,
+            opacity,
+            scale,
+        }) = defaults
+        {
             channel.with_bytes::<SIZE, _>(|bytes| {
                 bytes[PREFIX].store(if mode <= 2 { mode + 1 } else { 0 }, Ordering::Release);
-                for (slot, value) in bytes.iter().zip(defaults) {
+                bytes[5].store(position.saturating_add(1), Ordering::Release);
+                bytes[6].store(opacity, Ordering::Release);
+                bytes[7].store(scale, Ordering::Release);
+                for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
             })?;
@@ -89,9 +124,25 @@ impl Channel {
     #[allow(dead_code)] // Only the game reads the desktop default.
     pub(crate) fn overlay(&self) -> Option<u8> {
         let byte = self
-            .with_bytes::<SIZE, _>(|bytes| bytes[PREFIX].load(Ordering::Acquire))
+            .with_bytes::<WITH_MODE, _>(|bytes| bytes[PREFIX].load(Ordering::Acquire))
             .ok()?;
         overlay_mode(byte)
+    }
+
+    // Keep the four- and five-byte reads independent. Older mappings may
+    // reject this longer view or provide only zeroes after their prefix.
+    pub(crate) fn appearance(&self) -> [u8; 3] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            [
+                bytes[5]
+                    .load(Ordering::Acquire)
+                    .checked_sub(1)
+                    .unwrap_or(UNSET),
+                bytes[6].load(Ordering::Acquire),
+                bytes[7].load(Ordering::Acquire),
+            ]
+        })
+        .unwrap_or([UNSET; 3])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -124,13 +175,21 @@ mod tests {
         let id = format!("{:032x}", GUID::new().unwrap().to_u128());
         assert!(Channel::connect(&id, None).is_err());
         let keys = [0x72, UNSET, 0];
-        let desktop = Channel::connect(&id, Some((keys, 2))).unwrap();
-        assert!(Channel::connect(&id, Some(([0; 3], UNSET))).is_err());
+        let defaults = Defaults {
+            keys,
+            mode: 2,
+            position: 0,
+            opacity: 65,
+            scale: 125,
+        };
+        let desktop = Channel::connect(&id, Some(defaults)).unwrap();
+        assert!(Channel::connect(&id, Some(Defaults::default())).is_err());
         assert_eq!(desktop.read().unwrap(), [0x72, UNSET, 0, 0]);
         for vk in [0x72, 0x79, 0x71] {
             let game = Channel::connect(&id, None).unwrap();
             assert_eq!(game.read().unwrap()[..3], keys);
             assert_eq!(game.overlay(), Some(2));
+            assert_eq!(game.appearance(), [0, 65, 125]);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }

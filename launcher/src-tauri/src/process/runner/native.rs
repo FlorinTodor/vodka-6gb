@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::native_shortcuts::{Channel, KEYS, UNSET};
+use crate::native_shortcuts::{Channel, Defaults, KEYS, UNSET};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -62,22 +62,28 @@ fn emit_native(app: &AppHandle, status: &Status) {
 // The active profile is already saved under the settings gate. Read only
 // its title settings, never inactive profiles, arbitrary variables or an
 // alternative native data directory. No file is created for missing settings.
-fn profile_defaults(data: &Path) -> ([u8; 3], u8) {
+fn profile_defaults(data: &Path) -> Defaults {
     if !data.is_absolute() {
-        return ([UNSET; 3], UNSET);
+        return Defaults::default();
     }
-    let values = settings::load(data).unwrap_or_default();
-    let choice = |key: &str| {
-        let Some(value) = values.get(key) else {
-            return UNSET;
-        };
-        let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else {
-            return UNSET;
-        };
-        def.choice_index(value)
-            .map_or(UNSET, |i| def.choices[i].value as u8)
+    let Ok(values) = settings::load(data) else {
+        return Defaults::default();
     };
-    (KEYS.map(choice), choice("perf_overlay"))
+    let choice = |key: &str, inherit: bool, unit: f64| {
+        let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
+        let value = values
+            .get(key)
+            .map(String::as_str)
+            .or_else(|| if inherit { def.layer_default() } else { None })?;
+        Some((def.choices[def.choice_index(value)?].value * unit).round() as u8)
+    };
+    Defaults {
+        keys: KEYS.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
+        mode: choice("perf_overlay", false, 1.0).unwrap_or(UNSET),
+        position: choice("panel_position", true, 1.0).unwrap_or(UNSET),
+        opacity: choice("overlay_opacity", true, 100.0).unwrap_or(UNSET),
+        scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
+    }
 }
 
 fn menu_label(vk: u8) -> Option<String> {
@@ -155,20 +161,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let path = settings::path(dir);
-        assert_eq!(profile_defaults(dir), ([UNSET; 3], UNSET));
+        let usual = Defaults {
+            position: 0,
+            opacity: 80,
+            scale: 100,
+            ..Defaults::default()
+        };
+        assert_eq!(profile_defaults(Path::new("relative")), Defaults::default());
+        assert_eq!(profile_defaults(dir), usual);
         assert!(!path.parent().unwrap().exists());
         std::fs::create_dir(path.parent().unwrap()).unwrap();
         let ini =
             "menu_key = F2\npanel_key = PgUp\nfirst_person_key = Disabled\nperf_overlay = Simple\n";
         std::fs::write(&path, ini).unwrap();
-        assert_eq!(profile_defaults(dir), ([0x71, 0x21, 0], 1));
+        assert_eq!(
+            profile_defaults(dir),
+            Defaults {
+                keys: [0x71, 0x21, 0],
+                mode: 1,
+                ..usual
+            }
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
         std::fs::write(
             &path,
             "menu_key = F5\npanel_key = f10\nfirst_person_key = default\n",
         )
         .unwrap();
-        assert_eq!(profile_defaults(dir), ([UNSET; 3], UNSET));
+        assert_eq!(profile_defaults(dir), usual);
         for (mode, expected) in [
             ("off", 0),
             ("full", 2),
@@ -176,8 +196,32 @@ mod tests {
             ("broken", UNSET),
         ] {
             std::fs::write(&path, format!("perf_overlay = {mode}\n")).unwrap();
-            assert_eq!(profile_defaults(dir), ([UNSET; 3], expected));
+            assert_eq!(
+                profile_defaults(dir),
+                Defaults {
+                    mode: expected,
+                    ..usual
+                }
+            );
         }
+        let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
+        std::fs::write(&path, appearance).unwrap();
+        assert_eq!(
+            profile_defaults(dir),
+            Defaults {
+                position: 5,
+                opacity: 55,
+                scale: 125,
+                ..Defaults::default()
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), appearance);
+        std::fs::write(
+            &path,
+            "panel_position=middle\npanel_scale=90%\noverlay_opacity=2%\n",
+        )
+        .unwrap();
+        assert_eq!(profile_defaults(dir), usual);
         for key in [0, 0x74, 0x78, UNSET] {
             assert_eq!(menu_label(key), None);
         }

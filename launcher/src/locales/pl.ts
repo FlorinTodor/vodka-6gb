@@ -2342,7 +2342,7 @@ export default {
   "Needs {0} on {1} or higher.": "Wymaga opcji {0} na poziomie {1} lub wyższym.",
   "Play native (Series X)": "Graj natywnie (Series X)",
   "Native game running": "Gra działa natywnie",
-  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcuts and performance overlay mode override desktop defaults.": "Wymaga przygotowanego pakietu Series X. Natywne zapisy są oddzielne. Gra przejmuje rozdzielczość, limity pamięci, pamięć podręczną tekstur i ręczną diagnostykę GPU. Natywne ustawienia skrótów i trybu nakładki wydajności mają pierwszeństwo przed ustawieniami programu uruchamiającego.",
+  "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "Wymaga przygotowanego pakietu Series X. Natywne zapisy są oddzielne. Gra przejmuje rozdzielczość, limity pamięci, pamięć podręczną tekstur i ręczną diagnostykę GPU. Natywne ustawienia skrótów i nakładki mają pierwszeństwo przed ustawieniami programu uruchamiającego.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Nieobsługiwana rozdzielczość w trybie natywnym. Wybierz domyślną lub 1920x1080 i spróbuj ponownie.",
   "Native play failed. Check the native play log, package and preparation.": "Tryb natywny nie zadziałał. Sprawdź dziennik gry natywnej, pakiet i jego przygotowanie.",
 } satisfies Record<string, string>

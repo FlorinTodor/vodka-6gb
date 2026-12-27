@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 //! The settings file: an ini of `key = value` lines under `[section]`
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
@@ -37,6 +38,7 @@ fn entry(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
 pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
+        Page::Controller => "controller",
         Page::Untested => "untested",
     }
 }
@@ -171,10 +173,11 @@ pub(super) fn default_text() -> String {
 ; values that are not among those listed, the log names.
 ",
     );
-    for page in [Page::Picture, Page::Untested] {
+    for page in [Page::Picture, Page::Untested, Page::Controller] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Controller => out.push_str("; Controller assignments for this computer.\n"),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",

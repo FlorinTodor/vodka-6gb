@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Port the performance advisor and F11 from main (f71bf6b6).
@@ -293,7 +294,17 @@ fn leaves() -> Vec<Leaf> {
     use larp_game::settings::Page;
     let all = settings::shown();
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
-    vec![leaf("Picture", Page::Picture), leaf("Engine", Page::Untested), controls::leaf(), controller::leaf()]
+    let mut controls = controller::leaf();
+    let status = hustler_input::edge::unavailable();
+    for option in all.iter().filter(|o| o.def.page == Page::Controller) {
+        let mut row = item(option);
+        if let Some(reason) = status {
+            row.is = Is::Unavailable(reason);
+            row.about = "Connect a DualSense Edge with native HID input enabled. Full reports unlock these choices. Saved assignments stay intact.".into();
+        }
+        controls.items.push(row);
+    }
+    vec![leaf("Picture", Page::Picture), leaf("Engine", Page::Untested), controls::leaf(), controls]
 }
 
 fn unavailable(why: render::Unavailable) -> (&'static str, &'static str) {
@@ -427,6 +438,10 @@ impl Panels {
                 // (The key that closes it ends what was begun.)
                 acts.extend(menu.settle());
                 acts.push(Act::Close);
+            }
+            if menu.edge_changed(hustler_input::edge::unavailable) {
+                menu.renew(leaves());
+                menu_changed = true;
             }
             let pad = hustler_input::pads_now();
             let nav = self.pads.read(Pads::buttons(&pad), now);

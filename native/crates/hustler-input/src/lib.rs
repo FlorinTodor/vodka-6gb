@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
@@ -12,6 +13,7 @@
 //! No reading waits: whatever can take time (a pad that has gone, motors, looking for new pads) is a thread's of its own.
 
 mod aircraft;
+pub mod edge;
 mod engine;
 mod feedback;
 mod frame;

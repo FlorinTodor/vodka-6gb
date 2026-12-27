@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Port overlay appearance from skuzadev, Nikita and xicvz.
@@ -104,11 +105,21 @@ pub enum Target {
     PanelPosition,
     StickSensitivity(Stick),
     StickCurve(Stick),
+    EdgeButton(EdgeButton),
     MenuScale,
     OverlayOpacity,
     /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
+}
+
+/// The four extra buttons on a DualSense Edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeButton {
+    LeftFn,
+    RightFn,
+    LeftPaddle,
+    RightPaddle,
 }
 
 /// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
@@ -143,7 +154,7 @@ impl Target {
             Target::ScreenEffect(effect) => Some(if effect.by_default() { "on" } else { "off" }),
             Target::DisplayMode => Some("borderless"),
             Target::FramePacing => Some("on"),
-            Target::VSync | Target::Hdr | Target::PerfOverlay => Some("off"),
+            Target::VSync | Target::Hdr | Target::PerfOverlay | Target::EdgeButton(_) => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelKey(key) => Some(key),
             Target::PerfAlerts => Some("auto"),
@@ -191,6 +202,7 @@ impl Target {
             | Target::PanelPosition
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
+            | Target::EdgeButton(_)
             | Target::MenuScale
             | Target::OverlayOpacity
             | Target::PanelSide => false,
@@ -347,6 +359,8 @@ pub enum Page {
     /// Fields whose effect was read in the title's code, and the layer's
     /// own option.
     Picture,
+    /// Hardware-specific controller assignments.
+    Controller,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
 }
@@ -434,6 +448,12 @@ macro_rules! degrees {
         &[$(c(stringify!($angle), $angle as f64)),+]
     };
 }
+
+const PAD_BUTTONS: &[Choice] = &[
+    c("off", 0.0), c("cross", 1.0), c("circle", 2.0), c("square", 3.0), c("triangle", 4.0), c("L1", 5.0),
+    c("R1", 6.0), c("L2", 7.0), c("R2", 8.0), c("L3", 9.0), c("R3", 10.0), c("d-pad up", 11.0),
+    c("d-pad down", 12.0), c("d-pad left", 13.0), c("d-pad right", 14.0), c("options", 15.0), c("touchpad click", 16.0),
+];
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
@@ -1102,6 +1122,46 @@ pub const SETTINGS: &[Setting] = &[
         choices: MENU_SCALES,
         when: When::Now,
         env: Some("LARP_MENU_SCALE"),
+    },
+    Setting {
+        key: "controller_edge_left_paddle",
+        page: Page::Controller,
+        label: "Edge / Left paddle",
+        about: "DualSense Edge only. Adds this button before gameplay remapping. Requires a full USB or Bluetooth report.",
+        target: Target::EdgeButton(EdgeButton::LeftPaddle),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_edge_right_paddle",
+        page: Page::Controller,
+        label: "Edge / Right paddle",
+        about: "DualSense Edge only. Adds this button before gameplay remapping. Requires a full USB or Bluetooth report.",
+        target: Target::EdgeButton(EdgeButton::RightPaddle),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_edge_left_fn",
+        page: Page::Controller,
+        label: "Edge / Left Fn",
+        about: "DualSense Edge only. Adds this button before gameplay remapping. Requires a full USB or Bluetooth report.",
+        target: Target::EdgeButton(EdgeButton::LeftFn),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "controller_edge_right_fn",
+        page: Page::Controller,
+        label: "Edge / Right Fn",
+        about: "DualSense Edge only. Adds this button before gameplay remapping. Requires a full USB or Bluetooth report.",
+        target: Target::EdgeButton(EdgeButton::RightFn),
+        choices: PAD_BUTTONS,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "left_stick_sensitivity",

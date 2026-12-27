@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
@@ -40,7 +41,14 @@ pub(crate) const STICKS: [(&str, u8); 4] = [
     ("right_stick_curve", 1),
 ];
 const WITH_STICKS: usize = WITH_BANNER + STICKS.len();
-const SIZE: usize = WITH_STICKS + 5 * 16;
+const WITH_BUTTONS: usize = WITH_STICKS + 5 * 16;
+pub(crate) const EDGE: [&str; 4] = [
+    "controller_edge_left_paddle",
+    "controller_edge_right_paddle",
+    "controller_edge_left_fn",
+    "controller_edge_right_fn",
+];
+const SIZE: usize = WITH_BUTTONS + EDGE.len();
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -87,6 +95,7 @@ pub(crate) struct Defaults {
     pub(crate) scale: u8,
     pub(crate) sticks: [u8; 4],
     pub(crate) buttons: Option<[[u8; 16]; 5]>,
+    pub(crate) edge: [u8; 4],
 }
 
 impl Default for Defaults {
@@ -101,6 +110,7 @@ impl Default for Defaults {
             scale: UNSET,
             sticks: [UNSET; 4],
             buttons: None,
+            edge: [UNSET; 4],
         }
     }
 }
@@ -163,6 +173,7 @@ impl Channel {
             scale,
             sticks,
             buttons,
+            edge,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -182,6 +193,10 @@ impl Channel {
                     for (byte, value) in bytes[WITH_STICKS..].iter().zip(layout.into_iter().flatten()) {
                         byte.store(value.saturating_add(1), Ordering::Release);
                     }
+                }
+                // Keep a missing profile distinct from an explicit Off.
+                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
@@ -250,13 +265,22 @@ impl Channel {
     }
 
     pub(crate) fn buttons(&self) -> Option<[[u8; 16]; 5]> {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_BUTTONS, _>(|bytes| {
             let mut layout = [[0; 16]; 5];
             for (slot, byte) in layout.iter_mut().flatten().zip(&bytes[WITH_STICKS..]) {
                 *slot = byte.load(Ordering::Acquire).checked_sub(1).filter(|&b| b <= 16)?;
             }
             Some(layout)
         }).ok()?
+    }
+
+    pub(crate) fn edge(&self) -> [u8; 4] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| {
+                let value = bytes[WITH_BUTTONS + i].load(Ordering::Acquire).wrapping_sub(1);
+                if value <= 16 { value } else { UNSET }
+            })
+        }).unwrap_or([UNSET; 4])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -313,6 +337,7 @@ mod tests {
             opacity: 65,
             scale: 125,
             sticks: [25, 0, 175, 1],
+            edge: [1, 16, 0, UNSET],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
         let desktop = Channel::connect(&id, Some(defaults)).unwrap();
@@ -327,6 +352,7 @@ mod tests {
             assert_eq!(game.appearance(), [0, 65, 125]);
             assert_eq!(game.sticks(), [25, 0, 175, 1]);
             assert_eq!(game.buttons(), defaults.buttons);
+            assert_eq!(game.edge(), defaults.edge);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -338,6 +364,7 @@ mod tests {
         assert_eq!(game.appearance(), [UNSET; 3]);
         assert_eq!(game.sticks(), [UNSET; 4]);
         assert_eq!(game.buttons(), None);
+        assert_eq!(game.edge(), [UNSET; 4]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

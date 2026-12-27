@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Clear only the failed overlay save on a successful retry.
@@ -122,6 +123,22 @@ impl Menu {
             place.0 = place.0.min(leaf.items.len().saturating_sub(1));
         }
         self.changed = None;
+    }
+
+    /// A connected Edge can switch from short to full reports. Rebuild the
+    /// controller page on that transition, never over a pending choice.
+    pub(super) fn edge_changed(&self, status: impl FnOnce() -> Option<&'static str>) -> bool {
+        if self.changed.is_some() {
+            return false;
+        }
+        let Some(row) = self.leaves.get(self.leaf).and_then(|leaf| leaf.items.iter().find(|i| i.key == "controller_edge_left_fn")) else {
+            return false;
+        };
+        let shown = match row.is {
+            Is::Unavailable(reason) => Some(reason),
+            _ => None,
+        };
+        status() != shown
     }
 
     /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.
@@ -414,6 +431,25 @@ mod tests {
         let keys = vec![item("Jump", Is::Key("Space".into())), item("back", Is::Does), item("set", Is::Fixed { value: "on".into(), by: "LARP_SET" })];
         let many: Vec<Item> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"].into_iter().map(|k| one(k, 3)).collect();
         Menu::new(vec![Leaf { name: "Picture", items: many }, Leaf { name: "Keys", items: keys }])
+    }
+
+    #[test]
+    fn edge_rows_follow_full_reports_without_discarding_a_pending_edit() {
+        let t = Instant::now();
+        let key = "controller_edge_left_fn";
+        let page = |row| vec![Leaf { name: "Controller", items: vec![row] }];
+        let mut m = Menu::new(page(item(key, Is::Unavailable("No Edge report"))));
+        assert!(!m.edge_changed(|| Some("No Edge report")));
+        assert!(m.act(Do::Right, t).is_empty());
+        assert_eq!(m.settle(), None);
+        assert!(m.edge_changed(|| None));
+        m.renew(page(one(key, 18)));
+        assert!(!m.edge_changed(|| None));
+        m.act(Do::Right, t);
+        assert!(!m.edge_changed(|| Some("No Edge report")));
+        assert_eq!(m.due(t + RESTS), Some(Act::Set { key, to: 1 }));
+        assert!(m.edge_changed(|| Some("No Edge report")));
+        assert!(!menu().edge_changed(|| panic!("unrelated page")));
     }
 
     #[test]

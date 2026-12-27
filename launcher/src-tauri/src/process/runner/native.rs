@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
@@ -5,7 +6,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, Channel, Defaults, KEYS, STICKS, UNSET};
+use crate::native_shortcuts::{BUTTON_KEYS, Channel, Defaults, EDGE, KEYS, STICKS, UNSET};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -156,6 +157,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         opacity: choice("overlay_opacity", true, 100.0).unwrap_or(UNSET),
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
         sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        edge: EDGE.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
 }
@@ -426,6 +428,10 @@ mod tests {
         expected[3][4] = 6;
         assert_eq!(profile_defaults(dir), Defaults { buttons: Some(expected), ..usual });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), buttons);
+        let edge = "[controller]\ncontroller_edge_left_paddle=touchpad click\ncontroller_edge_right_paddle=off\ncontroller_edge_left_fn=7\ncontroller_edge_right_fn=bad\n";
+        std::fs::write(&path, edge).unwrap();
+        assert_eq!(profile_defaults(dir), Defaults { edge: [16, 0, 7, UNSET], ..usual });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edge);
         let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
         std::fs::write(&path, appearance).unwrap();
         assert_eq!(

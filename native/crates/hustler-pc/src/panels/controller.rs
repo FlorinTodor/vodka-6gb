@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // https://git.vodka.build/skuza/vodka/pulls/19
@@ -98,8 +99,8 @@ pub(super) fn leaf() -> Leaf {
         }
     }).collect();
     for (key, label, about) in [
-        ("reset_pad", "Reset all buttons", "Restore the original buttons for all seats."),
-        ("follow_pad", "Use desktop buttons", "Clear native overrides and follow the desktop profile again."),
+        ("reset_pad", "Reset all buttons", "Restore action buttons in every seat. Keep separate Edge choices."),
+        ("follow_pad", "Use desktop buttons", "Use desktop action buttons in every seat. Keep separate Edge choices."),
     ] {
         if key == "follow_pad" && !controller::has_desktop() {
             continue;

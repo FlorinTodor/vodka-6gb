@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 //! PlayStation pads read straight from HID: the PS4's DualShock 4 (both
 //! revisions and Sony's wireless adapter) and the PS5's DualSense and
 //! DualSense Edge. They are not XInput devices, so without a remapper (Steam
@@ -631,6 +632,17 @@ fn apply_split_click(state: &mut PadState, create_held: bool) {
     state.buttons |= MENU;
 }
 
+/// Preserve Normal's order. A right-half touchpad click replaces View
+/// even when a rear button also adds View, unless Create is held.
+pub(super) fn apply_report_buttons(state: &mut PadState, back: Option<u8>, split_create: Option<bool>) {
+    if let Some(bits) = back {
+        crate::edge::add(state, bits);
+    }
+    if let Some(create) = split_create {
+        apply_split_click(state, create);
+    }
+}
+
 /// The pad in one input report, `None` for a report of another kind.
 /// `bluetooth`: the pad is connected over Bluetooth, where the DualSense's
 /// full report is 0x31 (one byte further in) and 0x01 is the short report
@@ -847,7 +859,7 @@ pub(super) fn release_report(
     )
 }
 
-pub(super) use host::{pads_into, rumble, stop_rumble};
+pub(super) use host::{edge_ready, pads_into, rumble, stop_rumble};
 use host::hid_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -953,7 +965,7 @@ mod host {
 
     use crate::feedback::Motors;
     use super::{
-        CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
+        CONNECTED_NOW, DONGLE, PadState, RELEASING, Sony, Triggers, apply_report_buttons,
         clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
         release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
         sync_active_hooks, triggers,
@@ -987,6 +999,10 @@ mod host {
         mac: Option<[u8; 6]>,
         /// `None` until the first report, and while the pad is silent.
         state: Option<PadState>,
+        /// Raw back buttons, only from a full DualSense Edge report.
+        back: Option<u8>,
+        /// For a split click, whether Create was also held in this report.
+        split_create: Option<bool>,
         /// Active virtual D-pad button pulse emitted by a touchpad swipe, merged
         /// on poll until its expiration so it never sticks if HID reports pause.
         touch_pulse: Option<(u32, Instant)>,
@@ -1012,10 +1028,15 @@ mod host {
     /// and a log line each time) while that pad stays open.
     static TWINS: Mutex<Vec<(Vec<u16>, [u8; 6])>> = Mutex::new(Vec::new());
 
+    pub(in super::super) fn edge_ready() -> bool {
+        lock().iter().any(|pad| pad.state.is_some() && pad.back.is_some())
+    }
+
     fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>) {
         out.clear();
         out.extend(pads.iter().filter_map(|pad| {
             let mut state = pad.state?;
+            apply_report_buttons(&mut state, pad.back, pad.split_create);
             if let Some((buttons, expires)) = pad.touch_pulse
                 && now < expires
             {
@@ -1129,6 +1150,8 @@ mod host {
             path: Vec::new(),
             mac: None,
             state: None,
+            back: None,
+            split_create: None,
             touch_pulse: None,
             rumble: crate::Feedback::current().motors(0x8000, 0x4000),
             releasing,
@@ -1150,6 +1173,8 @@ mod host {
             path: Vec::new(),
             mac: None,
             state,
+            back: None,
+            split_create: None,
             touch_pulse,
             rumble: Motors::default(),
             releasing: false,
@@ -1190,14 +1215,14 @@ mod host {
             buttons: super::VIEW,
             ..Default::default()
         };
-        apply_split_click(&mut only_touchpad, false);
+        apply_report_buttons(&mut only_touchpad, None, Some(false));
         assert_eq!(only_touchpad.buttons, super::MENU);
 
         let mut with_create = PadState {
             buttons: super::VIEW,
             ..Default::default()
         };
-        apply_split_click(&mut with_create, true);
+        apply_report_buttons(&mut with_create, None, Some(true));
         assert_eq!(with_create.buttons, super::VIEW | super::MENU);
     }
 
@@ -1350,7 +1375,7 @@ mod host {
             {
                 continue;
             }
-            let Some((handle, mut reports, pad, dongle)) = open(&path) else {
+            let Some((handle, mut reports, pad, product)) = open(&path) else {
                 continue;
             };
             // The Bluetooth HID service in the path; reports longer than USB's
@@ -1358,7 +1383,7 @@ mod host {
             let bluetooth = lower.contains("{00001124-") || reports.input.len() > 64;
             let link = Link {
                 pad,
-                dongle,
+                product,
                 bluetooth,
             };
             let name = pad.name();
@@ -1388,6 +1413,8 @@ mod host {
                             path: path.clone(),
                             mac,
                             state: None,
+                            back: None,
+                            split_create: None,
                             touch_pulse: None,
                             rumble: Motors::default(),
                             releasing: false,
@@ -1442,8 +1469,8 @@ mod host {
     #[derive(Clone, Copy)]
     struct Link {
         pad: Sony,
-        /// The DualShock 4 adapter, which reports while no pad is paired.
-        dongle: bool,
+        /// The verified Sony product, distinguishing the adapter and the Edge.
+        product: u16,
         bluetooth: bool,
     }
 
@@ -1454,14 +1481,16 @@ mod host {
     fn read(handle: HANDLE, id: u64, link: Link, mut reports: Reports) {
         let Link {
             pad: kind,
-            dongle,
+            product,
             bluetooth,
         } = link;
         // Sets the state (and optional touchpad pulse update), returning the
         // motor speeds the title wants.
-        let set = |state: Option<PadState>, pulse: Option<Option<(u32, Instant)>>| {
+        let set = |state: Option<PadState>, back: Option<u8>, split_create: Option<bool>, pulse: Option<Option<(u32, Instant)>>| {
             lock().iter_mut().find(|pad| pad.id == id).map(|pad| {
                 pad.state = state;
+                pad.back = back;
+                pad.split_create = split_create;
                 if let Some(pulse) = pulse {
                     pad.touch_pulse = pulse;
                 }
@@ -1591,7 +1620,7 @@ mod host {
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 touchpad.reset();
-                set(None, Some(None));
+                set(None, None, None, Some(None));
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
@@ -1605,12 +1634,13 @@ mod host {
             let report = &reports.input[..got as usize];
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
-            let state = if dongle && dongle_empty(report) {
+            let mut split_create = None;
+            let state = if product == DONGLE && dongle_empty(report) {
                 touchpad.reset();
                 pulse_update = Some(None);
                 Some(None)
             } else {
-                parse(kind, report, bluetooth).map(|mut state| {
+                parse(kind, report, bluetooth).map(|state| {
                     if touchpad_mode != crate::touchpad::TouchpadMode::Off {
                         let packets =
                             crate::touchpad::parse_report(kind, report, bluetooth);
@@ -1625,7 +1655,7 @@ mod host {
                             now,
                         );
                         if out.click_as_menu {
-                            apply_split_click(&mut state, create_held);
+                            split_create = Some(create_held);
                         }
                         if out.clear_pulse {
                             pulse_update = Some(None);
@@ -1641,7 +1671,7 @@ mod host {
                 })
             };
             if let Some(state) = state
-                && let Some(asked) = set(state, pulse_update)
+                && let Some(asked) = set(state, crate::edge::buttons(product, report, bluetooth), split_create, pulse_update)
             {
                 request = asked;
             }
@@ -1703,10 +1733,8 @@ mod host {
         }
     }
 
-    /// The pad at `path` opened for reading and writing, which pad it is and
-    /// whether it is the DualShock 4 adapter; `None` when it is something
-    /// else or cannot be opened.
-    fn open(path: &[u16]) -> Option<(HANDLE, Reports, Sony, bool)> {
+    /// Open a known Sony pad and keep its product ID for the report reader.
+    fn open(path: &[u16]) -> Option<(HANDLE, Reports, Sony, u16)> {
         let mut name = path.to_vec();
         name.push(0);
         // SAFETY: a terminated path; no security attributes or template.
@@ -1735,8 +1763,7 @@ mod host {
         if let Some(pad) = ours
             && let Some(reports) = Reports::for_device(handle)
         {
-            let dongle = attributes.VendorID == SONY && attributes.ProductID == DONGLE;
-            return Some((handle, reports, pad, dongle));
+            return Some((handle, reports, pad, attributes.ProductID));
         }
         // SAFETY: just opened.
         unsafe { CloseHandle(handle) };

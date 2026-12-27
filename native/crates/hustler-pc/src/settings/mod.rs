@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 // VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
@@ -30,7 +31,7 @@ use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, S
 
 use crate::engine;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{KEYS, STICKS, UNSET};
+use crate::start::desktop::shortcuts::{EDGE, KEYS, STICKS, UNSET};
 use crate::render::{GIVEN_UP, dlss, streamline};
 
 /// An option, and what the player wants of it.
@@ -336,6 +337,7 @@ pub fn load(path: PathBuf) {
     if let Some(keys) = desktop::keys() {
         appearance_defaults(&mut opts, keys.appearance());
         stick_defaults(&mut opts, keys.sticks());
+        edge_defaults(&mut opts, keys.edge());
         if let Some(alerts) = keys.alerts()
             && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
         {
@@ -387,6 +389,7 @@ fn tell(o: &Opt) {
         }
         Target::StickSensitivity(stick) => hustler_input::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => hustler_input::sticks::set_quadratic(stick, value == Some(1.0)),
+        Target::EdgeButton(button) => hustler_input::edge::set(button, value.unwrap_or(0.0) as u8),
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PerfAlerts => crate::panels::set_alerts(value.unwrap_or(1.0) as u8),
         Target::PanelKey(_) => {
@@ -491,6 +494,14 @@ fn stick_defaults(opts: &mut [Opt], values: [u8; 4]) {
     for ((key, unit), value) in STICKS.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
+        }
+    }
+}
+
+fn edge_defaults(opts: &mut [Opt], values: [u8; 4]) {
+    for (key, value) in EDGE.into_iter().zip(values) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = o.def.choices.iter().position(|c| c.value == f64::from(value));
         }
     }
 }
@@ -972,6 +983,28 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn edge_uses_each_saved_choice_and_distinguishes_off_from_default() {
+        let mut all = opts("[controller]\ncontroller_edge_left_fn=off\ncontroller_edge_right_fn=7\ncontroller_edge_right_fn=bad\n");
+        edge_defaults(&mut all, [16, UNSET, 2, 17]);
+        for (key, usual, value) in [
+            ("controller_edge_left_paddle", "touchpad click", Some(16.0)),
+            ("controller_edge_right_paddle", "off", None),
+            ("controller_edge_left_fn", "circle", Some(0.0)),
+            ("controller_edge_right_fn", "off", Some(7.0)),
+        ] {
+            let o = opt(&mut all, key);
+            assert_eq!(o.usual(), usual);
+            assert_eq!(o.value(), value);
+            assert_eq!(o.def.choices.len(), 17);
+            assert_eq!(o.def.page, larp_game::settings::Page::Controller);
+            assert!(!idle(o.def) && !o.def.ini_only() && !o.def.at_launch() && !o.def.target.in_block());
+            assert_eq!(o.def.when, When::Now);
+            o.pick = choice(o.def, "default").unwrap();
+            assert_eq!(o.value().unwrap_or_default(), if usual == "circle" { 2.0 } else if usual == "off" { 0.0 } else { 16.0 });
+        }
     }
 
     #[test]

@@ -68,6 +68,8 @@ With native actions on and both yaw routes available, use LB/RB or L1/R1 to turn
 
 **Drone races** use the original flight keys even if you change the aircraft controls. With keyboard driving enabled, try changing aircraft yaw, pitch and landing gear in F10. Check that a drone still uses Q/E, Shift/Ctrl and G where those keys are free. Shared movement keys still apply. Return to a plane or helicopter and check your custom keys and the displayed prompts.
 
+**Walk** starts unbound. In **F10 > Keys and mouse**, bind Walk and choose **Walk speed** (10% to 100%, default 30%). Or put `Walk = LAlt` and `WalkScale = 35%` in `bindings.ini`. A fraction such as `0.35` works too. With the default Alt mouse stick, Left Alt now slows movement on foot and Right Alt still steers the stick. Check diagonal movement, a vehicle, the weapon wheel and a restart. Delete the Walk binding in F10 to restore both sides of Alt.
+
 **Nitro** starts unbound. With keyboard driving on, choose a free key in the launcher or under **F10 > Keys and mouse**, or set `Nitro = LShift` in a test copy. Use a key you can hold. Keep Quick Navigation, manual stick control, the sensitivity brackets and shortcuts free. F10 flags a conflicting saved key as in use. Tap to honk, hold for nitro in a car equipped with it. Boats use the same horn button. Left Shift should allow full steering without leaning. Right Shift should still lean. Check Sprint on foot, the horn key and Quick Navigation separately. Rebinding takes effect live. Restart to refresh the cached key icons.
 
 ### Controller-only play

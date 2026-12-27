@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
@@ -34,6 +35,19 @@ fn nearest(of: &[f32], now: f32) -> usize {
     (0..of.len()).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
 }
 
+// Keep fractions from a hand-edited file visible until the player
+// chooses another step. Index zero always represents 10 percent.
+fn walk_choices(scale: f32) -> (Vec<String>, usize) {
+    let percent = (scale * 100.0).round() as usize;
+    let mut labels: Vec<_> = (10..=100).map(|v| format!("{v}%")).collect();
+    if scale != percent as f32 / 100.0 {
+        let at = labels.len();
+        labels.push(format!("{scale} (custom)"));
+        return (labels, at);
+    }
+    (labels, percent - 10)
+}
+
 // A short nonzero ramp must never display as off. Prefer the lower step on ties.
 fn gas_ramp_index(saved: u16) -> usize {
     (usize::from(saved != 0)..GAS_RAMP_STEPS.len()).min_by_key(|&i| GAS_RAMP_STEPS[i].abs_diff(saved)).unwrap_or(0)
@@ -43,7 +57,7 @@ fn done<T>(written: Result<T, String>) -> Result<(), String> {
     written.map(|_| ())
 }
 
-const CONTROLS: [Control; 13] = [
+const CONTROLS: [Control; 14] = [
     Control {
         key: "AimSensitivity",
         label: "Mouse speed",
@@ -64,6 +78,17 @@ const CONTROLS: [Control; 13] = [
         about: "The camera looks down when the mouse goes up.",
         now: || switch(mnk::invert_y()),
         set: |to| done(mnk::set_invert_y(to == 1)),
+    },
+    Control {
+        key: "WalkScale",
+        label: "Walk speed",
+        about: "How far the movement keys push the stick while holding Walk on foot. Bind Walk below to use it. Default 30%.",
+        now: || walk_choices(mnk::walk_scale()),
+        set: |to| {
+            // Returning to the custom entry before the menu applies a change keeps the original fraction.
+            if to == 91 { return Ok(()); }
+            done(mnk::set_walk_scale(10 + to as u8))
+        },
     },
     Control {
         key: "SprintMode",
@@ -203,6 +228,21 @@ mod tests {
     fn the_nearest_of_the_steps_is_what_is_set() {
         assert_eq!([0.0, 0.0022, 0.0023, 1.0].map(|v| nearest(&AIM, v)), [0, 7, 7, 12]);
         assert!(AIM.is_sorted() && STICK.is_sorted());
+    }
+
+    #[test]
+    fn walk_speed_keeps_custom_fractions_and_the_whole_percent_range() {
+        assert!(has("WalkScale") && !has("Walk"));
+        assert!(mnk::CONTROLS.iter().any(|m| m.key == "Walk" && m.default_text == "none"));
+        for percent in 10..=100 {
+            let (labels, at) = walk_choices(percent as f32 / 100.0);
+            assert_eq!(labels.len(), 91);
+            assert_eq!(at + 10, percent);
+            assert_eq!(labels[at], format!("{percent}%"));
+        }
+        let (labels, at) = walk_choices(0.375);
+        assert_eq!(labels[at], "0.375 (custom)");
+        assert_eq!((labels[27].as_str(), labels[28].as_str()), ("37%", "38%"));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When, auto_frame_rate, size, size_of, title_lists};
 
 use crate::engine;
-use crate::render::{GIVEN_UP, dlss, streamline};
+use crate::render::{GIVEN_UP, dlss, nr, streamline};
 
 /// An option, and what the player wants of it.
 struct Opt {
@@ -286,6 +286,8 @@ fn tell(o: &Opt) {
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
         Target::FrameGeneration => streamline::generate(value),
+        Target::NeuralRendering => nr::choose(value == Some(1.0)),
+        Target::NeuralRenderingScale => nr::choose_scale(value),
         Target::Upscaler => dlss::choose(value),
         Target::UpscalerScale => dlss::choose_scale(value),
         Target::Reflex => streamline::hold_back(value),
@@ -373,10 +375,11 @@ fn idle(of: &Setting) -> bool {
     match of.target {
         Reflex => return !streamline::there(),
         FrameGeneration => return !(streamline::there() && dlss::there()),
+        NeuralRendering | NeuralRenderingScale => return !nr::there(),
         Upscaler | UpscalerScale => return !dlss::there(),
         _ => {}
     }
-    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
+    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
     later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
@@ -931,7 +934,13 @@ mod tests {
     #[test]
     fn a_menu_has_only_what_does_something() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
-        let nothing = ["reflex", "upscaler", "upscaler_mode", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        let nothing = ["reflex", "ray_reconstruction", "frame_generation", "hdr", "sync_interval"];
+        for key in ["upscaler", "upscaler_mode"] {
+            assert_eq!(hidden.contains(&key), !dlss::there());
+        }
+        for key in ["neural_rendering", "neural_rendering_scale"] {
+            assert_eq!(hidden.contains(&key), !nr::there());
+        }
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         assert!(choose("no such thing", None).is_err());
     }

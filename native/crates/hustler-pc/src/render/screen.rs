@@ -23,7 +23,7 @@ use windows::core::{BOOL, Interface};
 use super::slow::{self, On};
 use super::submit::lock;
 use super::textures::{Tex, Textures};
-use super::{framegen, frames, pictures, reflex, streamline};
+use super::{framegen, frames, nr, pictures, reflex, streamline};
 use crate::d3d::err;
 use crate::panels::Pane;
 use crate::system::{self, window};
@@ -82,6 +82,7 @@ struct State {
     sheets: Vec<Sheet>,
     pass: Pass,
     air: Air,
+    nr: nr::State,
     /// For frame generation.
     bare: Option<framegen::Bare>,
     chain: Option<Chain>,
@@ -113,6 +114,7 @@ impl Screen {
             sheets: Vec::new(),
             pass: Pass::new(device)?,
             air: Air::new(device)?,
+            nr: nr::State::default(),
             bare: None,
             chain: None,
             lost: false,
@@ -138,6 +140,7 @@ impl Screen {
         s.microseconds += began.elapsed().as_micros() as u64;
         slow::spent(On::Screen, began.elapsed());
         if let Err(why) = done {
+            s.nr.discard();
             // (A device that is gone does not come back.)
             // SAFETY: a plain query.
             if unsafe { s.device.GetDeviceRemovedReason() }.is_err() {
@@ -185,6 +188,8 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
 
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
+        // Consume once even if a later window or plane check fails.
+        let inputs = framegen::take();
         let frame = frames::so_far() + 1;
         // The picture is the one for a bright screen, if there is one (it comes second then); else the first.
         let under = planes.iter().position(|p| p.colours == BRIGHT).unwrap_or(0);
@@ -228,9 +233,15 @@ impl State {
         let (buffer, view) = &chain.targets[turn];
         let panes = (self.over)(size);
         let number = reflex::present();
-        let inputs = framegen::take();
-        // (Without an interface the picture is as good as one without it.)
-        let bare = if framegen::on() && inputs.is_some() && over.is_some() {
+
+        let bright = planes[under].colours == BRIGHT;
+        let enhanced = self.nr.present(&self.device, &list, &picture.resource, size, format, bright, inputs.as_ref(), &mut flight.nr);
+        let scene = || match &enhanced {
+            Some((texture, format)) => Part { texture, format: *format, bright },
+            None => Part { texture: &picture.resource, format, bright },
+        };
+        // Panels are UI too, even on frames without an engine overlay.
+        let bare = if framegen::on() && inputs.is_some() && (over.is_some() || !panes.is_empty() || enhanced.is_some()) {
             framegen::Bare::next(&mut self.bare, &self.device, size, format).map_err(|why| note(&mut self.whys, why)).ok()
         } else {
             None
@@ -239,13 +250,13 @@ impl State {
         let read = unsafe {
             if let Some((bare, view)) = &bare {
                 framegen::Bare::begins(&list, bare);
-                let under = Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT };
+                let under = scene();
                 self.pass.draw(&self.device, &list, n as u32, *view, size, format, &Laid { under, over: None, white: chain.white })?;
                 framegen::Bare::ends(&list, bare);
             }
             barrier(&list, buffer, Use::Shown, Use::Target);
             let laid = Laid {
-                under: Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT },
+                under: scene(),
                 over: over.as_ref().map(|(t, f, bright)| Part { texture: &t.resource, format: *f, bright: *bright }),
                 white: chain.white,
             };
@@ -344,7 +355,7 @@ unsafe fn barrier(list: &ID3D12GraphicsCommandList7, buffer: &ID3D12Resource, fr
 ///
 /// # Safety
 /// As [`barrier`].
-unsafe fn read_back(
+pub(super) unsafe fn read_back(
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList7,
     buffer: &ID3D12Resource,
@@ -382,7 +393,7 @@ unsafe fn read_back(
 }
 
 /// What is in memory of the processor's that the card wrote.
-fn mapped(from: &ID3D12Resource) -> Result<Vec<u8>, String> {
+pub(super) fn mapped(from: &ID3D12Resource) -> Result<Vec<u8>, String> {
     let mut p = std::ptr::null_mut();
     // SAFETY: the card is through with it (the caller waited); read within its size.
     unsafe {
@@ -481,6 +492,7 @@ struct Flight {
     open: bool,
     until: u64,
     pictures: Vec<Arc<Tex>>,
+    nr: Option<nr::Held>,
 }
 
 /// The present's lists.
@@ -520,6 +532,14 @@ impl Air {
     fn open(&mut self, device: &ID3D12Device) -> Result<usize, String> {
         // SAFETY: a plain query.
         let done = unsafe { self.fence.GetCompletedValue() };
+        if done == u64::MAX {
+            return Err("device lost at present".into());
+        }
+        for flight in &mut self.all {
+            if flight.until <= done {
+                flight.nr = None;
+            }
+        }
         let oldest = (0..self.all.len()).min_by_key(|&i| self.all[i].until);
         let i = match oldest {
             Some(i) if self.all[i].until <= done || self.all.len() >= IN_THE_AIR => i,
@@ -533,13 +553,14 @@ impl Air {
                     list.Close().map_err(err("the present's list"))?;
                     (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
                 };
-                self.all.push(Flight { allocator, list, open: false, until: 0, pictures: Vec::new() });
+                self.all.push(Flight { allocator, list, open: false, until: 0, pictures: Vec::new(), nr: None });
                 self.all.len() - 1
             }
         };
         self.wait(self.all[i].until)?;
         let f = &mut self.all[i];
         f.pictures.clear();
+        f.nr = None;
         // SAFETY: the card is through with both.
         unsafe {
             // (A present that failed left it open, and one that is open does not begin anew. What is in it goes nowhere.)

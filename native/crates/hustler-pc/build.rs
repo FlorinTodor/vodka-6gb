@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const SHADERS: &[(&str, &str, &str)] = &[
+    ("nr.hlsl", "nr.dxil", "-T cs_6_0 -E main"),
     ("quad_mask.hlsl", "quad_mask.dxil", "-T ps_6_0 -E main"),
     ("rays.hlsl", "rays_triangles.dxil", "-T cs_6_6 -E triangles"),
     ("rays.hlsl", "rays_corners.dxil", "-T cs_6_6 -E corners"),
@@ -50,6 +51,8 @@ fn main() {
     let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc".into());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-changed=shaders");
+    println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/transfer.hlsl");
+    println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/dlss/nr/shader.hlsl");
     // A different compiler can change DXIL even when the recipe is identical.
     if std::path::Path::new(&dxc).is_absolute() {
         println!("cargo:rerun-if-changed={}", dxc.to_string_lossy());

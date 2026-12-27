@@ -17,7 +17,7 @@ const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOUR
 /// What a picture without the interface is in between its uses.
 const BARE_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 /// Copies taken in turn: Streamline reads a frame's after its present, in work of its own.
-const SETS: usize = 4;
+pub(super) const SETS: usize = 4;
 /// And so many presents nothing it was given goes.
 const KEPT: usize = 8;
 
@@ -62,8 +62,8 @@ fn texture(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOU
 
 /// Copies of a frame's depth and motion.
 pub(super) struct Copies {
-    depth: ID3D12Resource,
-    motion: ID3D12Resource,
+    pub(super) depth: ID3D12Resource,
+    pub(super) motion: ID3D12Resource,
     of: [(u64, u32, i32); 2],
 }
 
@@ -90,9 +90,21 @@ pub(super) struct Said {
 
 /// A frame, from its upscaler's call to its present.
 pub(super) struct Inputs {
-    copies: Arc<Copies>,
-    said: Said,
+    pub(super) copies: Arc<Copies>,
+    pub(super) said: Said,
     camera: Option<Camera>,
+}
+
+impl Inputs {
+    pub(super) fn view(&self) -> Option<View> {
+        View::of(self.camera.as_ref()?, self.said.planes, self.said.fov, self.said.depth_inverted)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test(depth: ID3D12Resource, motion: ID3D12Resource, said: Said) -> Self {
+        let copies = Arc::new(Copies { depth, motion, of: [(0, 0, 0); 2] });
+        Self { copies, said, camera: None }
+    }
 }
 
 static PENDING: Mutex<Vec<(u64, Inputs)>> = Mutex::new(Vec::new());
@@ -247,10 +259,16 @@ static EARLIER: Mutex<Option<View>> = Mutex::new(None);
 /// Right before the present of the frame `number`: Streamline is given what there is of it. `bare`: its picture without the interface.
 pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) {
     if !on() {
+        // Deliver the off transition too. Otherwise the last active count
+        // can keep openNR paused after an F10 change.
+        if streamline::generating() > 0 {
+            streamline::present(number, None, size, buffers, 0);
+            *held(&EARLIER) = None;
+        }
         return;
     }
     let mut earlier = held(&EARLIER);
-    let view = inputs.as_ref().and_then(|i| View::of(i.camera.as_ref()?, i.said.planes, i.said.fov, i.said.depth_inverted));
+    let view = inputs.as_ref().and_then(Inputs::view);
     let camera = view.as_ref().map(|view| for_streamline(view, earlier.as_ref().unwrap_or(view)));
     match &inputs {
         None => WITHOUT.fetch_add(1, Relaxed),
@@ -357,7 +375,7 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(super) struct View {
     /// Camera space to the world, and back.
     to_world: M4,
     from_world: M4,

@@ -35,6 +35,10 @@ const FFX_MV_JITTERED: u32 = 1 << 2;
 const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
+// Keep NR inside the NGX module so raw maps and entry points stay private.
+#[path = "nr.rs"]
+pub(crate) mod nr;
+
 // NGX constants (`nvsdk_ngx_defs.h`).
 const NGX_VERSION_API: u32 = 0x15;
 const NGX_ENGINE_CUSTOM: i32 = 0;
@@ -216,6 +220,8 @@ impl Map {
 
 /// The core's functions and what init gave.
 struct Ngx {
+    capability: GetParams,
+    nr: Result<nr::Models, &'static str>,
     allocate: GetParams,
     destroy: DestroyParams,
     create: CreateFeature,
@@ -509,6 +515,10 @@ pub(crate) fn prepare() -> bool {
 }
 
 pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
+    let _held = lock();
+    if ngx().is_some() {
+        return Ok("already initialized".into());
+    }
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
@@ -529,13 +539,18 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    let folder = folder();
-    // (For good: the core looks there later too.)
-    let paths: &'static [*const u16] = Box::leak(vec![Box::leak(wide(&folder).into_boxed_slice()).as_ptr()].into_boxed_slice());
+    let folders = model_dirs();
+    // Pin every NR model before the first capability probe. Absence of the
+    // optional model does not prevent Super Resolution from initializing.
+    let nr = nr::discover(device, &folders);
+    // The core also searches these folders during delayed loads.
+    let paths: &'static [*const u16] = Box::leak(folders.iter().map(|folder| {
+        Box::leak(wide(folder).into_boxed_slice()).as_ptr()
+    }).collect::<Vec<_>>().into_boxed_slice());
     let log = std::env::var("LARP_DLSS_LOG").is_ok_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
         paths: paths.as_ptr(),
-        path_count: 1,
+        path_count: paths.len() as u32,
         internal: std::ptr::null_mut(),
         log: log.then_some(ngx_log as LogCallback),
         log_level: u32::from(log),
@@ -559,21 +574,39 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
     }
     let map = Map { params: caps, layout };
     let (there, why) = (map.get_i32(c"SuperSampling.Available"), map.get_i32(c"SuperSampling.FeatureInitResult"));
+    let nr = nr.and_then(|models| models.select(&map));
+    if let Err(reason) = nr.as_ref() {
+        tracing::info!("DLSS NR unavailable: {reason}");
+    }
     // SAFETY: the core's own, asked for above.
     unsafe { destroy(caps) };
     if there != Some(1) {
-        return Err(format!("not available ({there:?}, {why:?}); its model is looked for in {folder}"));
+        return Err(format!("not available ({there:?}, {why:?})"));
     }
     let preset = preset();
     let dlaa_preset = if std::env::var_os("LARP_DLSS_PRESET").is_some() { preset } else { PRESET_K };
-    let _ = NGX.set(Ngx { allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset });
+    let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset });
     Ok(format!("ready ({core}; preset {}, {:.4} of the output's width and height)", preset_name(preset), scale()))
 }
 
 /// Where NVIDIA's model is (`nvngx_dlss.dll`): beside the program in `dlss`, unless somebody says otherwise.
 pub(super) fn folder() -> String {
     let beside = || std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("dlss").to_string_lossy().into_owned()));
-    std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty()).or_else(beside).unwrap_or_else(|| "dlss".into())
+    std::env::var("LARP_DLSS_PATH").ok().filter(|p| {
+        !p.trim().is_empty() && !std::path::Path::new(p).file_name().is_some_and(|f| f.eq_ignore_ascii_case("dlss-nr-compat"))
+    }).or_else(beside).unwrap_or_else(|| "dlss".into())
+}
+
+fn model_dirs() -> Vec<String> {
+    let mut dirs = vec![folder()];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+        && let Some(beside) = parent.join("dlss").to_str()
+        && !dirs[0].eq_ignore_ascii_case(beside)
+    {
+        dirs.push(beside.to_owned());
+    }
+    dirs
 }
 
 /// The engine's functions as they were, and where it says what its libraries can do.
@@ -900,7 +933,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
     let recorded = super::hooks::upscale(list, objects, |list: &ID3D12GraphicsCommandList7, given: &Given| {
-        if super::framegen::on() {
+        if super::framegen::on() || nr::active() {
             // SAFETY: an open list both are at home for, which keeps them.
             copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
         }

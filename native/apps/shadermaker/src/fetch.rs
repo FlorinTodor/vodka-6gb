@@ -89,6 +89,23 @@ pub fn there(bin: &Path, name: &str) -> Result<bool> {
     }))
 }
 
+// Optional local installs only. The unsigned compatibility model must never
+// be staged in a directory that NGX searches.
+const NR: [(&str, &str); 2] = [
+    ("dlss/nvngx_dlssnr.dll", "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f"),
+    ("dlss-nr-compat/nvngx_dlssnr.dll", "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed"),
+];
+
+fn stage_optional(source: &Path, bin: &Path, relative: &str, digest: &str) -> Result<()> {
+    let Ok(bytes) = std::fs::read(source.join(relative)) else { return Ok(()) };
+    if bytes.len() > u32::MAX as usize || sha256(&bytes) != digest {
+        return Ok(());
+    }
+    let to = bin.join(relative);
+    std::fs::create_dir_all(to.parent().expect("package subdirectory")).map_err(at(&to))?;
+    put(&to, |new| std::fs::write(new, &bytes).map_err(at(new)))
+}
+
 /// Stage only pinned dependencies and their licenses into a fresh generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
     for Wanted(_, relative, digest) in package(name)?.files {
@@ -104,6 +121,11 @@ pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
         let to = bin.join(relative);
         std::fs::create_dir_all(to.parent().expect("package subdirectory")).map_err(at(&to))?;
         put(&to, |new| std::fs::write(new, &bytes).map_err(at(new)))?;
+    }
+    if name == "nvidia" {
+        for (relative, digest) in NR {
+            stage_optional(source, bin, relative, digest)?;
+        }
     }
     Ok(())
 }
@@ -244,6 +266,28 @@ fn unzip(data: &[u8], name: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_models_are_pinned_and_stay_in_their_own_directories() {
+        let root = std::env::temp_dir().join(format!("nr-stage-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let bin = root.join("bin");
+        for (relative, digest) in NR {
+            stage_optional(&root, &bin, relative, digest).unwrap();
+            assert!(!bin.join(relative).exists());
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, relative.as_bytes()).unwrap();
+            stage_optional(&root, &bin, relative, digest).unwrap();
+            assert!(!bin.join(relative).exists());
+            stage_optional(&root, &bin, relative, &sha256(relative.as_bytes())).unwrap();
+        }
+        for (relative, _) in NR {
+            assert_eq!(std::fs::read(bin.join(relative)).unwrap(), relative.as_bytes());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_file_is_known_by_its_sha256() {

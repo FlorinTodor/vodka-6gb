@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Keep the save failure test on the writer's staging path.
 // VODKA Continued, 2026-12-27. Protect the shared desktop file at startup.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
@@ -914,13 +915,17 @@ fn upsert_ini_key(text: &str, key_name: &str, aliases: &[&str], value: &str) -> 
     joined
 }
 
+fn staging_path(path: &Path) -> PathBuf {
+    // A different editor may already own the usual .ini.new sibling.
+    path.with_extension(format!("ini.{}.new", std::process::id()))
+}
+
 /// Puts `text` in the file's place. After a power cut there is what was there before, or this, and nothing in between.
 fn replace_bindings(path: &Path, text: &str, expected: Option<&str>) -> std::io::Result<()> {
     if expected.is_none() {
         folder_of(path)?;
     }
-    // A different editor may already own the usual .ini.new sibling.
-    let tmp = path.with_extension(format!("ini.{}.new", std::process::id()));
+    let tmp = staging_path(path);
     let mut file = std::fs::File::create_new(&tmp)?;
     let result = (|| {
         file.write_all(text.as_bytes())?;
@@ -3332,7 +3337,7 @@ mod tests {
             Ok("MoveUp = Q\n".into())
         }).is_err());
         assert_eq!(text_of(&path).unwrap(), original);
-        let staged = path.with_extension(format!("ini.{}.new", std::process::id()));
+        let staged = staging_path(&path);
         assert!(!staged.exists());
         std::fs::File::create_new(&staged).unwrap().write_all(b"untouched").unwrap();
         assert!(set_binding("MoveUp", Some(b'Q')).is_err());
@@ -3389,7 +3394,7 @@ mod tests {
         assert!(!saved.contains("AutoPadLayout"));
         // Block the atomic save and check that neither the live hook nor the
         // thread-local cache sees the failed edit.
-        let temp = path.with_extension("ini.new");
+        let temp = staging_path(&path);
         std::fs::create_dir(&temp).unwrap();
         assert!(set_auto_pad_layout(true).is_err());
         assert!(!auto_pad_layout_enabled());

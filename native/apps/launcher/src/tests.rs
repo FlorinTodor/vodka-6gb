@@ -795,7 +795,11 @@ fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
     standalone.use_host_root(Some(cache.into())).unwrap();
     assert_eq!(standalone.root, before);
     for (args, expected) in [
-        (&["--hosted"][..], Some("faults")),
+        (
+            &["--hosted"][..],
+            Some(card_record(true, env::var("LARP_D3D12_DRED").ok().as_deref())),
+        ),
+        (&["--hosted", "--dred", "faults"], Some("faults")),
         (&["--hosted", "--dred", "off"], None),
         (&["--dred", "full", "--hosted"], Some("1")),
     ] {
@@ -830,5 +834,19 @@ fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
             Some(OsStr::new("1"))
         );
         assert_eq!(vars[OsStr::new("LARP_PROMPTS")], Some(OsStr::new("xbox")));
+    }
+}
+
+#[test]
+fn the_full_record_of_the_card_is_kept_only_when_the_launcher_asks() {
+    for (hosted, asked, kept) in [
+        (true, Some("hw"), "hw"),
+        (true, Some("1"), "1"),
+        (true, Some("0"), "faults"),
+        (true, Some(" "), "faults"),
+        (true, None, "faults"),
+        (false, Some("1"), "faults"),
+    ] {
+        assert_eq!(card_record(hosted, asked), kept, "{hosted} {asked:?}");
     }
 }

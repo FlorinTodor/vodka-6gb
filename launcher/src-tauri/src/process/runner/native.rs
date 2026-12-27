@@ -192,7 +192,8 @@ impl Runner {
     ) -> Result<()> {
         // The separate play button must respect the same startup limits as Renderer.
         let hardware = crate::hardware::detect();
-        if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os) {
+        // Standalone play does not forward the hosted launcher’s custom environment.
+        if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os, false) {
             anyhow::bail!(why);
         }
         let operation = self.reserve(Kind::Play)?;

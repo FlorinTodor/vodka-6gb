@@ -145,6 +145,20 @@ fn number(text: Option<&str>, error: &'static str) -> Result<u64> {
         .ok_or_else(|| error.into())
 }
 
+/// The launcher reads these two: until the second one it shows the preparation, not a running game (`native.rs` there).
+const PREPARING: &str = "Preparing now.";
+const STARTING: &str = "Starting the game.";
+
+/// What the runtime keeps in case the card stops. The full record costs speed, so it is only for a player or a launcher that asks for it (after
+/// a run that ended that way). Otherwise it is the address the card could not read, which costs next to nothing.
+fn card_record(hosted: bool, asked: Option<&str>) -> &'static str {
+    match asked.map(str::trim) {
+        Some("hw") if hosted => "hw",
+        Some(asked) if hosted && !["", "0", "off"].contains(&asked) => "1",
+        _ => "faults",
+    }
+}
+
 fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(cwd);
@@ -519,7 +533,7 @@ impl Session {
             if saved.gpu_crash_diagnostics {
                 Some("1")
             } else {
-                hosted.then_some("faults")
+                hosted.then(|| card_record(hosted, env::var("LARP_D3D12_DRED").ok().as_deref()))
             }
         });
         let game = fs::canonicalize(game)?;
@@ -844,7 +858,7 @@ impl Session {
         };
         let dir = match select(current) {
             Err(why) if self.hosted => {
-                println!("{why} Preparing now.");
+                println!("{why} {PREPARING}");
                 self.prepare(&key, &adapter)?;
                 select(Generation::read(&self.root))?
             }
@@ -860,6 +874,7 @@ impl Session {
         }
         // The desktop reads the hosted output. Standalone launches keep one log across restarts.
         let log = if self.hosted {
+            println!("{STARTING}");
             None
         } else {
             Some(play_log(&self.root)?)

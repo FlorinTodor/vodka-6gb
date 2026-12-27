@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
+import { preparesShaders } from '../src/shaderStats.ts'
 import { nativeBlocked, pathsReady, pathFields } from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
@@ -19,7 +20,7 @@ function fixture() {
     icons: {}, firstRunReady: () => false, firstRunPlayHint: () => '', shadersReady: () => false,
     playWhenDone: () => false, setPlayWhenDone() {}, focusAfterStart: false,
     el: key => controls[key] ??= { classList: { toggle() {} }, hidePopover() {} },
-    nativeBlocked, pathFields, pathsReady, lastFacts: new WeakMap(),
+    nativeBlocked, pathFields, pathsReady, preparesShaders, lastFacts: new WeakMap(),
     t: (text, key) => text.replace('{0}', key), tx: text => text, esc: text => text.replaceAll('<', '&lt;'),
     commands: [], notices: [], prompts: [],
     async confirmAction(...args) { s.prompts.push(args); return true },
@@ -101,8 +102,10 @@ test('only a confirmed, saved keyboard file can be shared with the separate nati
 
 test('the separate native action follows the renderer gate even after confirmation', async () => {
   for (const [arch, os, reason] of [
-    ['rdna2', '10.0.26100', 'RX 6000'],
-    ['rdna3', '10.0.22631', '24H2'],
+    ['rdna2', '10.0.26100', 'Radeon'],
+    ['rdna3', '10.0.26100', 'Radeon'],
+    ['rdna4', '10.0.26100', 'Radeon'],
+    ['ada', '10.0.22631', '24H2'],
   ]) {
     const s = fixture()
     s.hardware = { arch, os }
@@ -111,7 +114,7 @@ test('the separate native action follows the renderer gate even after confirmati
     assert.ok(s.el('native-play').title.includes(reason))
     await s.launchNative()
     assert.deepEqual(s.commands, [])
-    s.hardware = { arch: 'rdna3', os: '10.0.26100' }
+    s.hardware = { arch: 'ada', os: '10.0.26100' }
     s.updateActionbar()
     assert.equal(s.el('native-play').disabled, false)
     assert.equal(s.el('native-play').title, '')

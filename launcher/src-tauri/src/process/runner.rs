@@ -96,6 +96,7 @@ impl Status {
             message: String::new(),
             done: None,
             total: None,
+            preparing: false,
             failed: false,
             cancelled: false,
             startup_error: None,
@@ -243,7 +244,14 @@ impl Runner {
         self.check_cancelled()?;
         #[cfg(windows)]
         if hosted::chosen(&config, kind)
-            && let Some(why) = hosted::refused(&hardware.arch, &hardware.os)
+            && let Some(why) = hosted::refused(
+                &hardware.arch,
+                &hardware.os,
+                config::custom_env(&config.launch.custom_env)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|(name, value)| name == hosted::ANY_RADEON && value == "1"),
+            )
         {
             anyhow::bail!(why);
         }
@@ -503,10 +511,15 @@ impl Runner {
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
             }
         }
+        #[cfg(windows)]
+        let native = hosted::chosen(config, kind);
+        #[cfg(not(windows))]
+        let native = false;
         let report = self.execute(
             first,
             output,
             kind == Kind::Play && config.launch.auto_minimize,
+            native,
         )?;
         if kind == Kind::Profile
             && report.exit.code() == Some(2)
@@ -515,7 +528,7 @@ impl Runner {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
             if run_nvprofile_elevated(&config.paths.larp_exe, root) {
                 let recheck = planned(ctx, config, root, kind, false)?;
-                return self.execute(recheck, output, false);
+                return self.execute(recheck, output, false, false);
             }
         }
         if self.should_translate(kind, &report, &config.launch.prepare_mode)? {
@@ -525,7 +538,7 @@ impl Runner {
             output.note("This runtime uses translate. Compatibility mode may leave the gameplay cache unchanged.");
             self.check_cancelled()?;
             let fallback = planned(ctx, config, root, kind, true)?;
-            let mut report = self.execute(fallback, output, false)?;
+            let mut report = self.execute(fallback, output, false, false)?;
             report.compatibility_mode = true;
             return Ok(report);
         }
@@ -560,6 +573,7 @@ impl Runner {
         command: Command,
         output: &mut Output,
         minimize_window: bool,
+        native: bool,
     ) -> Result<RunReport> {
         self.check_cancelled()?;
         let started = SystemTime::now()
@@ -572,7 +586,7 @@ impl Runner {
         let mut playtime = crate::playtime::Session::start(
             &output.app.state::<crate::Launcher>().base,
             output.status.kind,
-            crate::platform::WRAPPED,
+            crate::platform::WRAPPED || native,
             Instant::now(),
         );
         // The Unix wrapper's PID cannot identify a guest crash record.
@@ -585,12 +599,15 @@ impl Runner {
         let stderr = running.child.stderr.take().unwrap();
 
         if output.status.kind == Kind::Play {
-            output.message(if !crate::platform::WRAPPED {
-                "Game running"
-            } else {
+            output.message(if crate::platform::WRAPPED {
                 "Starting the Linux runner"
+            } else if native {
+                "Starting…"
+            } else {
+                "Game running"
             });
             if !crate::platform::WRAPPED
+                && !native
                 && minimize_window
                 && let Some(window) = output.app.get_webview_window("main")
             {
@@ -648,6 +665,30 @@ impl Runner {
                     output.message("Game running");
                     if minimize_window && let Some(window) = output.app.get_webview_window("main") {
                         let _ = window.minimize();
+                    }
+                }
+                #[cfg(windows)]
+                if native && output.status.kind == Kind::Play {
+                    match hosted::stage(line) {
+                        Some(hosted::Stage::Preparing) => {
+                            output.status.preparing = true;
+                            update = Some("Preparing shaders".into());
+                        }
+                        Some(hosted::Stage::Started) => {
+                            output.status.preparing = false;
+                            output.status.done = None;
+                            output.status.total = None;
+                            update = Some("Game running".into());
+                            if let Some(session) = &mut playtime {
+                                session.guest_started(Instant::now());
+                            }
+                            if minimize_window
+                                && let Some(window) = output.app.get_webview_window("main")
+                            {
+                                let _ = window.minimize();
+                            }
+                        }
+                        None => {}
                     }
                 }
                 diagnostics.observe(output.status.kind, line, &lower);

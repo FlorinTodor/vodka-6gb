@@ -2,7 +2,7 @@
 
 This path runs the title's x86-64 program with Hustler's Windows services, input, audio and direct D3D12 renderer. Both paths already execute x86-64 on the CPU. Native rendering records from engine state and uses an offline shader pack. The native game has no dependency on the old GPU replay or shader translator crates. Shader preparation still needs those crates. See [credits and changes](NOTICE.md), [system](docs/PC_SYSTEM.md) and [renderer](docs/PC_RENDER.md). The latter two describe upstream internals. Use the instructions below for VODKA.
 
-Use **Normal** on Radeon RX 6000. The desktop launcher blocks native play on this hardware because of startup crashes. Standalone preparation and play also skip these cards when selecting a GPU. If another GPU meets the native requirements, the helper can use it instead. The Windows version check remains in the desktop launcher.
+Use **Normal** on Radeon. The desktop launcher blocks native play on RX 6000, 7000 and 9000 series by default because the card can stop responding. The hosted renderer accepts the upstream tester override. The separate desktop native action does not forward custom environment variables. Standalone preparation and play skip RX 6000 cards when selecting a GPU. If another GPU meets the native requirements, the helper can use it instead. The Windows version check remains in the desktop launcher.
 
 The desktop **Renderer** setting uses the installed native package, shared player data and launcher-managed preparation. The separate **Play native (Series X)** command below still uses its own prepared files and saves. Select **Normal** before using regular **Play** to return to the normal renderer.
 

@@ -133,6 +133,7 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
 
     let mut text = String::new();
     let (mut complete, mut zero, mut unknown, mut partial) = (0, 0, 0, 0);
+    let (mut waiting, mut over, mut midway) = (0, 0, 0);
     // SAFETY: nodes and their non-null counters belong to the chain above.
     while let Some(n) = unsafe { node.as_ref() } {
         node = n.pNext;
@@ -143,14 +144,18 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
             continue;
         };
         let done = done as usize;
+        let names = n.pCommandList.as_ref().and_then(|l| lists.get(&(l.as_raw() as usize)));
         if done > count {
             unknown += 1;
         } else if done == count {
             complete += 1;
+            over += usize::from(names.is_some());
         } else if done == 0 {
             zero += 1;
+            waiting += usize::from(names.is_some());
         } else {
             partial += 1;
+            midway += usize::from(names.is_some());
             let _ = write!(text, "; DRED list: {done} of {count} commands completed");
             // DRED retains only the last 65,536 operations. A wrapped history cannot be matched to our markers from the start.
             if count > 65_536 {
@@ -160,11 +165,11 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
             } else {
                 // SAFETY: the history has not wrapped, and done is strictly within its count.
                 let history = unsafe { std::slice::from_raw_parts(n.pCommandHistory, count) };
-                let names = n.pCommandList.as_ref().and_then(|l| lists.get(&(l.as_raw() as usize)));
                 let _ = write!(text, ", {}", at(history, names.map_or(&[], Vec::as_slice), done));
             }
         }
     }
+    let _ = write!(text, "; of the PC renderer's lists {midway} stopped midway, {waiting} had not begun, {over} were over");
     let _ = write!(text, "; DRED lists: {partial} partial, {complete} complete, {zero} without progress, {unknown} with unknown progress");
     text
 }

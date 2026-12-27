@@ -726,7 +726,10 @@ test('a new installation starts on Quality once, and settings that are there sta
     await app.startOnQuality()
     assert.equal(app.writes.length, 0, 'waits until the card is known')
     app.hardwarePending = false
+    let redrawn = 0
+    app.refreshSettingsViewPreservingFocus = () => { redrawn++ }
     await app.startOnQuality()
+    assert.equal(redrawn, 1, 'the settings page shows it at once')
     assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
     assert.equal(app.writes.length, 1)
     assert.equal(app.writes[0].upscaler, upscaler)

@@ -227,7 +227,9 @@ export async function startOnQuality(): Promise<void> {
   startedOnQuality = true
   const quality = graphicsPresets().find(preset => preset.id === 'quality')!
   if (Object.keys(quality.settings).some(key => settingValue(key) !== 'default')) return
-  await applyPresetSettings(quality.settings)
+  const saved = applyPresetSettings(quality.settings)
+  views.refreshSettingsViewPreservingFocus()
+  await saved
 }
 
 let historyEntry: { profile: string; dataDir: string; id?: string; undo?: GraphicsPreset } | undefined

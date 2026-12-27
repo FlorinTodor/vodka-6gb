@@ -709,7 +709,7 @@ export default {
   "GPU crash details": "تفاصيل تعطل بطاقة الرسومات",
   "At one point the game waited 20 seconds or longer for the graphics card.": "في لحظة ما انتظرت اللعبة بطاقة الرسومات لمدة 20 ثانية أو أكثر.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "تعطلت اللعبة داخل برنامج تشغيل NVIDIA. يطابق هذا العنوان خطأً معروفًا في مُصرِّف التظليل الذي يعمل في الخلفية في إصدارات 621.",
-  "Turning off frame generation may make this crash less likely.": "قد يقل احتمال حدوث هذا التعطل عند إيقاف توليد الإطارات.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "اختر 2x أو أوقف توليد الإطارات. وفق تقاريرنا، هذا العطل أكثر شيوعًا مع 3x و4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "ثبّت برنامج تشغيل NVIDIA بالإصدار 617.42. وفق تقاريرنا، هذا العطل أندر بكثير معه.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "العارض الأصلي تجريبي. اختر «عادي» من الإعدادات → الرسومات → العارض.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "لا يعمل الوضع الأصلي بشكل موثوق على بطاقات Radeon بعد. قد تتوقف بطاقة الرسومات عن الاستجابة بعد البدء بقليل. اختر الوضع العادي.",

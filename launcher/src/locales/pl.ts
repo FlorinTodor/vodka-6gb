@@ -709,7 +709,7 @@ export default {
   "GPU crash details": "Szczegóły awarii GPU",
   "At one point the game waited 20 seconds or longer for the graphics card.": "W pewnym momencie gra czekała na kartę graficzną 20 sekund lub dłużej.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "Gra uległa awarii w sterowniku NVIDIA. Ten adres odpowiada znanemu błędowi kompilatora shaderów w tle w sterownikach 621.",
-  "Turning off frame generation may make this crash less likely.": "Wyłączenie generowania klatek może zmniejszyć ryzyko tej awarii.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Wybierz 2x lub wyłącz generowanie klatek. W naszych zgłoszeniach ta awaria częściej występuje przy 3x i 4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Zainstaluj sterownik NVIDIA 617.42. W naszych raportach ta awaria jest z nim dużo rzadsza.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Natywny renderer jest eksperymentalny. Wybierz Normalny w Ustawienia → Grafika → Renderer.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Tryb natywny nie działa jeszcze niezawodnie na kartach Radeon. Karta graficzna może przestać odpowiadać krótko po uruchomieniu. Wybierz „Normalny”.",

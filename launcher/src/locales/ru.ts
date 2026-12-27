@@ -704,7 +704,7 @@ export default {
   "GPU crash details": "Подробности сбоев видеокарты",
   "At one point the game waited 20 seconds or longer for the graphics card.": "В какой-то момент игра ждала видеокарту 20 секунд или дольше.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "Игра вылетела в драйвере NVIDIA. Этот адрес соответствует известной ошибке фонового компилятора шейдеров в драйверах 621.",
-  "Turning off frame generation may make this crash less likely.": "Отключение генерации кадров может снизить вероятность этого сбоя.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Выберите 2x или отключите генерацию кадров. По нашим отчётам, этот сбой чаще возникает с 3x и 4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Установите драйвер NVIDIA 617.42. По нашим отчётам, с ним этот вылет случается гораздо реже.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Нативный рендерер экспериментальный. Выберите «Обычный» в разделе Настройки → Графика → Рендерер.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Нативный режим пока работает на картах Radeon ненадёжно. Видеокарта может перестать отвечать вскоре после запуска. Выберите «Обычный».",

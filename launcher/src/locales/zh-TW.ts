@@ -710,7 +710,7 @@ export default {
   "GPU crash details": "GPU 當機詳情",
   "At one point the game waited 20 seconds or longer for the graphics card.": "遊戲曾一度等待顯示卡 20 秒或更久。",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "遊戲在 NVIDIA 驅動程式中當機。此位址與 621 系列驅動程式背景著色器編譯器的一個已知錯誤相符。",
-  "Turning off frame generation may make this crash less likely.": "關閉畫格生成可能會降低發生這類當機的機率。",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "請選擇 2x 或關閉畫格生成。根據我們收到的回報，這類當機在 3x 和 4x 下更常見。",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "請安裝 NVIDIA 驅動程式 617.42。根據我們的報告，使用它時這種當機要少得多。",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "原生算繪器為實驗性功能。請在 設定 → 畫面 → 算繪器 中選擇「一般」。",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "原生模式在 Radeon 顯示卡上尚不穩定，顯示卡可能在啟動後不久停止回應。請選擇一般模式。",

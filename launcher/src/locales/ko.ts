@@ -709,7 +709,7 @@ export default {
   "GPU crash details": "GPU 오류 세부 정보",
   "At one point the game waited 20 seconds or longer for the graphics card.": "게임이 그래픽 카드를 20초 이상 기다린 적이 있습니다.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "NVIDIA 드라이버에서 게임이 충돌했습니다. 이 주소는 621 드라이버의 백그라운드 셰이더 컴파일러에 있는 알려진 결함과 일치합니다.",
-  "Turning off frame generation may make this crash less likely.": "프레임 생성을 끄면 이 충돌이 발생할 가능성이 낮아질 수 있습니다.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "2x를 선택하거나 프레임 생성을 끄세요. 보고에 따르면 이 충돌은 3x와 4x에서 더 자주 발생합니다.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIA 드라이버 617.42를 설치하세요. 보고서에 따르면 이 충돌이 훨씬 드뭅니다.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "네이티브 렌더러는 실험적 기능입니다. 설정 → 그래픽 → 렌더러에서 일반을 선택하세요.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "네이티브는 아직 Radeon 카드에서 안정적으로 작동하지 않습니다. 시작 직후 그래픽 카드가 응답하지 않을 수 있습니다. 일반을 선택하세요.",

@@ -2258,7 +2258,7 @@ export default {
   "This clears the local counter for all profiles. Saves are unaffected.": "Thao tác này xóa bộ đếm trên máy cho tất cả hồ sơ. Các bản lưu game không bị ảnh hưởng.",
   "Could not reset playtime.": "Không thể đặt lại thời gian chơi.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "Trò chơi bị sập trong trình điều khiển NVIDIA. Địa chỉ này khớp với một lỗi đã biết của trình biên dịch shader chạy nền trong các bản 621.",
-  "Turning off frame generation may make this crash less likely.": "Tắt tính năng tạo khung hình có thể giúp giảm tần suất gặp sự cố này.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Hãy chọn 2x hoặc tắt tính năng tạo khung hình. Theo báo cáo của chúng tôi, sự cố này thường gặp hơn với 3x và 4x.",
   "Access violation in FidelityFX Frame Generation (0xC0000005). Check launcher.log for an earlier GPU device error. If frame generation is enabled, retry with it off. If already off, share the matching crash record and GPU crash details.": "Lỗi vi phạm quyền truy cập trong FidelityFX Frame Generation (0xC0000005). Kiểm tra launcher.log xem trước đó có lỗi thiết bị GPU không. Nếu đang bật tính năng tạo khung hình, hãy tắt rồi thử lại. Nếu đã tắt, hãy chia sẻ bản ghi sự cố tương ứng và thông tin chi tiết về sự cố GPU.",
   "New profiles start with all mods and loaders off.": "Hồ sơ mới mặc định tắt tất cả mod và trình nạp mod.",
   "Restore mod profile": "Khôi phục hồ sơ mod",

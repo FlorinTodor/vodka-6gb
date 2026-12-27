@@ -709,7 +709,7 @@ export default {
   "GPU crash details": "GPU çökme ayrıntıları",
   "At one point the game waited 20 seconds or longer for the graphics card.": "Bir noktada oyun ekran kartını 20 saniye veya daha uzun süre bekledi.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "Oyun NVIDIA sürücüsünde çöktü. Bu adres, 621 sürücülerinin arka plan gölgelendirici derleyicisindeki bilinen bir hatayla eşleşiyor.",
-  "Turning off frame generation may make this crash less likely.": "Kare oluşturmayı kapatmak bu çökmenin yaşanma olasılığını azaltabilir.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "2x seçin veya kare oluşturmayı kapatın. Raporlarımıza göre bu çökme 3x ve 4x ile daha sık yaşanıyor.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIA 617.42 sürücüsünü yükleyin. Raporlarımıza göre bu çökme onunla çok daha seyrek.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Yerel oluşturucu deneyseldir. Ayarlar → Grafikler → Oluşturucu altında Normal seçin.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Yerel mod Radeon kartlarda henüz güvenilir çalışmıyor. Ekran kartı başlangıçtan kısa süre sonra yanıt vermeyi bırakabilir. Normal modu seçin.",

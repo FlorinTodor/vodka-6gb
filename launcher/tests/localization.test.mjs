@@ -52,7 +52,7 @@ test('Card wait, timeout and NVIDIA driver notices use the translated Play card 
     [
       'The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.',
       'Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.',
-      'Turning off frame generation may make this crash less likely.',
+      'Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.',
     ],
   ]
   for (const lang of languages) {

@@ -703,7 +703,7 @@ export default {
   "GPU crash details": "GPU クラッシュの詳細",
   "At one point the game waited 20 seconds or longer for the graphics card.": "ゲームがグラフィックカードを20秒以上待った時点がありました。",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "NVIDIAドライバー内でゲームがクラッシュしました。このアドレスは、621系ドライバーのバックグラウンドシェーダーコンパイラにある既知の不具合と一致します。",
-  "Turning off frame generation may make this crash less likely.": "フレーム生成をオフにすると、このクラッシュが起きにくくなる場合があります。",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "2xを選ぶか、フレーム生成をオフにしてください。報告では、このクラッシュは3xと4xでより多く発生しています。",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIAドライバー617.42をインストールしてください。報告では、このクラッシュがはるかに少なくなっています。",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "ネイティブレンダラーは試験的な機能です。設定 → グラフィックス → レンダラーで「標準」を選んでください。",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "ネイティブはまだRadeonでは安定して動作しません。起動してまもなくグラフィックカードが応答しなくなることがあります。「標準」を選んでください。",

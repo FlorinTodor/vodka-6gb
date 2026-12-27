@@ -706,7 +706,7 @@ export default {
   "GPU crash details": "Détails des plantages du GPU",
   "At one point the game waited 20 seconds or longer for the graphics card.": "À un moment, le jeu a attendu la carte graphique pendant 20 secondes ou plus.",
   "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.": "Le jeu a planté dans le pilote NVIDIA. Cette adresse correspond à un défaut connu du compilateur de shaders en arrière-plan des pilotes 621.",
-  "Turning off frame generation may make this crash less likely.": "Désactiver la génération d’images peut réduire le risque de plantage.",
+  "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Choisissez 2x ou désactivez la génération d’images. Dans nos rapports, ce plantage est plus fréquent avec 3x et 4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Installez le pilote NVIDIA 617.42. Dans nos rapports, ce plantage est beaucoup plus rare avec lui.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Le moteur de rendu natif est expérimental. Choisissez Normal dans Paramètres → Graphismes → Moteur de rendu.",
   "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Le mode natif ne fonctionne pas encore de façon fiable sur les cartes Radeon. La carte graphique peut cesser de répondre peu après le démarrage. Choisissez Normal.",

@@ -652,6 +652,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `LARP_PC_RENDER_LEARN=0` | tells the driver every second that what it learnt about the programs is of no use any more, so that it compiles none again beside the game (`driver.rs`) |
 | `LARP_PC_SCALE=<0.2 to 1>` | how much of the output's width and height the title draws itself under its own upscaler (`scale.rs`). Its own is two thirds: 1706x960 for 2560x1440. 1 draws every pixel |
 | `LARP_VSYNC=<0 to 4>` | every present waits for so many refreshes of the screen (1: V-Sync; 0: none). `live_vsync` in the menu and in `settings.ini` says the same while the game runs, unless the switch is set |
+| `LARP_PC_RENDER_WINDOW_WAIT=0` | the lit windows of far buildings do not wait for the dispatch that chose them where the engine does not say so (they may flash) |
 | `LARP_NO_TEARING=1` | presents are left to the desktop, which shows them with the refresh |
 | `LARP_PERF_OVERLAY=simple`, `=full` | the figures (F9) are there from the start |
 | `LARP_ANISO=<0 to 16>`, `LARP_ANISO_ALL=1` | samples for surfaces seen at a slant (16); also for samplers that only mix two levels |

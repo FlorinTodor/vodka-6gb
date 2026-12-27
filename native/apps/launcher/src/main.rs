@@ -42,6 +42,23 @@ struct Session {
     warmup: bool,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
+    /// Windows' own Direct3D is too old to ask the card and to make the shaders with.
+    windows_10: bool,
+}
+
+/// Windows before 11 (build 22000).
+#[cfg(windows)]
+fn windows_10() -> bool {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut version = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: a structure of ours with its size in it.
+    let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
+    status >= 0 && version.dwBuildNumber < 22000
+}
+
+#[cfg(not(windows))]
+fn windows_10() -> bool {
+    false
 }
 
 fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
@@ -195,6 +212,7 @@ impl Session {
             warmup,
             fetch,
             hosted,
+            windows_10: windows_10(),
         })
     }
 
@@ -211,6 +229,9 @@ impl Session {
         if self.hosted {
             cmd.env("VODKA_NATIVE_PROGRESS", "1");
         }
+        if self.windows_10 {
+            cmd.env("VODKA_NATIVE_D3D12", self.sdk().join("D3D12"));
+        }
         cmd
     }
 
@@ -224,6 +245,17 @@ impl Session {
 
     fn has(&self, folder: &Path, package: &str) -> bool {
         self.tool("shadermaker.exe").arg("has").arg(folder).arg(package).status().is_ok_and(|s| s.success())
+    }
+
+    fn fetch_packages(&self) -> Result<()> {
+        for package in self.packages() {
+            run(self
+                .tool("shadermaker.exe")
+                .arg("fetch")
+                .arg(self.sdk())
+                .arg(package))?;
+        }
+        Ok(())
     }
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
@@ -308,14 +340,10 @@ impl Session {
             self.bin.join("hustler_game.dll"),
             dir.join("hustler_game.dll"),
         )?;
+        if self.fetch && !self.windows_10 {
+            self.fetch_packages()?;
+        }
         for package in self.packages() {
-            if self.fetch {
-                run(self
-                    .tool("shadermaker.exe")
-                    .arg("fetch")
-                    .arg(&sdk)
-                    .arg(package))?;
-            }
             run(self
                 .tool("shadermaker.exe")
                 .arg("stage")
@@ -374,6 +402,10 @@ impl Session {
         if self.hosted && self.nvidia && !self.has(&self.sdk(), "nvidia") {
             println!("DLSS is off: the installation does not have the versions of DLSS and Streamline that this renderer was tested with.");
             self.nvidia = false;
+        }
+        // (There the card can only be asked with Microsoft's files.)
+        if self.fetch && self.windows_10 {
+            self.fetch_packages()?;
         }
         let (key, adapter) = self.key()?;
         if self.action == Action::Prepare {

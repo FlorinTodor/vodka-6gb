@@ -194,3 +194,18 @@ fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
     assert_eq!(parse(&[]).unwrap().sdk(), env::temp_dir().join("root").join("sdk"));
     assert!(parse(&["--hosted", "--hosted"]).is_err());
 }
+
+#[test]
+fn only_windows_10_gets_direct3d_from_the_package_for_preparation() {
+    let dir = Folder::new("windows-10");
+    let mut session = dir.session("prepare", &[]).unwrap();
+    let mut folder = |windows_10, hosted| {
+        (session.windows_10, session.hosted) = (windows_10, hosted);
+        let tool = session.tool("shadermaker.exe");
+        tool.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_D3D12").and_then(|(_, v)| v.map(PathBuf::from))
+    };
+    assert_eq!(folder(false, false), None);
+    assert_eq!(folder(false, true), None);
+    assert_eq!(folder(true, false), Some(dir.0.join("player files").join("sdk").join("D3D12")));
+    assert_eq!(folder(true, true), Some(dir.0.parent().unwrap().join("D3D12")));
+}

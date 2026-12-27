@@ -274,7 +274,7 @@ const CODE: [&[u8]; 4] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/rays_instances.dxil")),
 ];
 
-/// Since the start.
+/// Cumulative counters, per-log peaks and the latest memory budget.
 #[derive(Default)]
 pub(crate) struct Counts {
     pub(super) built: AtomicU64,
@@ -292,6 +292,14 @@ pub(crate) struct Counts {
     taken: AtomicU64,
     given_back: AtomicU64,
     refused: AtomicU64,
+    /// Peak materials and new file structures since the last line.
+    materials: AtomicU64,
+    files_new: AtomicU64,
+    /// Frames that reached the limit for new file structures since startup.
+    files_full: AtomicU64,
+    /// Peak bytes counted since the last line and the latest usable budget.
+    counted: AtomicU64,
+    allowed: AtomicU64,
 }
 
 /// See the module.
@@ -489,9 +497,7 @@ impl Rays {
         at.wrapping_sub(self.structures.va) < SPAN
     }
 
-    // -----------------------------------------------------------------------
     // What the engine asks.
-    // -----------------------------------------------------------------------
 
     /// How big a structure gets.
     pub(super) fn sizes(&self, of: &Inputs, geometries: &[Geometry]) -> [u64; 3] {
@@ -612,9 +618,7 @@ impl Rays {
         }
     }
 
-    // -----------------------------------------------------------------------
     // What the recorder does.
-    // -----------------------------------------------------------------------
 
     /// How much memory a structure's address has, and what was built there.
     pub(super) fn at(&self, address: u64) -> Option<(u64, Option<Built>)> {
@@ -685,6 +689,16 @@ impl Rays {
         self.old.lock().unwrap_or_else(|e| e.into_inner()).push((self.frame.load(Relaxed), buffer));
     }
 
+    /// How full the engine's own lists for rays were in a frame ([`Counts`]).
+    pub(super) fn full(&self, materials: u64, files: [u64; 2], bytes: [u64; 2]) {
+        let c = &self.counts;
+        c.materials.fetch_max(materials, Relaxed);
+        c.files_new.fetch_max(files[0], Relaxed);
+        c.files_full.fetch_add(u64::from(files[0] != 0 && files[0] >= files[1]), Relaxed);
+        c.counted.fetch_max(bytes[0], Relaxed);
+        c.allowed.store(bytes[1], Relaxed);
+    }
+
     pub(super) fn frame(&self) {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         self.structures.frame(now);
@@ -725,7 +739,8 @@ impl Rays {
         format!(
             "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked, \
              {} triangles kept; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
-             {} sizes asked, {} taken, {} given back, {} without memory",
+             {} sizes asked, {} taken, {} given back, {} without memory; at most in a frame since the last line: \
+             {} materials (16384 fit), {} new of files; {} frames with as many new ones as may be; {} of the engine's {} MiB counted",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -744,7 +759,12 @@ impl Rays {
             n(&c.asked),
             n(&c.taken),
             n(&c.given_back),
-            n(&c.refused)
+            n(&c.refused),
+            c.materials.swap(0, Relaxed),
+            c.files_new.swap(0, Relaxed),
+            n(&c.files_full),
+            c.counted.swap(0, Relaxed) >> 20,
+            n(&c.allowed) >> 20
         )
     }
 }

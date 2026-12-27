@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! The engine's graphics functions, replaced (`docs/PC_RENDER.md`, "The engine's functions").
 //!
 //! Every function of the engine's that records a command is here, in one of three ways:
@@ -100,6 +101,10 @@ pub(super) fn standing() -> Option<String> {
 /// Where the engine's program is mapped, once its functions are ours.
 pub(super) fn base() -> Option<usize> {
     STATE.get().map(|s| s.base)
+}
+
+pub(crate) fn frame_cap() -> Option<u32> {
+    STATE.get()?.device.frame_cap()
 }
 
 pub(super) fn pipelines_waiting() -> u64 {

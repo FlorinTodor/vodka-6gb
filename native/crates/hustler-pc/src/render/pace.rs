@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! When the engine's frames begin and its pictures may be shown (`docs/PC_RENDER.md`, "Pace").
 //!
 //! The engine tells its device how long a frame is to be and then waits for events: the beginning of the next frame, which it only looks at and
@@ -121,6 +122,14 @@ impl Pace {
         (came, begins.then(|| (self.begins)(every)))
     }
 
+    /// The effective clock interval includes the engine's own cap and
+    /// slower sequences. Read it only on the panel worker.
+    pub(super) fn frame_cap(&self) -> Option<u32> {
+        let every = self.clock().every;
+        let fps = every.as_secs_f64().recip().round();
+        (fps >= 1.0 && fps.is_finite()).then_some(fps as u32)
+    }
+
     pub(super) fn line(&self) -> String {
         let (asked, every) = {
             let c = self.clock();
@@ -149,6 +158,19 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn advisor_sees_the_effective_interval_even_at_default_and_during_films() {
+        let engine = Pace::new(|| None, |_| 0);
+        assert_eq!(engine.frame_cap(), Some(60));
+        engine.set(33_333);
+        assert_eq!(engine.frame_cap(), Some(30));
+        let capped = Pace::new(|| Some(60), |_| 0);
+        capped.set(33_333);
+        assert_eq!(capped.frame_cap(), Some(30));
+        capped.set(16_667);
+        assert_eq!(capped.frame_cap(), Some(60));
+    }
 
     #[test]
     fn a_frame_is_as_long_as_the_engine_and_the_player_want() {

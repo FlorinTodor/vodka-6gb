@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the performance advisor and F11 from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
 // VODKA Continued, 2026-12-27. Cycle the saved overlay on the panel thread.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
@@ -8,6 +9,7 @@
 //!
 //! A thread of its own has them. It hears the keys from the window, reads the pads while the menu is open, does what the player wants, and paints a
 //! panel anew when something on it has changed. The renderer asks with every picture what lies over it: a look at one number as long as nothing does.
+mod advisor;
 mod controls;
 mod figures;
 mod load;
@@ -44,6 +46,7 @@ pub(crate) struct Pane {
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
+static ALERTS: AtomicU8 = AtomicU8::new(1);
 /// The size of the pictures the panels lie over: width, height.
 static PICTURE: AtomicU64 = AtomicU64::new(0);
 /// Something lies over them.
@@ -53,6 +56,7 @@ static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
 
 /// What the thread hears of.
 enum Event {
+    Alert,
     Restyle,
     /// Process every hotkey press in order, including during a pending menu edit.
     Cycle,
@@ -88,6 +92,12 @@ pub fn install() {
 /// Wake the worker even if a scene script changed an otherwise static menu.
 pub(crate) fn restyle() {
     tell(Event::Restyle);
+}
+
+pub(crate) fn set_alerts(mode: u8) {
+    if ALERTS.swap(mode, Relaxed) != mode {
+        tell(Event::Changed);
+    }
 }
 
 pub(crate) fn set_overlay(mode: u8) {
@@ -162,7 +172,20 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
         return false;
     }
     let again = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & STILL_DOWN != 0;
+    if wparam == 0x7a && matches!(message, WM_KEYUP | WM_SYSKEYUP) && mnk::ALERT_KEY.release() {
+        return true;
+    }
     match meant(message, wparam, lparam, open()) {
+        // The overlay shortcut, menu and rebind capture all get first refusal.
+        For::Windows if wparam == 0x7a && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) => {
+            if again {
+                return mnk::ALERT_KEY.reserved();
+            }
+            if !mnk::ALERT_KEY.press() {
+                return false;
+            }
+            tell(Event::Alert);
+        }
         For::Windows => return false,
         For::Figures if !again => tell(Event::Cycle),
         For::Opening if !again => {
@@ -320,10 +343,12 @@ struct Panels {
     /// The figures: how much of them is painted, and when they are painted anew.
     figures: u8,
     style: settings::Appearance,
+    advisor: advisor::Advisor,
+    view: advisor::View,
     load: Option<Load>,
     next: Option<Instant>,
-    /// The panels as they were painted last: the menu, the figures.
-    painted: [Option<Arc<Pane>>; 2],
+    /// The menu, figures and notice. Only two are visible at a time.
+    painted: [Option<Arc<Pane>>; 3],
     /// The size of the picture they were painted for.
     picture: [u32; 2],
     failed: bool,
@@ -339,7 +364,7 @@ impl Panels {
         loop {
             let event = if self.menu.is_some() {
                 heard.recv_timeout(Self::PADS)
-            } else if let Some(next) = self.next {
+            } else if let Some(next) = self.next.into_iter().chain(self.advisor.deadline()).min() {
                 heard.recv_timeout(next.saturating_duration_since(Instant::now()))
             } else {
                 heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -430,24 +455,48 @@ impl Panels {
             }
         }
         let figures = FIGURES.load(Relaxed);
+        let mode = advisor::Mode::from_setting(ALERTS.load(Relaxed));
+        let old = self.view;
+        if matches!(event, Some(Event::Alert)) {
+            self.advisor.press(old);
+        }
+        let menu = self.menu.is_some();
+        self.advisor.update(now, mode, menu || figures != 0, render::frames::so_far(), |fps, need_busy| {
+            let compact_only = !menu && figures == 1 && mode != advisor::Mode::Always;
+            load::sample(fps, need_busy && !compact_only)
+        });
+        self.view = self.advisor.view(mode, mnk::menu_key(), mnk::panel_key() == 0x7a);
+        menu_changed |= menu && old != self.view;
         let before = self.style;
-        if menu_changed || matches!(event, Some(Event::Restyle)) || figures != self.figures {
+        if menu_changed || another || matches!(event, Some(Event::Restyle)) || figures != self.figures {
             self.style = settings::appearance(self.menu.as_mut().and_then(Menu::preview));
         }
         let opacity_changed = before.opacity != self.style.opacity;
         menu_changed |= self.menu.is_some() && (opacity_changed || before.menu != self.style.menu);
-        let move_panel = opacity_changed || before.position != self.style.position || before.scale != self.style.scale;
+        let notice_changed = another || opacity_changed || menu != self.painted[0].is_some() || old.banner_changed(self.view);
+        let move_panel = notice_changed || before.position != self.style.position || before.scale != self.style.scale;
         let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
-        if !menu_changed && !figures_due && figures == self.figures {
+        if !menu_changed && !figures_due && !notice_changed && figures == self.figures {
             return;
         }
         self.figures = figures;
         if picture.contains(&0) {
+            mnk::ALERT_KEY.arm(false);
             return;
         }
         if menu_changed {
-            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|page| self.paint(page, self.style.menu, Place::Middle));
+            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|mut page| {
+                self.view.menu(&mut page);
+                self.paint(page, self.style.menu, Place::Middle)
+            });
         }
+        if notice_changed {
+            self.painted[2] = if menu { None } else {
+                self.view.notice().and_then(|page| self.paint(page, 1.0, Place::Panel(4)))
+            };
+        }
+        // Only consume F11 for an actionable warning or a toggleable bar.
+        mnk::ALERT_KEY.arm(!menu && self.view.takes_key() && (self.painted[2].is_some() || mode == advisor::Mode::Always));
         if figures == 0 {
             (self.painted[1], self.next, self.load) = (None, None, None);
         } else if figures_due {
@@ -459,7 +508,9 @@ impl Panels {
             if all {
                 load.fill(&mut numbers, now);
             }
-            self.painted[1] = self.paint(numbers.page(all), self.style.scale, Place::Panel(self.style.position));
+            let mut page = numbers.page(all);
+            self.view.figures(&mut page, all);
+            self.painted[1] = self.paint(page, self.style.scale, Place::Figures(self.style.position));
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
         let any = !panes.is_empty();
@@ -470,10 +521,16 @@ impl Panels {
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
     fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
         page.covers = self.style.opacity;
-        let em = fit(self.picture, page.size, scale);
+        let (room, top) = if matches!(place, Place::Figures(_)) {
+            below_notice(self.picture, self.painted[2].as_deref().map(|p| (p.at[1], p.size[1])))?
+        } else {
+            (self.picture, 0)
+        };
+        let em = fit(room, page.size, scale);
         match paint::paint(&page, em) {
             Ok((size, texels)) => {
-                let at = place.at(self.picture, size, em.round() as u32);
+                let mut at = place.at(room, size, em.round() as u32);
+                at[1] += top;
                 Some(Arc::new(Pane { at, size, texels }))
             }
             Err(why) => {
@@ -490,6 +547,15 @@ impl Panels {
 enum Place {
     Middle,
     Panel(u8),
+    Figures(u8),
+}
+
+// The top notice and figures must never cover each other. Reserve its
+// actual raster height before sizing even a 250% top-center panel.
+fn below_notice([width, height]: [u32; 2], notice: Option<(u32, u32)>) -> Option<([u32; 2], u32)> {
+    let top = notice.map_or(0, |(y, h)| y.saturating_add(h));
+    let remaining = height.checked_sub(top)?;
+    (remaining > 0).then_some(([width, remaining], top))
 }
 
 // Apply the minimum text size before fitting, so even small outputs contain
@@ -502,7 +568,7 @@ fn fit(picture: [u32; 2], page: [f32; 2], scale: f32) -> f32 {
 impl Place {
     fn at(self, picture: [u32; 2], size: [u32; 2], margin: u32) -> [u32; 2] {
         let [w, h] = [0, 1].map(|i| picture[i].saturating_sub(size[i]));
-        let Place::Panel(position) = self else { return [w / 2, h / 2] };
+        let (Place::Panel(position) | Place::Figures(position)) = self else { return [w / 2, h / 2] };
         let x = match position {
             1 | 3 => w.saturating_sub(margin),
             4 | 5 => w / 2,
@@ -533,6 +599,34 @@ fn done(menu: &mut Menu, act: Act) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_and_menu_capture_get_f11_before_the_advisor() {
+        for msg in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+            assert_eq!(route(msg, 0x7a, 0, false, 0x79, 0x7a, false), For::Figures);
+            assert_eq!(route(msg, 0x7a, 0, true, 0x79, 0x7a, true), For::Menu);
+            assert_eq!(route(msg, 0x7a, 0, true, 0x79, 0x78, false), For::Menu);
+            assert_eq!(route(msg, 0x7a, 0, false, 0x79, 0x78, false), For::Windows);
+        }
+    }
+
+    #[test]
+    fn the_top_notice_and_figures_never_overlap() {
+        assert_eq!(below_notice([4, 1], Some((0, 1))), None);
+        for picture in [[320, 180], [1080, 1920], [1920, 1080], [3440, 1440]] {
+            for position in 0..=5 {
+                for scale in [0.5, 1.0, 2.5] {
+                    let (room, top) = below_notice(picture, Some((7, 60))).unwrap();
+                    let page = [19.0, 28.0];
+                    let em = fit(room, page, scale);
+                    let size = page.map(|n| (n * em).ceil() as u32);
+                    let [x, y] = Place::Figures(position).at(room, size, em.round() as u32);
+                    assert!(y + top >= 67 && y + top + size[1] <= picture[1]);
+                    assert!(x + size[0] <= picture[0]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn panel_positions_keep_the_edges_and_centers_at_every_size() {

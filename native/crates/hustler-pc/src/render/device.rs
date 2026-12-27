@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
 //! The engine's device: what its code takes for the console's (`docs/PC_RENDER.md`, "The device").
 //!
@@ -120,6 +121,10 @@ impl Device {
 
     pub(super) fn address(&self) -> usize {
         std::ptr::from_ref(self) as usize
+    }
+
+    pub(super) fn frame_cap(&self) -> Option<u32> {
+        self.of.pace.frame_cap()
     }
 
     pub(super) fn line(&self) -> String {

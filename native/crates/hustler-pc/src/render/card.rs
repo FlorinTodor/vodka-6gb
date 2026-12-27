@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Log which DRED settings the native renderer requested.
 // VODKA Continued, 2026-12-27. Apply the launch cap to native local memory pressure and reporting.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
@@ -29,6 +30,7 @@ pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
     amd: bool,
+    pub(super) nvidia: bool,
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
@@ -45,6 +47,10 @@ pub(super) fn get() -> Option<&'static Card> {
 pub(super) fn memory_used() -> Option<[u64; 2]> {
     let [used, system] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
     Some([used, local_budget(system)])
+}
+
+pub(super) fn shared_usage() -> Option<[u64; 2]> {
+    memory_of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
 }
 
 fn requested_bytes(value: &str) -> Option<u64> {
@@ -313,7 +319,7 @@ pub(super) fn make() -> Result<(), String> {
         };
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
-        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, nvidia: said.VendorId == driver_profile::NVIDIA, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })

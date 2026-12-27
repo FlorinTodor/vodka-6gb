@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
 //! The pipelines of the engine's pipeline objects ([`super::pipelines`] has them by description).
 //!
@@ -244,7 +245,7 @@ impl Programs {
     }
 
     pub(crate) fn waiting(&self) -> u64 {
-        self.pipelines.stats().waiting
+        self.pipelines.waiting()
     }
 
     pub(crate) fn line(&self) -> String {

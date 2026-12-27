@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::native_shortcuts::{Channel, Defaults, KEYS, UNSET};
@@ -80,6 +81,7 @@ fn profile_defaults(data: &Path) -> Defaults {
     Defaults {
         keys: KEYS.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
         mode: choice("perf_overlay", false, 1.0).unwrap_or(UNSET),
+        alerts: choice("perf_alerts", false, 1.0).unwrap_or(UNSET),
         position: choice("panel_position", true, 1.0).unwrap_or(UNSET),
         opacity: choice("overlay_opacity", true, 100.0).unwrap_or(UNSET),
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
@@ -203,6 +205,24 @@ mod tests {
                     ..usual
                 }
             );
+        }
+        for (value, expected) in [
+            ("off", 0),
+            ("auto", 1),
+            ("always", 2),
+            ("default", UNSET),
+            ("oops", UNSET),
+        ] {
+            let text = format!("perf_alerts = {value}\n");
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(
+                profile_defaults(dir),
+                Defaults {
+                    alerts: expected,
+                    ..usual
+                }
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
         let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
         std::fs::write(&path, appearance).unwrap();

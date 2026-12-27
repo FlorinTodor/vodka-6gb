@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
@@ -56,6 +57,7 @@ mod files_tiles;
 pub mod frames;
 pub(crate) mod handles;
 mod hooks;
+pub(crate) use hooks::frame_cap;
 pub(crate) mod kept;
 pub(crate) mod labels;
 mod layouts;
@@ -181,9 +183,18 @@ pub(crate) fn card_memory_used() -> Option<[u64; 2]> {
     card::memory_used()
 }
 
+pub(crate) fn memory_short([used, budget]: [u64; 2]) -> bool {
+    card::low_memory(used, budget)
+}
+
+pub(crate) fn shared_memory_used() -> Option<[u64; 2]> {
+    card::shared_usage()
+}
+
 /// How busy the card is, in percent, if its driver says so.
 pub(crate) fn card_busy() -> Option<f32> {
-    driver_profile::busy()
+    // NVAPI must describe the active adapter, not another GPU in the PC.
+    card::get().filter(|c| c.nvidia).and_then(|_| driver_profile::busy())
 }
 
 /// Where so many bytes of the game's files go that somebody wants at this address.

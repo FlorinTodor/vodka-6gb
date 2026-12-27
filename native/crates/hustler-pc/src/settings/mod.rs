@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Apply desktop overlay preferences and preserve legacy corners.
 // VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Apply desktop shortcut defaults and report the live menu key.
@@ -327,6 +328,11 @@ pub fn load(path: PathBuf) {
     }
     if let Some(keys) = desktop::keys() {
         appearance_defaults(&mut opts, keys.appearance());
+        if let Some(alerts) = keys.alerts()
+            && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
+        {
+            o.profile = o.def.choices.iter().position(|c| c.value == f64::from(alerts));
+        }
     }
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
@@ -369,6 +375,7 @@ fn tell(o: &Opt) {
             crate::panels::restyle();
         }
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
+        Target::PerfAlerts => crate::panels::set_alerts(value.unwrap_or(1.0) as u8),
         Target::PanelKey(_) => {
             let vk = o.shortcut(o.pick);
             match o.def.key {
@@ -944,6 +951,20 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn alert_choices_and_reset_keep_the_profile_and_other_settings() {
+        let mut all = opts("perf_alerts=off\nperf_alerts=typo\nperf_overlay=full\n");
+        let o = opt(&mut all, "perf_alerts");
+        o.profile = Some(2);
+        assert_eq!(o.value(), Some(0.0));
+        assert_eq!(o.usual(), "always");
+        o.pick = choice(o.def, "auto").unwrap();
+        assert_eq!(o.value(), Some(1.0));
+        o.pick = choice(o.def, "default").unwrap();
+        assert_eq!(o.value(), Some(2.0));
+        assert_eq!(opt(&mut all, "perf_overlay").value(), Some(2.0));
     }
 
     #[test]

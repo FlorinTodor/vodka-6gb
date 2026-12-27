@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
 //! Mouse and keyboard as a pad, from `bindings.ini` (`LARP_MNK_BINDINGS`,
@@ -55,6 +56,62 @@ pub fn panel_key() -> u8 {
 
 pub fn first_person_key() -> u8 {
     FIRST_PERSON_KEY.load(Acquire)
+}
+
+// Until Windows delivers the first keydown, asynchronous polling must
+// respect an armed alert. From then on that press keeps its original owner.
+pub struct AlertKey {
+    ready: AtomicBool,
+    owner: AtomicU8,
+}
+
+pub static ALERT_KEY: AlertKey = AlertKey::new();
+
+impl AlertKey {
+    const FREE: u8 = 0;
+    const GAME: u8 = 1;
+    const ADVISOR: u8 = 2;
+
+    const fn new() -> Self {
+        Self { ready: AtomicBool::new(false), owner: AtomicU8::new(Self::FREE) }
+    }
+
+    pub fn arm(&self, ready: bool) {
+        self.ready.store(ready, Release);
+    }
+
+    pub fn press(&self) -> bool {
+        let ready = self.ready.load(Acquire);
+        self.owner.store(if ready { Self::ADVISOR } else { Self::GAME }, Release);
+        ready
+    }
+
+    pub fn release(&self) -> bool {
+        self.owner.swap(Self::FREE, std::sync::atomic::Ordering::AcqRel) == Self::ADVISOR
+    }
+
+    pub fn reserved(&self) -> bool {
+        match self.owner.load(Acquire) {
+            Self::GAME => false,
+            Self::ADVISOR => true,
+            _ => self.ready.load(Acquire),
+        }
+    }
+}
+
+#[test]
+fn f11_keeps_its_owner_through_arming_dismissal_and_release() {
+    let key = AlertKey::new();
+    assert!(!key.press());
+    key.arm(true);
+    assert!(!key.reserved());
+    key.arm(false);
+    assert!(!key.reserved() && !key.release());
+    key.arm(true);
+    assert!(key.reserved() && key.press());
+    key.arm(false);
+    assert!(key.reserved() && key.release());
+    assert!(!key.reserved());
 }
 
 pub fn set_menu_key(vk: u8) {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // VODKA Continued, 2026-12-27. Port overlay appearance from skuzadev, Nikita and xicvz.
 // VODKA Continued, 2026-12-27. Restore saved overlay modes from Jospeh, 839a5fd6.
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
@@ -94,6 +95,7 @@ pub enum Target {
     PanelKey(&'static str),
     /// Off, compact or detailed performance figures.
     PerfOverlay,
+    PerfAlerts,
     /// Performance overlay size relative to the monitor's text scale.
     PanelScale,
     PanelPosition,
@@ -131,6 +133,7 @@ impl Target {
             Target::VSync | Target::Hdr | Target::PerfOverlay => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelKey(key) => Some(key),
+            Target::PerfAlerts => Some("auto"),
             Target::PanelSide => Some("right"),
             // Direct native launches retain their original geometry and coverage.
             // Desktop Play supplies the launcher's defaults instead.
@@ -167,6 +170,7 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::PerfOverlay
+            | Target::PerfAlerts
             | Target::PanelKey(_)
             | Target::PanelPosition
             | Target::MenuScale
@@ -984,6 +988,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PANEL_KEY"),
     },
     Setting {
+        key: "perf_alerts",
+        page: Page::Picture,
+        label: "Performance alerts",
+        about: "Auto warns about sustained memory pressure and shader backlogs. Always shows the current limit. Off keeps the readout in the menu and overlay.",
+        target: Target::PerfAlerts,
+        choices: &[c("off", 0.0), c("auto", 1.0), c("always", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "perf_overlay",
         page: Page::Picture,
         label: "Performance overlay",
@@ -1027,7 +1041,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "overlay_opacity",
         page: Page::Picture,
         label: "Overlay opacity",
-        about: "Lower values show more of the game behind the performance overlay and settings. Text stays solid.",
+        about: "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.",
         target: Target::OverlayOpacity,
         choices: OVERLAY_OPACITIES,
         when: When::Now,
@@ -1213,6 +1227,18 @@ mod tests {
         for (choice, percent) in def.choices.iter().zip([50, 75, 100, 125, 150, 200, 250]) {
             assert_eq!(choice.text, format!("{percent}%"));
             assert_eq!(choice.value, f64::from(percent) / 100.0);
+        }
+    }
+
+    #[test]
+    fn performance_alerts_are_live_and_auto_is_an_explicit_choice() {
+        let s = SETTINGS.iter().find(|s| s.key == "perf_alerts").unwrap();
+        assert_eq!((s.page, s.when, s.env), (Page::Picture, When::Now, None));
+        assert!(!s.target.in_block() && !s.at_launch() && !s.ini_only());
+        assert_eq!(s.target.layer_default(), Some("auto"));
+        for (i, label) in ["off", "auto", "always"].iter().enumerate() {
+            assert_eq!(s.choice_index(label), Some(i));
+            assert_eq!(s.choices[i].value, i as f64);
         }
     }
 

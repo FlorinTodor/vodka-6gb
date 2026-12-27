@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 //! A setting of NVIDIA's driver for this program: more room for programs on the card.
 //!
 //! The driver keeps settings by program ("profiles", which its control panel shows too). One of them has no name in NVIDIA's own list, [`SETTING`]:
@@ -143,7 +144,7 @@ pub(super) fn busy() -> Option<f32> {
             let cards: unsafe extern "C" fn(*mut [Handle; 64], *mut u32) -> i32 = driver.get(0xe5ac_921f)?;
             let (mut all, mut n) = ([std::ptr::null_mut(); 64], 0);
             good(cards(&mut all, &mut n), "NvAPI_EnumPhysicalGPUs")?;
-            if n == 0 { Err("no card of NVIDIA's".into()) } else { Ok((driver.get::<Ask>(0x60de_d2ed)?, all[0] as usize)) }
+            if n != 1 { Err("no unique NVIDIA adapter".into()) } else { Ok((driver.get::<Ask>(0x60de_d2ed)?, all[0] as usize)) }
         }
     };
     let &(ask, of) = CARD.get_or_init(|| card().ok()).as_ref()?;

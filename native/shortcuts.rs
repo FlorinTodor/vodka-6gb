@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
 // VODKA Continued, 2026-12-27. Append an optional overlay default.
@@ -24,7 +25,8 @@ pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
 // and games. The optional fifth byte holds mode + 1, zero means absent.
 const PREFIX: usize = 4;
 const WITH_MODE: usize = PREFIX + 1;
-const SIZE: usize = WITH_MODE + 3;
+const WITH_APPEARANCE: usize = WITH_MODE + 3;
+const SIZE: usize = WITH_APPEARANCE + 1;
 
 // Off, top-left and a missing value must stay distinct. The size and
 // opacity fields are whole percentages, not truncated fractional scales.
@@ -32,6 +34,7 @@ const SIZE: usize = WITH_MODE + 3;
 pub(crate) struct Defaults {
     pub(crate) keys: [u8; 3],
     pub(crate) mode: u8,
+    pub(crate) alerts: u8,
     pub(crate) position: u8,
     pub(crate) opacity: u8,
     pub(crate) scale: u8,
@@ -42,6 +45,7 @@ impl Default for Defaults {
         Self {
             keys: [UNSET; 3],
             mode: UNSET,
+            alerts: UNSET,
             position: UNSET,
             opacity: UNSET,
             scale: UNSET,
@@ -100,6 +104,7 @@ impl Channel {
         if let Some(Defaults {
             keys,
             mode,
+            alerts,
             position,
             opacity,
             scale,
@@ -110,6 +115,9 @@ impl Channel {
                 bytes[5].store(encode_position(position), Ordering::Release);
                 bytes[6].store(opacity, Ordering::Release);
                 bytes[7].store(scale, Ordering::Release);
+                // As with the overlay mode, zero is absent and one means Off.
+                bytes[WITH_APPEARANCE]
+                    .store(if alerts <= 2 { alerts + 1 } else { 0 }, Ordering::Release);
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -146,7 +154,7 @@ impl Channel {
     // Keep the four- and five-byte reads independent. Older mappings may
     // reject this longer view or provide only zeroes after their prefix.
     pub(crate) fn appearance(&self) -> [u8; 3] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_APPEARANCE, _>(|bytes| {
             [
                 decode_position(bytes[5].load(Ordering::Acquire)),
                 bytes[6].load(Ordering::Acquire),
@@ -154,6 +162,13 @@ impl Channel {
             ]
         })
         .unwrap_or([UNSET; 3])
+    }
+
+    pub(crate) fn alerts(&self) -> Option<u8> {
+        let byte = self
+            .with_bytes::<SIZE, _>(|b| b[WITH_APPEARANCE].load(Ordering::Acquire))
+            .ok()?;
+        overlay_mode(byte)
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -204,6 +219,7 @@ mod tests {
         let defaults = Defaults {
             keys,
             mode: 2,
+            alerts: 0,
             position: 0,
             opacity: 65,
             scale: 125,
@@ -215,6 +231,7 @@ mod tests {
             let game = Channel::connect(&id, None).unwrap();
             assert_eq!(game.read().unwrap()[..3], keys);
             assert_eq!(game.overlay(), Some(2));
+            assert_eq!(game.alerts(), Some(0));
             assert_eq!(game.appearance(), [0, 65, 125]);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
@@ -225,6 +242,7 @@ mod tests {
         let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.appearance(), [UNSET; 3]);
+        assert_eq!(game.alerts(), None);
         assert_eq!(
             desktop
                 .with_bytes::<SIZE, _>(|b| b[5].load(Ordering::Acquire))

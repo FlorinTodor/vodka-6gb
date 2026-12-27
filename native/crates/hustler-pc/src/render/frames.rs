@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's frames as the rest of the program counts them: which one it is at, how many a second the player wants at the most, whether the world
 //! is drawn yet, and how fast they are shown.
@@ -71,7 +72,7 @@ pub(super) fn ends(draws: u64) {
 }
 
 /// How many the window has shown.
-pub(super) fn so_far() -> u64 {
+pub(crate) fn so_far() -> u64 {
     SHOWN.all.load(Relaxed)
 }
 

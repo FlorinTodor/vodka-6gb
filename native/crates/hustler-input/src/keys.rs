@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
 //! The keyboard and the mouse's buttons, read once a frame.
@@ -39,7 +40,11 @@ fn available(menu: u8, panel: u8, first_person: u8) -> Keys {
 }
 
 fn game_keys() -> Keys {
-    available(crate::mnk::menu_key(), crate::mnk::panel_key(), crate::mnk::first_person_key())
+    let mut keys = available(crate::mnk::menu_key(), crate::mnk::panel_key(), crate::mnk::first_person_key());
+    if crate::mnk::ALERT_KEY.reserved() {
+        keys.remove(0x7a);
+    }
+    keys
 }
 
 pub(crate) fn shortcut(vk: u8) -> bool {
@@ -323,6 +328,7 @@ pub(crate) fn window_message(message: u32, wparam: usize, lparam: isize) {
             }
         }
         wm::WM_KILLFOCUS => {
+            crate::mnk::ALERT_KEY.release();
             forget_all();
             UNFOCUSED.store(true, Relaxed);
         }

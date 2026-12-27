@@ -56,6 +56,14 @@ Native `settings.ini` stores `panel_position`, `panel_scale`, `menu_scale` and `
 
 The runtime also accepts `LARP_PANEL_POSITION`, `LARP_PANEL_SCALE`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`. An explicit position override wins over the older `LARP_HUD_SIDE`. The native launcher clears inherited overrides. `--launcher-config` alone does not load the desktop title settings.
 
+### Performance alerts
+
+In **Picture**, set **Performance alerts** (`perf_alerts`) to **Auto** for warnings, **Always** for a running estimate of what limits the frame rate, or **Off** to hide both outside the settings menu and performance overlay. The desktop launcher supplies the saved setting for **Play native**. An explicit native choice takes priority. **Default** restores the launch setting, which is Auto on a direct launch. Changes apply immediately.
+
+Auto waits five seconds for sustained VRAM, shared GPU memory or system commit pressure, and three seconds for an in-game shader backlog. A cleared warning takes three seconds to disappear. The same warning then waits three minutes before it can build up again. A full card close to its budget only warns when frames suffer. Crossing the budget itself can warn at any frame rate.
+
+F11 dismisses Auto warnings until restart or toggles the Always bar. If F11 cycles the performance overlay, that shortcut takes priority. The settings menu keeps its own readout. A dismissed memory warning also disappears from the compact overlay. Only memory warnings appear in the compact readout. The full overlay keeps the current reading, including the effective frame limit during slower sequences. **Measuring** means there is no reliable limit to report yet. GPU load uses a single active NVIDIA adapter where available. Memory, frame cap and backlog readings work independently of that counter.
+
 ### Desktop launch options
 
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.

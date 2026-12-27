@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Synchronize once before painting CPU-only backgrounds.
 // VODKA Continued, 2026-12-27. Keep solid text over translucent backgrounds, after skuzadev 678d3eda.
 //! A page as texels. Windows draws the words (GDI, in the letters of its own windows); the rest is done here.
 use std::ptr::null_mut;
@@ -64,21 +65,6 @@ impl Canvas {
         }
     }
 
-    /// Fills what of a box lies on the canvas; from one corner to the other.
-    fn fill(&mut self, from: [f32; 2], to: [f32; 2], colour: Colour) {
-        let size = self.size;
-        let span = |i: usize| {
-            let n = size[i];
-            let [a, b] = [from[i], to[i]].map(|v| v.round().clamp(0.0, n as f32) as usize);
-            // (However thin it is, it is seen.)
-            (a.min(n.saturating_sub(1)), if b > a { b } else { (a + 1).min(n) })
-        };
-        let ((left, right), (top, bottom)) = (span(0), span(1));
-        for row in self.texels().chunks_exact_mut(size[0]).take(bottom).skip(top) {
-            row[left..right].fill(texel(colour));
-        }
-    }
-
     fn font(&mut self, height: i32, bold: bool) -> HFONT {
         if let Some(&(.., font)) = self.fonts.iter().find(|f| (f.0, f.1) == (height, bold)) {
             return font;
@@ -138,27 +124,53 @@ fn texel([r, g, b]: Colour) -> u32 {
     u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
 }
 
+/// Direct writes to one bitmap between GDI calls. All boxes and columns
+/// precede text, so they can share a single synchronized borrow.
+struct Background<'a> {
+    size: [usize; 2],
+    texels: &'a mut [u32],
+}
+
+impl Background<'_> {
+    /// Fills what of a box lies on the canvas; from one corner to the other.
+    fn fill(&mut self, from: [f32; 2], to: [f32; 2], colour: Colour) {
+        let size = self.size;
+        let span = |i: usize| {
+            let n = size[i];
+            let [a, b] = [from[i], to[i]].map(|v| v.round().clamp(0.0, n as f32) as usize);
+            // (However thin it is, it is seen.)
+            (a.min(n.saturating_sub(1)), if b > a { b } else { (a + 1).min(n) })
+        };
+        let ((left, right), (top, bottom)) = (span(0), span(1));
+        let rows = &mut self.texels[top * size[0]..bottom * size[0]];
+        for row in rows.chunks_exact_mut(size[0]) {
+            row[left..right].fill(texel(colour));
+        }
+    }
+}
+
 /// The page with text `em` texels high: its size, and its texels as [`super::Pane`] has them.
 pub(super) fn paint(page: &Page, em: f32) -> Result<([u32; 2], Vec<u32>), String> {
     let size = page.size.map(|n| (n * em).ceil().clamp(1.0, 8192.0) as usize);
     let mut canvas = Canvas::new(size)?;
-    canvas.texels().fill(texel(GROUND));
+    let mut background = Background { size, texels: canvas.texels() };
+    background.texels.fill(texel(GROUND));
     let px = |at: [f32; 2]| at.map(|n| n * em);
     let far = |at: [f32; 2], size: [f32; 2]| [(at[0] + size[0]) * em, (at[1] + size[1]) * em];
     for mark in &page.marks {
         match *mark {
-            Mark::Box { at, size, colour } => canvas.fill(px(at), far(at, size), colour),
+            Mark::Box { at, size, colour } => background.fill(px(at), far(at, size), colour),
             Mark::Columns { at, size, ref numbers, top, ref lines, colour } => {
                 let ([left, up], [right, down]) = (px(at), far(at, size));
                 let height = |n: f32| (n / top).clamp(0.0, 1.0) * (down - up);
                 let each = (right - left) / numbers.len().max(1) as f32;
                 for (i, &n) in numbers.iter().enumerate() {
                     let x = left + each * i as f32;
-                    canvas.fill([x, down - height(n)], [x + each, down], colour(n));
+                    background.fill([x, down - height(n)], [x + each, down], colour(n));
                 }
                 for &n in lines {
                     let y = down - height(n);
-                    canvas.fill([left, y], [right, y], super::page::EDGE);
+                    background.fill([left, y], [right, y], super::page::EDGE);
                 }
             }
             Mark::Words { .. } => {}
@@ -248,6 +260,25 @@ fn laid(t: u32, inside: f32, covers: f32) -> u32 {
 mod tests {
     use super::*;
     use crate::panels::page::{ACCENT, GOOD, TEXT, WARN};
+
+    #[test]
+    fn background_clips_boxes_and_paints_thin_lines_over_columns() {
+        let mut data = [texel(GROUND); 20];
+        let mut background = Background { size: [5, 4], texels: &mut data };
+        // Clip both ends. As in a small frame graph, subpixel columns and
+        // reference lines still get a pixel, and the last mark wins.
+        background.fill([-2.0, 1.0], [8.0, 6.0], GOOD);
+        background.fill([1.6, 1.0], [2.1, 4.0], WARN);
+        background.fill([0.0, 2.0], [5.0, 2.0], EDGE);
+        for (row, pixels) in data.chunks_exact(5).enumerate() {
+            let expected = match row {
+                0 => [GROUND; 5],
+                2 => [EDGE; 5],
+                _ => [GOOD, GOOD, WARN, GOOD, GOOD],
+            };
+            assert_eq!(pixels, expected.map(texel));
+        }
+    }
 
     #[test]
     fn text_coverage_and_background_opacity_are_independent() {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! Keys and mouse on the menu: what `bindings.ini` says, each as an [`Item`], and what a change does to it (the input's own functions write the file
@@ -42,7 +43,7 @@ fn done<T>(written: Result<T, String>) -> Result<(), String> {
     written.map(|_| ())
 }
 
-const CONTROLS: [Control; 11] = [
+const CONTROLS: [Control; 13] = [
     Control {
         key: "AimSensitivity",
         label: "Mouse speed",
@@ -107,6 +108,20 @@ const CONTROLS: [Control; 11] = [
         about: "Keys for what no pad has a button for: headlights, a quick throw, the other shoulder, a dive, aiming from a car.",
         now: || switch(mnk::native_actions_enabled()),
         set: |to| done(mnk::set_native_actions_enabled(to == 1)),
+    },
+    Control {
+        key: "AircraftBumperYaw",
+        label: "Aircraft bumper yaw",
+        about: "Enable separate roll and fire keys. With native actions and both yaw directions available, LB/RB or L1/R1 turn, X or Square holds the wheel and A or Cross also fires when supported.",
+        now: || switch(mnk::aircraft_bumper_yaw_enabled()),
+        set: |to| done(mnk::set_aircraft_bumper_yaw_enabled(to == 1)),
+    },
+    Control {
+        key: "AircraftTenkeyless",
+        label: "Aircraft tenkeyless",
+        about: "With Aircraft bumper yaw on, use the four keyboard look directions for pitch and roll. Defaults to I/K and J/L. Conflicts keep the regular flight keys.",
+        now: || switch(mnk::aircraft_tenkeyless_enabled()),
+        set: |to| done(mnk::set_aircraft_tenkeyless_enabled(to == 1)),
     },
     Control {
         key: "WheelWeaponSwitch",
@@ -195,6 +210,14 @@ mod tests {
         assert_eq!(GAS_RAMP_STEPS.map(gas_ramp_index), [0, 1, 2, 3, 4, 5]);
         assert_eq!([1, 400, 401, 699, 5000].map(gas_ramp_index), [1, 1, 2, 3, 5]);
         assert!(has("GasRiseMs") && !has("GasFallMs"));
+    }
+
+    #[test]
+    fn pilot_switches_and_keys_use_distinct_controls() {
+        assert!(has("AircraftBumperYaw") && has("AircraftTenkeyless"));
+        for key in ["AircraftRollLeft", "AircraftRollRight", "AircraftFire"] {
+            assert!(!has(key) && mnk::CONTROLS.iter().any(|entry| entry.key == key));
+        }
     }
 
     #[test]

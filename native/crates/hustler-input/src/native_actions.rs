@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's dedicated yaw (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Respect the dedicated driving hold in native slots.
@@ -291,10 +292,11 @@ const SLOT_DIVE: usize = 7;
 const SLOT_VEHICLE_AIM: usize = 8;
 const SLOT_AIRCRAFT_YAW_LEFT: usize = 9;
 const SLOT_AIRCRAFT_YAW_RIGHT: usize = 10;
-const SLOT_COUNT: usize = 11;
+const SLOT_AIRCRAFT_FIRE: usize = 11;
+const SLOT_COUNT: usize = 12;
 
 /// Existing-mapping actions to patch: `(control_hash, slot, label)`.
-const PATCH_TARGETS: [(u32, usize, &str); 13] = [
+const PATCH_TARGETS: [(u32, usize, &str); 15] = [
     (HASH_HUD_QUICK_SELECT_NEXT_ITEM, SLOT_WHEEL_NEXT_HUD, "INPUT_HUD_QUICK_SELECT_NEXT_ITEM"),
     (HASH_HUD_QUICK_SELECT_PREV_ITEM, SLOT_WHEEL_PREV_HUD, "INPUT_HUD_QUICK_SELECT_PREV_ITEM"),
     (HASH_VEH_HEADLIGHT_NEXT, SLOT_HEADLIGHTS, "INPUT_VEH_HEADLIGHT_NEXT"),
@@ -308,6 +310,8 @@ const PATCH_TARGETS: [(u32, usize, &str); 13] = [
     (joaat("INPUT_VEH_FLY_YAW_RIGHT"), SLOT_AIRCRAFT_YAW_RIGHT, "INPUT_VEH_FLY_YAW_RIGHT"),
     (joaat("INPUT_VEH_PLANE_YAW_LEFT"), SLOT_AIRCRAFT_YAW_LEFT, "INPUT_VEH_PLANE_YAW_LEFT"),
     (joaat("INPUT_VEH_PLANE_YAW_RIGHT"), SLOT_AIRCRAFT_YAW_RIGHT, "INPUT_VEH_PLANE_YAW_RIGHT"),
+    (joaat("INPUT_VEH_FLY_ATTACK"), SLOT_AIRCRAFT_FIRE, "INPUT_VEH_FLY_ATTACK"),
+    (joaat("INPUT_VEH_PLANE_ATTACK"), SLOT_AIRCRAFT_FIRE, "INPUT_VEH_PLANE_ATTACK"),
 ];
 
 /// Boat aim shares `SLOT_VEHICLE_AIM` with car aim.
@@ -512,6 +516,7 @@ static SLOT_BTN_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; S
 static SLOT_COMBO_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static LAYOUT: AtomicU64 = AtomicU64::new(0);
 static AIRCRAFT_YAW_READY: AtomicBool = AtomicBool::new(false);
+static AIRCRAFT_FIRE_READY: AtomicBool = AtomicBool::new(false);
 
 /// Created PC-only mapping entry `(control_hash, slot, mapping_ptr)`.
 struct CreatedMap {
@@ -532,6 +537,7 @@ struct EngineState {
     minigame_ctls: Vec<u16>,
     camera_look_ctls: Vec<u16>,
     aircraft_ctls: Vec<(usize, u16)>,
+    aircraft_weapons: bool,
     jump_ctl: Option<u16>,
     // Indexed by control id, refreshed only when the array or seat changes.
     layout_targets: Vec<Option<LayoutTarget>>,
@@ -642,6 +648,10 @@ pub(crate) fn shoulder_bound() -> bool {
 
 pub(crate) fn aircraft_yaw_bound() -> bool {
     KBM_SUBSCRIBED.load(Ordering::Acquire) && AIRCRAFT_YAW_READY.load(Ordering::Acquire)
+}
+
+pub(crate) fn aircraft_fire_ready() -> bool {
+    AIRCRAFT_FIRE_READY.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
@@ -761,7 +771,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             if changed {
                 LAYOUT.store(0, Ordering::Release);
             }
-            if (due_scan || changed) && (layout_seat.is_some() || patch_native) {
+            let weapons = patch_native && cfg.aircraft_bumper_yaw;
+            let newly_enabled = weapons && !st.aircraft_weapons;
+            st.aircraft_weapons = weapons;
+            if (due_scan || changed || newly_enabled) && (layout_seat.is_some() || patch_native) {
                 if let Some((count, cptr)) = controls_header(base as u64) {
                     let candidates = collect_target_mappings(base as u64, count, cptr, &st);
                     if let Some(seat) = layout_seat {
@@ -796,12 +809,14 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             // scans. Do not take over either key until both are dispatchable.
             let aircraft = patch_native && seat == Seat::AircraftPilot;
             let header = aircraft.then(|| controls_header(base as u64)).flatten();
-            let ready = aircraft_yaw_ready(|slot| header.is_some_and(|(count, cptr)| {
+            let ready = |slot| header.is_some_and(|(count, cptr)| {
                 active_aircraft_mapping(cptr, count, &st, slot, |mapping, set| {
                     ensure_aircraft_dispatch(base, mapping, set, slot)
                 })
-            }));
-            AIRCRAFT_YAW_READY.store(ready, Ordering::Release);
+            });
+            let yaw = aircraft_yaw_ready(ready);
+            AIRCRAFT_YAW_READY.store(yaw, Ordering::Release);
+            AIRCRAFT_FIRE_READY.store(yaw && weapons && ready(SLOT_AIRCRAFT_FIRE), Ordering::Release);
             drop(st);
             unlock(base + SYSTEM_LOCK);
         }
@@ -813,7 +828,7 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 cfg
             };
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
-            unsafe { feed_slots(base, cfg, in_world, vehicle_aim_seat.is_some()) };
+            unsafe { feed_slots(base, cfg, in_world, seat, vehicle_aim_seat.is_some()) };
         }
     });
 }
@@ -906,10 +921,10 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<S
         }
         let target = layout_target(seat, h);
         let slot = slot_for_hash(h);
-        if let Some(yaw @ (SLOT_AIRCRAFT_YAW_LEFT | SLOT_AIRCRAFT_YAW_RIGHT)) = slot
+        if let Some(action @ (SLOT_AIRCRAFT_YAW_LEFT | SLOT_AIRCRAFT_YAW_RIGHT | SLOT_AIRCRAFT_FIRE)) = slot
             && let Ok(ctl) = u16::try_from(i)
         {
-            st.aircraft_ctls.push((yaw, ctl));
+            st.aircraft_ctls.push((action, ctl));
         }
         let wanted = target.is_some() || slot.is_some();
         st.layout_targets.push(target);
@@ -1526,6 +1541,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u6
         let Some(slot) = slot_for_hash(hash) else {
             continue;
         };
+        if slot == SLOT_AIRCRAFT_FIRE && !st.aircraft_weapons {
+            continue;
+        }
         let cur_set = unsafe { ((m + 0x10) as *const u64).read_unaligned() };
         if !ptr_ok(cur_set) {
             continue;
@@ -1862,7 +1880,7 @@ fn vk_down(vk: u8) -> bool {
     if mnk::is_mouse_button(vk) { mnk::mouse_button_held(vk) } else { mnk::key_held(crate::keys::held(), vk) }
 }
 
-unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
+unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, seat: Seat, vehicle_seated: bool) {
     let in_world = in_world && cfg.enabled && crate::frame::is_the_games();
     let unlocked = mnk::user_unlocked();
     let radial = in_world && crate::mouselook::radial_wheel_active();
@@ -1888,6 +1906,14 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
     // the item before / after in it, but as the triggers, which the clicks are
     // there, they do not cycle. So they press the wheel's notches' HUD actions.
     let radial_click = |vk: u8| radial && !unlocked && vk_down(vk);
+    // Recheck context on the title thread in case a menu opened after polling.
+    let [left, right, fire] = if in_world && cfg.aircraft_bumper_yaw && seat == Seat::AircraftPilot
+        && !cinematic && !radial && aircraft_yaw_bound() && right_stick_context(|| seat) != StickContext::Minigame
+    {
+        crate::aircraft::actions()
+    } else {
+        [false; 3]
+    };
     let yaw = |vk| in_world && vk != 0 && aircraft_yaw_bound() && vk_down(vk);
     let desired: [bool; SLOT_COUNT] = [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
@@ -1899,8 +1925,9 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
         in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
         in_world && vk_down(cfg.dive),                // SLOT_DIVE
         vehicle_aim,                                 // SLOT_VEHICLE_AIM
-        yaw(cfg.aircraft_yaw[0]),                    // SLOT_AIRCRAFT_YAW_LEFT
-        yaw(cfg.aircraft_yaw[1]),                    // SLOT_AIRCRAFT_YAW_RIGHT
+        left || yaw(cfg.aircraft_yaw[0]),            // SLOT_AIRCRAFT_YAW_LEFT
+        right || yaw(cfg.aircraft_yaw[1]),           // SLOT_AIRCRAFT_YAW_RIGHT
+        fire && aircraft_fire_ready(),               // SLOT_AIRCRAFT_FIRE
     ];
 
     // SAFETY: verified `KBM_SET_SOURCE` prologue and `KBM_DEVICE` address.
@@ -2099,6 +2126,21 @@ mod tests {
         assert_eq!(PadLayout::for_seat(packed, Seat::BoatDriver), PadLayout::default());
         masks.include(specific, 1 << 8);
         assert_eq!(masks.resolve(car).source(12), 12, "ambiguous assignments stay literal");
+    }
+
+    #[test]
+    fn aircraft_fire_has_a_dedicated_slot() {
+        for (name, hash) in [
+            ("INPUT_VEH_FLY_ATTACK", 0x1d71_d7aa),
+            ("INPUT_VEH_PLANE_ATTACK", 0xe61e_db7c),
+        ] {
+            assert_eq!(joaat(name), hash);
+            assert_eq!(slot_for_hash(hash), Some(SLOT_AIRCRAFT_FIRE));
+        }
+        assert_ne!(button_src(SLOT_AIRCRAFT_YAW_LEFT), button_src(SLOT_AIRCRAFT_FIRE));
+        assert_eq!(slot_for_hash(joaat("INPUT_VEH_SELECT_NEXT_WEAPON")), None);
+        assert_eq!(slot_for_hash(joaat("INPUT_VEH_FLY_SELECT_NEXT_WEAPON")), None);
+        assert_eq!(slot_for_hash(joaat("INPUT_CELLPHONE_CANCEL")), None);
     }
 
     #[test]

@@ -887,13 +887,20 @@ unsafe fn hud_table(base: usize) -> Option<(u64, usize)> {
     }
 }
 
+// VODKA Continued, 2026-12-27. As in Normal (5cc8df97, d136bc78),
+// the wheel and menus still own input with NativeAim off or a failed
+// look hook. Keep BASE reserved for an installed mouse hook.
+fn screen_base() -> usize {
+    crate::HOST.get().map_or(0, |host| host.image.base())
+}
+
 /// The weapon / equipment / radio wheel shows (and no pause or shop menu).
 pub fn radial_wheel_active() -> bool {
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     if base == 0 || map_active() {
         return false;
     }
-    // SAFETY: `BASE` is the title's image.
+    // SAFETY: the host retains the checked image for this build.
     unsafe {
         let byte = |rva: usize| *((base + rva) as *const u8);
         if byte(UI_FRONTEND_ACTIVE) != 0
@@ -916,14 +923,14 @@ pub fn radial_wheel_active() -> bool {
 /// pause, no player yet, the pause or shop menu, a modal; `None` in the
 /// world (the weapon wheel included).
 pub fn menu_or_paused() -> Option<&'static str> {
-    let base = BASE.load(Ordering::Acquire);
+    let base = screen_base();
     if base == 0 {
         return None;
     }
     if map_active() {
         return Some("map");
     }
-    // SAFETY: `BASE` is the title's image.
+    // SAFETY: the host retains the checked image for this build.
     unsafe {
         let byte = |rva: usize| *((base + rva) as *const u8);
         if byte(UI_FRONTEND_ACTIVE) != 0 {

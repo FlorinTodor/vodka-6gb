@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 //! Controllers, keyboard and mouse of a PC, for the game's own engine.
 //!
 //! The engine read its pads and its keyboard through the console's library. Here the engine's functions that did so are ours ([`engine`]): they
@@ -8,6 +9,7 @@
 //!
 //! No reading waits: whatever can take time (a pad that has gone, motors, looking for new pads) is a thread's of its own.
 
+mod aircraft;
 mod engine;
 mod feedback;
 mod frame;

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 //! One frame's input, read as the frame begins.
@@ -13,7 +14,7 @@ use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host
 use crate::keys::{self, Kept, Keys};
 use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input};
 use crate::script::Scripted;
-use crate::{menumouse, mnk, playstation, rumble, xinput};
+use crate::{aircraft, menumouse, mnk, playstation, rumble, xinput};
 
 /// The game's window is in front. Until a frame has looked it counts as if it were.
 static FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -88,6 +89,9 @@ struct Reader {
     auto: AutoHid,
     /// What the Xbox pads read, by their places.
     pads: [Option<PadState>; PADS],
+    /// Host buttons after device selection, before combining the controllers.
+    host_buttons: [u32; PADS],
+    aircraft: aircraft::Routing,
     /// What the PlayStation pads read, by their numbers.
     reports: Vec<(u64, PadState)>,
     /// The pads whose motors turn.
@@ -115,6 +119,8 @@ impl Reader {
             script,
             auto: AutoHid::default(),
             pads: [None; PADS],
+            host_buttons: [0; PADS],
+            aircraft: aircraft::Routing::default(),
             reports: Vec::new(),
             motors: Vec::new(),
             pad_used: false,
@@ -145,6 +151,7 @@ impl Reader {
         // (One that nobody holds reads its rest and adds nothing.)
         let hid = self.reports.iter().map(|&(_, pad)| pad).reduce(|all, pad| merged(&[Some(all), Some(pad)]));
         let used = select_host_pads(mode, &mut pads, active, hid);
+        self.host_buttons = pads.map(|pad| pad.map_or(0, |p| p.buttons));
         Pads { all: joined_input(mode, &pads, hid), used }
     }
 
@@ -159,6 +166,7 @@ static READER: Mutex<Option<Reader>> = Mutex::new(None);
 
 /// The script to play, if there is one. Before the first frame.
 pub(crate) fn begin(script: Option<Scripted>) {
+    aircraft::publish(0);
     *lock(&READER) = Some(Reader::new(script));
 }
 
@@ -191,10 +199,12 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         menumouse::on_pad_activity();
         reader.pad_used = true;
     }
-    let pad = reader.game_pad(out, all);
+    let mut pad = reader.game_pad(out, all);
 
     // Disabling custom bindings alone still exposes raw keys and the fixed pad mapping.
     if mnk::controller_only() {
+        reader.aircraft.reset();
+        aircraft::publish(0);
         if used.is_some() {
             touched();
         }
@@ -224,12 +234,22 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     if !pad.pressed() && (!keyboard.is_empty() || typed.pad.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }
+    // The script is already mixed into host slot zero. Never reinterpret a
+    // scripted press as a physical one. Route before adding keyboard input.
+    let wheel = typed.aircraft_wheel.filter(|_| reader.script.is_none());
+    let fire_ready = wheel.is_some() && crate::native_actions::aircraft_fire_ready();
+    let actions = reader.aircraft.route(&mut pad, &reader.host_buttons, &reader.reports, wheel, fire_ready);
+    aircraft::publish(actions);
     lock(&SHOWN).next(typed.merge(pad));
     keyboard
 }
 
 /// The frame could not be read: nothing is pressed in it.
 pub(crate) fn nothing() -> Keys {
+    aircraft::publish(0);
+    if let Some(reader) = lock(&READER).as_mut() {
+        reader.aircraft.reset();
+    }
     THE_GAMES.store(false, Relaxed);
     lock(&SHOWN).next(PadState::REST);
     Keys::default()
@@ -375,6 +395,30 @@ mod tests {
         assert_eq!(reader.game_pad(false, with(B)), stick);
         assert_eq!(reader.game_pad(false, stick), stick);
         assert_eq!(reader.game_pad(false, with(B)), with(B));
+    }
+
+    #[test]
+    fn pilot_actions_use_selected_pads_and_respect_f10_release() {
+        use crate::pad::{LEFT_SHOULDER, RIGHT_SHOULDER};
+
+        let mut reader = Reader::new(None);
+        reader.pads[0] = Some(PadState { buttons: LEFT_SHOULDER, ..PadState::REST });
+        let mut poll = |mode, focused, out, buttons| {
+            let pads = reader.pads(mode, focused, 0, |reports| {
+                reports.push((9, PadState { buttons, ..PadState::REST }));
+            });
+            let mut pad = reader.game_pad(out, pads.all);
+            let actions = reader.aircraft.route(&mut pad, &reader.host_buttons, &reader.reports,
+                (focused && !out).then_some(false), true);
+            (pads.all.buttons, pad.buttons, actions)
+        };
+        assert_eq!(poll(Mode::Native, true, false, A), (A, A, A));
+        let both = LEFT_SHOULDER | RIGHT_SHOULDER;
+        assert_eq!(poll(Mode::Both, true, false, RIGHT_SHOULDER), (both, 0, both));
+        assert_eq!(poll(Mode::Both, true, true, X), (LEFT_SHOULDER | X, 0, 0));
+        assert_eq!(poll(Mode::Both, true, false, X), (LEFT_SHOULDER | X, 0, LEFT_SHOULDER));
+        assert_eq!(poll(Mode::Both, false, false, X), (0, 0, 0));
+        assert_eq!(poll(Mode::Both, true, false, X), (LEFT_SHOULDER | X, LEFT_SHOULDER, LEFT_SHOULDER));
     }
 
     #[test]

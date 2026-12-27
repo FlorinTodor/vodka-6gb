@@ -248,7 +248,9 @@ impl Recorder {
             // many to those that it never draws into, and they would lie there for nothing.
             let noughts = |view: usize| targets::object(view, false).is_some_and(|o| r.textures.get(o).is_none()) && get::<[u32; 4]>(value(view)) == [0; 4];
             let deep = || targets::object(of_depth, true).is_some_and(|o| r.textures.get(o).is_none()) && (get::<u32>(value(of_depth)), get::<u8>(value(of_depth) + 4)) == (0, 0);
-            if targets.iter().all(|&v| noughts(v)) && (!depth && !stencil || deep()) {
+            static SPARE: OnceLock<bool> = OnceLock::new();
+            let spare = *SPARE.get_or_init(|| std::env::var("LARP_PC_RENDER_NOUGHTS").map_or(true, |v| v.trim() != "0"));
+            if spare && targets.iter().all(|&v| noughts(v)) && (!depth && !stencil || deep()) {
                 r.counts.noughts.fetch_add(1, Relaxed);
                 return;
             }

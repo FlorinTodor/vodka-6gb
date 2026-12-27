@@ -4,7 +4,7 @@
 
 - **Native renderer, Radeon cards:** the launcher keeps it closed on all Radeon cards for now. On RX 7000 and 9000 the graphics card often stopped responding within a minute. To help us test it, set `LARP_NATIVE_RADEON=1` under custom environment variables.
 - **Native renderer, first start:** the launcher stays open and shows how far the shaders are. It said that the game was running and minimized itself, although the preparation takes several minutes.
-- **Native renderer, F10:** the game no longer crashes when a text in the menu is empty, as on the page for keys and mouse. Reported by **YourDevil54** ([#537](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/537)).
+- **Native renderer, F10:** the game no longer crashes on the page for keys and mouse when mouse and keyboard control is off. Reported by **YourDevil54** ([#537](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/537)).
 - **Native renderer, crash reports** name the work at which the graphics card stopped, from the second start after such a crash. This was switched off by mistake.
 
 ## 1.1.2 - An experimental native renderer, and help for the NVIDIA crash

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-26. Revisit a low startup count after actual generation.
 // VODKA Continued, 2026-12-26. Distinguish reported, accepted and shown frame counts for F10.
 // VODKA Continued, 2026-12-26. Retry rejected higher multipliers on later presents.
 // VODKA Continued, 2026-12-26. Keep accepted resize Off through the first present.
@@ -179,6 +180,16 @@ enum Resize {
     Retry,
 }
 
+// A low initial probe may be provisional. Only a successful present
+// with generated frames can schedule a higher count for the next frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Raise {
+    None,
+    Watch,
+    Paused,
+    Try(u32),
+}
+
 /// Last accepted request and its driver-limited extra frames (0 off).
 /// A later capability report does not change the options already given.
 struct Given {
@@ -187,10 +198,11 @@ struct Given {
     resize: Resize,
     // A refused high request and the next lower count to try for it.
     retry: Option<(u32, u32)>,
+    raise: Raise,
 }
 
 impl Given {
-    const OFF: Self = Self { requested: 0, applied: 0, resize: Resize::Stable, retry: None };
+    const OFF: Self = Self { requested: 0, applied: 0, resize: Resize::Stable, retry: None, raise: Raise::None };
 
     fn on(&self) -> bool {
         self.applied != 0
@@ -200,13 +212,36 @@ impl Given {
     // accepted state already matches (e.g. Off during the very first retry).
     fn needs(&mut self, count: u32) -> bool {
         if self.retry.is_some_and(|(requested, _)| requested != count) {
+            // Cancel a refused increase without reopening its original ceiling.
+            if self.retry.is_some_and(|(previous, _)| previous == self.requested) {
+                self.raise = Raise::None;
+            }
             self.retry = None;
+        }
+        if self.requested != count {
+            self.pause_raise();
+        } else if self.raise == Raise::Paused {
+            self.raise = Raise::Watch;
         }
         self.resize == Resize::Retry || self.requested != count
     }
 
     fn proposal(&self, count: u32, most: u32) -> u32 {
         self.retry.map_or(count, |(_, next)| next).min(most)
+    }
+
+    // A dropped input may cause a refused Off. Keep the working
+    // setting eligible but require a fresh sample after tagging resumes.
+    fn pause_raise(&mut self) {
+        if self.raise != Raise::None {
+            self.raise = Raise::Paused;
+        }
+    }
+
+    fn observe(&mut self, most: u32) {
+        if self.raise == Raise::Watch && self.resize == Resize::Stable && most > self.applied {
+            self.raise = Raise::Try(self.proposal(self.requested, most));
+        }
     }
 
     fn hold_off(&mut self) -> bool {
@@ -218,6 +253,7 @@ impl Given {
     }
 
     fn resized(&mut self, code: i32) -> bool {
+        self.raise = Raise::None;
         let accepted = self.accepted(0, 0, code);
         self.resize = if accepted { Resize::HoldOff } else { Resize::Retry };
         accepted
@@ -228,12 +264,27 @@ impl Given {
         if !matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM) {
             // If a high count is refused, try a lower one on a later
             // present. Never turn a refused Off into an On request.
-            if applied > 1 && matches!(code, abi::RESULT_INVALID_PARAMETER | abi::RESULT_FEATURE_NOT_SUPPORTED) {
+            let refused = matches!(code, abi::RESULT_INVALID_PARAMETER | abi::RESULT_FEATURE_NOT_SUPPORTED);
+            if self.requested == requested && self.resize == Resize::Stable {
+                // An optional increase failed. Keep the working count. Try an
+                // intermediate count only if it would still be an increase.
+                self.raise = Raise::None;
+                if refused && applied > self.applied + 1 {
+                    self.retry = Some((requested, applied - 1));
+                    self.raise = Raise::Try(applied - 1);
+                }
+            } else if applied > 1 && refused {
                 self.retry = Some((requested, applied - 1));
             }
             return false;
         }
-        *self = Self { requested, applied, resize: Resize::Stable, retry: None };
+        // Do not retry a refused count or raise after a VRAM warning.
+        let raise = if code == abi::RESULT_OK && applied < requested && self.retry.is_none() {
+            Raise::Watch
+        } else {
+            Raise::None
+        };
+        *self = Self { requested, applied, resize: Resize::Stable, retry: None, raise };
         true
     }
 }
@@ -875,6 +926,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         return false;
     }
     let Some(token) = token else {
+        given.pause_raise();
         once!(warn, number, "Streamline: no frame token; frames are presented as they are");
         return false;
     };
@@ -981,7 +1033,8 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
     };
     let on = tagged && count > 0;
     let wanted = if on { count } else { 0 };
-    if given.needs(wanted) {
+    let change = given.needs(wanted);
+    if change || matches!(given.raise, Raise::Try(_)) {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.num_back_buffers = buffers;
@@ -989,7 +1042,9 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         options.color_height = size[1];
         options.on_error_callback = Some(present_error);
         options.num_frames_to_generate = 1;
-        if on {
+        if !change && let Raise::Try(next) = given.raise {
+            options.num_frames_to_generate = next;
+        } else if on {
             // The most the driver makes for these back buffers and size.
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, with the options it reads.
@@ -1028,10 +1083,17 @@ unsafe extern "C" fn present_error(error: *const i32) {
 
 /// After the host's present through Streamline's swap chain: what the
 /// driver showed for it, and a change of its status, for the log.
-pub(crate) fn presented() {
-    if !ready() || !given().on() {
+pub(crate) fn presented(succeeded: bool) {
+    if !ready() {
         return;
     }
+    let watching = {
+        let given = given();
+        if !given.on() {
+            return;
+        }
+        (given.raise == Raise::Watch).then_some(given.applied)
+    };
     let Some(functions) = FUNCTIONS.get() else { return };
     let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT);
@@ -1043,6 +1105,11 @@ pub(crate) fn presented() {
     SHOWN.store(state.num_frames_actually_presented, Relaxed);
     SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
     record_limit(&MOST, state.num_frames_to_generate_max, state.num_frames_actually_presented);
+    if succeeded && state.status == 0 && state.num_frames_actually_presented >= 2
+        && watching.is_some_and(|n| state.num_frames_to_generate_max > n)
+    {
+        given().observe(state.num_frames_to_generate_max);
+    }
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
         tracing::warn!(
@@ -1248,6 +1315,49 @@ mod tests {
         assert_eq!(Generation::of(3, 1, 1), Generation { limit: 4, accepted: 2, shown: 1 });
         assert_eq!(Generation::of(1, 3, 4), Generation { limit: 2, accepted: 4, shown: 4 });
         assert_eq!(Generation::of(5, 3, 4), Generation { limit: 6, accepted: 4, shown: 4 });
+    }
+
+    #[test]
+    fn resuming_a_limited_request_requires_a_new_sample() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(3, 1, abi::RESULT_OK));
+        g.observe(3);
+        assert!(g.needs(0));
+        assert!(!g.accepted(0, 0, -1));
+        g.observe(3);
+        assert!(!g.needs(3));
+        assert!(g.raise == Raise::Watch);
+        g.observe(3);
+        assert!(g.raise == Raise::Try(3));
+        g.pause_raise();
+        g.observe(3);
+        assert!(!g.needs(3));
+        g.observe(1);
+        assert!(g.raise == Raise::Watch);
+        g.observe(2);
+        assert!(g.raise == Raise::Try(2));
+    }
+
+    #[test]
+    fn only_a_probe_limited_setting_can_follow_a_higher_live_limit() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(3, 1, abi::RESULT_OK));
+        g.observe(1);
+        assert!(g.raise == Raise::Watch);
+        g.observe(3);
+        assert!(g.raise == Raise::Try(3));
+        assert!(!g.accepted(3, 3, abi::RESULT_INVALID_PARAMETER));
+        assert_eq!(g.applied, 1);
+        assert!(g.raise == Raise::Try(2));
+        assert!(g.accepted(3, 2, abi::RESULT_OK));
+        g.observe(3);
+        assert!(g.raise == Raise::None);
+        assert_eq!(g.applied, 2);
+
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        assert!(g.accepted(3, 1, abi::RESULT_WARN_OUT_OF_VRAM));
+        g.observe(3);
+        assert!(g.raise == Raise::None);
     }
 
     #[test]

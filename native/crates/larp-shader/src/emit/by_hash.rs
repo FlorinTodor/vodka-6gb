@@ -82,15 +82,14 @@ const SUN_TILE_PACK: &[Code] = &[
     },
 ];
 
-// Only the matching program's feed_code digest depends on this switch. (On, as in the normal renderer: without it black boxes
-// lie on sunny ground where thin things cast a shadow.)
+// Only the matching program's feed_code digest depends on this experiment.
 fn sun_tile_pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| sun_tile_requested(std::env::var("LARP_SUN_TILE_PACK").ok().as_deref()))
 }
 
 fn sun_tile_requested(value: Option<&str>) -> bool {
-    value != Some("0")
+    value == Some("1")
 }
 
 // Private A/B for CS_TemporalResolve2_Water, adapted from PoolBoyVI's VODKA #1285.

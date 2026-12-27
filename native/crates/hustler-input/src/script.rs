@@ -70,8 +70,8 @@ enum What {
 struct Step {
     when: When,
     what: What,
-    /// A step to get through the boot screens and menus (the line ends in
-    /// `menu`): dropped once the world has been drawn, where the same
+    /// A step to get through the boot screens and menus (the action is followed
+    /// by `menu`): dropped once the world has been drawn, where the same
     /// buttons make the character jump.
     menu: bool,
 }
@@ -167,7 +167,9 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
             continue;
         };
         let (rest, menu) = match rest.split_last() {
-            Some((&"menu", before)) => (before, true),
+            // Every action needs at least a verb and an operand. In the
+            // operand position, `menu` is the button. Validate the rest in what().
+            Some((&"menu", before)) if before.len() >= 2 => (before, true),
             _ => (rest, false),
         };
         let step = when(first).and_then(|when| what(rest).map(|what| Step { when, what, menu }));
@@ -364,6 +366,35 @@ f130 stick l 0 0
         assert_eq!(steps.len(), 6);
         for (bad, line) in [("5s press Q", 1), ("\n5 press A", 2), ("5s stick l 2 0", 1), ("f1 press A 0", 1), ("f1", 1)] {
             assert_eq!(parse(bad).unwrap_err().0, line, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn menu_button_works_in_any_case_with_the_world_drawn() {
+        let expected = parse("f1 press MENU\nf3 down MENU\nf4 up MENU").unwrap();
+        for name in ["menu", "Menu", "MENU"] {
+            let steps = parse(&format!("f1 press {name}\nf3 down {name}\nf4 up {name}")).unwrap();
+            assert_eq!(steps, expected, "{name}");
+            let begun = Instant::now();
+            let mut script = Scripted::new(begun, steps);
+            for (frame, ms, buttons) in [(1, 0, MENU), (2, 150, 0), (3, 160, MENU), (4, 170, 0)] {
+                script.advance(begun + Duration::from_millis(ms), frame, true);
+                assert_eq!(script.over(PadState::default()).buttons, buttons, "{name} frame {frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_after_a_complete_press_limits_it_to_menus() {
+        for (line, bit) in [("f1 press menu menu", MENU), ("f1 press A menu", A)] {
+            for world in [false, true] {
+                let mut script = from_text(line);
+                script.advance(script.started, 1, world);
+                assert_eq!(script.buttons, if world { 0 } else { bit }, "{line} world={world}");
+            }
+        }
+        for bad in ["f1 press menu menu menu", "f1 press A menu extra", "f1 down menu extra menu"] {
+            assert!(parse(bad).is_err(), "{bad}");
         }
     }
 

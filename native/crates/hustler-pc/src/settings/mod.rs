@@ -17,7 +17,10 @@ use std::time::Duration;
 
 use larp_core::patience::Patience;
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When, auto_frame_rate, size, size_of, title_lists};
+use larp_game::settings::{
+    AUTO_RATE, BLOCK_SIZE, Kind, MIP_BIAS_AUTO, MIP_BIAS_AUTO_SOFT, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When,
+    auto_frame_rate, size, size_of, title_lists,
+};
 
 use crate::engine;
 use crate::render::{GIVEN_UP, dlss, streamline};
@@ -27,6 +30,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    /// A numeric mip offset from the file between the menu's choices.
+    custom: Option<f64>,
     /// What an environment variable says.
     env: Option<f64>,
     /// The engine's own value, as its first settings have it.
@@ -35,7 +40,7 @@ struct Opt {
 
 impl Opt {
     fn value(&self) -> Option<f64> {
-        self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
+        self.env.or(self.custom).or_else(|| self.pick.map(|i| self.def.choices[i].value))
     }
 
     /// The rate of frames is to be the screen's.
@@ -50,6 +55,9 @@ impl Opt {
 
     /// A value as the file would have it.
     fn text(&self, v: f64) -> String {
+        if self.def.target == Target::TextureBias {
+            return self.def.choices.iter().find(|c| c.value == v).map_or_else(|| v.to_string(), |c| c.text.into());
+        }
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
             (Some(c), _) => c.text.into(),
             (None, Target::OutputSize { .. }) => {
@@ -85,6 +93,12 @@ fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    // The old sharpness switch says "1" for sharp, and numeric offsets
+    // must neither round to a preset nor name an internal automatic mode.
+    if matches!(of.target, Target::TextureSharpness | Target::AnisotropicFiltering | Target::TextureBias) {
+        let value = meant(of, text)?;
+        return of.choices.iter().position(|c| c.value == value).map(Some);
+    }
     let by_text = of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text));
     let by_number = || text.parse::<f64>().ok().and_then(|n| of.choices.iter().position(|c| (c.value - n).abs() < 1e-4));
     by_text.or_else(by_number).map(Some)
@@ -108,6 +122,18 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
         Target::DrawScale => part(text, 0.2, 1.5),
+        Target::TextureSharpness => crate::render::samplers::parse_texture_sharpness(text).map(f64::from),
+        Target::AnisotropicFiltering => match word.as_str() {
+            "off" | "0" | "false" | "no" => Some(0.0),
+            "on" | "1" | "true" | "yes" | "16" | "16x" => Some(1.0),
+            _ => None,
+        },
+        Target::TextureBias => match word.as_str() {
+            "off" | "0" | "0.0" | "default" => Some(0.0),
+            "auto" => Some(MIP_BIAS_AUTO),
+            "auto-soft" | "auto_soft" => Some(MIP_BIAS_AUTO_SOFT),
+            _ => text.parse::<f64>().ok().filter(|v| (-16.0..=16.0).contains(v)),
+        },
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
         Target::DisplayMode => match word.as_str() {
@@ -136,7 +162,7 @@ fn environment(of: &Setting) -> Option<f64> {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, custom: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
@@ -155,7 +181,14 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                     tracing::warn!("settings: {at}: {} is given by {}, not here", e.key, o.def.env.unwrap_or_default());
                 }
             }
-            Some(pick) => o.pick = pick,
+            Some(pick) => (o.pick, o.custom) = (pick, None),
+            None if o.def.target == Target::TextureBias => {
+                if let Some(v) = meant(o.def, e.value) {
+                    (o.pick, o.custom) = (None, Some(v));
+                } else {
+                    tracing::warn!("settings: {at}: {} needs off, auto, auto-soft or a number from -16 to 16, got {}", e.key, e.value);
+                }
+            }
             None => tracing::warn!("settings: {at}: {} is one of {}, not `{}`", e.key, file::values(o.def), e.value),
         }
     }
@@ -208,8 +241,11 @@ fn write(path: &Path, before: Option<&str>, text: &str) -> std::io::Result<()> {
 fn keep_chosen(path: &Path, of: &'static Setting) -> Result<(), String> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let pick = state().as_ref().and_then(|s| s.opts.iter().find(|o| o.def.key == of.key)?.pick);
-    let kept = keep(path, of, pick.map_or("default", |i| of.choices[i].text));
+    let value = state().as_ref().and_then(|s| {
+        let o = s.opts.iter().find(|o| o.def.key == of.key)?;
+        o.custom.map(|v| o.text(v)).or_else(|| o.pick.map(|i| of.choices[i].text.to_owned()))
+    });
+    let kept = keep(path, of, value.as_deref().unwrap_or("default"));
     kept.map_err(|e| format!("it counts until the game ends; it is not kept: {e}"))
 }
 
@@ -280,6 +316,9 @@ fn tell(o: &Opt) {
         Target::FramePacing => crate::render::frames::evenly(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
+        Target::TextureSharpness => crate::render::samplers::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
+        Target::AnisotropicFiltering => crate::render::samplers::ask_aniso16(value != Some(0.0)),
+        Target::TextureBias => crate::render::mip_bias::ask(value.unwrap_or(0.0)),
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
@@ -349,6 +388,7 @@ pub(crate) struct Shown {
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
     pub(crate) pick: Option<usize>,
+    pub(crate) custom: Option<String>,
     /// An environment variable says it: the value, and which.
     pub(crate) fixed: Option<(String, &'static str)>,
 }
@@ -361,6 +401,7 @@ pub(crate) fn shown() -> Vec<Shown> {
         def: o.def,
         usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
         pick: o.pick,
+        custom: o.custom.map(|v| o.text(v)),
         fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
     });
     all.collect()
@@ -407,10 +448,15 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     if let Some(by) = o.def.env.filter(|_| o.env.is_some()) {
         return Err(format!("{by} in the environment says it"));
     }
+    // Turning back to the file's extra choice before the menu settles.
+    if o.custom.is_some() && pick == Some(o.def.choices.len()) {
+        return Ok((s.path.clone(), o.def));
+    }
     if pick.is_some_and(|i| i >= o.def.choices.len()) {
         return Err("it has no such choice".into());
     }
     o.pick = pick;
+    o.custom = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
@@ -772,6 +818,57 @@ mod tests {
         ];
         for (key, text, want) in all {
             assert_eq!(meant(setting(key), text), want, "{key}={text}");
+        }
+    }
+
+    #[test]
+    fn sampler_settings_have_the_same_meaning_in_the_file_and_the_environment() {
+        for (key, name, default, cases) in [
+            ("texture_sharpness", "LARP_SECONDARY_MIP_BIAS", "sharp", &[
+                ("sharp", 0.0), ("1", 0.0), ("TRUE", 0.0), ("on", 0.0), ("yes", 0.0), ("soft", 1.0),
+                ("off", 2.0), ("0", 2.0), ("no", 2.0), ("false", 2.0),
+            ][..]),
+            ("anisotropic_filtering", "LARP_ANISO_16", "on", &[
+                ("on", 1.0), ("16", 1.0), ("16X", 1.0), ("1", 1.0), ("true", 1.0), ("yes", 1.0),
+                ("off", 0.0), ("0", 0.0), ("false", 0.0), ("no", 0.0),
+            ][..]),
+            ("texture_bias", "LARP_MIP_BIAS", "off", &[
+                ("auto", MIP_BIAS_AUTO), ("auto-soft", MIP_BIAS_AUTO_SOFT), ("auto_soft", MIP_BIAS_AUTO_SOFT),
+                ("-0.5", -0.5), ("-0.35", -0.35), ("off", 0.0), ("0", 0.0), ("0.0", 0.0), ("-16", -16.0), ("16", 16.0),
+            ][..]),
+        ] {
+            let def = setting(key);
+            assert_eq!((def.env, def.target.layer_default()), (Some(name), Some(default)));
+            assert!(!def.at_launch() && !def.ini_only() && !idle(def) && !def.target.in_block());
+            assert_eq!(def.when, When::Now);
+            for &(text, value) in cases {
+                assert_eq!(meant(def, text), Some(value), "{name}={text}");
+                let mut all = opts(&format!("{key} = {text}\n"));
+                assert_eq!(opt(&mut all, key).value(), Some(value), "{key}={text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_bias_is_exact_and_only_another_valid_choice_replaces_it() {
+        let key = "texture_bias";
+        let def = setting(key);
+        assert_eq!(meant(def, "default"), Some(0.0));
+        for bad in ["-100", "-101", "NaN", "inf", "-inf", "-16.01", "16.01", "true"] {
+            assert_eq!(meant(def, bad), None);
+            assert_eq!(choice(def, bad), None);
+        }
+        let mut all = opts("texture_bias = auto\ntexture_bias = -0.35\ntexture_bias = -100\n");
+        let bias = opt(&mut all, key);
+        assert_eq!((bias.value(), bias.pick), (Some(-0.35), None));
+        for (v, text) in [(0.0, "off"), (MIP_BIAS_AUTO, "auto"), (MIP_BIAS_AUTO_SOFT, "auto-soft"), (-0.35, "-0.35"), (0.00001, "0.00001")] {
+            assert_eq!(bias.text(v), text);
+        }
+        bias.env = meant(def, "auto-soft");
+        assert_eq!(bias.value(), Some(MIP_BIAS_AUTO_SOFT));
+        for (text, value) in [("default", None), ("off", Some(0.0)), ("-1", Some(-1.0)), ("0.00001", Some(0.00001))] {
+            let mut all = opts(&format!("texture_bias = -0.35\ntexture_bias = {text}\n"));
+            assert_eq!(opt(&mut all, key).value(), value);
         }
     }
 

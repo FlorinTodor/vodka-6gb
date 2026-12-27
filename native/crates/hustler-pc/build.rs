@@ -37,6 +37,11 @@ const SHADERS: &[(&str, &str, &str)] = &[
         "sampler_places.dxil",
         "-T cs_6_0 -E main",
     ),
+    (
+        "sampler_mips.hlsl",
+        "sampler_mips.dxil",
+        "-T cs_6_0 -E main",
+    ),
     ("screen.hlsl", "screen_corner.dxil", "-T vs_6_6 -E corner"),
     ("screen.hlsl", "screen_texel.dxil", "-T ps_6_6 -E texel"),
     ("screen.hlsl", "screen_pane.dxil", "-T ps_6_6 -E pane"),

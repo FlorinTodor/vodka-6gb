@@ -125,6 +125,10 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
 }
 
 fn environment(of: &Setting) -> Option<f64> {
+    // Auto can resolve to an ini size even when no display mode was reported.
+    if of.at_launch() && let Some(target) = crate::mods::ultrawide_target() {
+        return Some(size(target.output.0, target.output.1));
+    }
     let name = of.env?;
     let text = std::env::var(name).ok()?;
     let value = meant(of, &text);
@@ -321,12 +325,19 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
     wanted(Target::ScreenEffect(effect)).map_or(effect.by_default(), |v| v != 0.0)
 }
 
-/// The size of the picture if it is given: the engine has a list of them, and of another size the largest of those in it is taken.
+/// Use the same settled size for the early budget and every settings block.
 pub fn output() -> Option<(u32, u32)> {
     let guard = state();
     let given = guard.as_ref()?.opts.iter().find(|o| o.def.at_launch())?.value()?;
-    let (w, h) = size_of(given);
-    Some(listed(w, h))
+    Some(run_size(size_of(given), crate::mods::ultrawide_target()))
+}
+
+fn run_size((w, h): (u32, u32), patched: Option<crate::mods::UltrawideTarget>) -> (u32, u32) {
+    match patched {
+        Some(target) => target.output,
+        None if title_lists(w, h) => (w, h),
+        None => listed(w, h),
+    }
 }
 
 fn listed(w: u32, h: u32) -> (u32, u32) {
@@ -546,7 +557,7 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
         // The size of the picture is settled once: the engine makes its pictures once.
         if let Some(o) = s.opts.iter().find(|o| o.def.at_launch()) {
             let (w, h) = size_of(block.has(o.def.target).unwrap_or_default());
-            let (w, h) = *s.output.get_or_insert(if title_lists(w, h) { (w, h) } else { listed(w, h) });
+            let (w, h) = *s.output.get_or_insert_with(|| run_size((w, h), crate::mods::ultrawide_target()));
             block.takes(o.def.target, size(w, h));
             interface(block, (w, h));
             ours.push(format!("the picture is {w}x{h}"));
@@ -566,12 +577,14 @@ unsafe fn interface(block: Block, output: (u32, u32)) {
     const HEIGHT: usize = 0x640;
     // SAFETY: by contract; read in the engine's code.
     unsafe {
-        if output == (3840, 2160) {
+        let plane = crate::mods::approved_ui_plane();
+        if output == (3840, 2160) && plane.is_none() {
             block.put(OWN, Kind::Bool, 0.0);
         } else {
             block.put(OWN, Kind::Bool, 1.0);
-            block.put(WIDTH, Kind::U32, 3840.0);
-            block.put(HEIGHT, Kind::U32, 2160.0);
+            let (w, h) = plane.unwrap_or((3840, 2160));
+            block.put(WIDTH, Kind::U32, w.into());
+            block.put(HEIGHT, Kind::U32, h.into());
         }
     }
 }
@@ -832,6 +845,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "nothing is left over");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_settled_target_overrides_the_list_including_auto() {
+        for output in [(3440, 1440), (5120, 1440), (1920, 1200), (2560, 1600), (3840, 2400)] {
+            let target = crate::mods::UltrawideTarget { output, ui: larp_ultrawide::ui_size(output) };
+            assert_eq!(run_size(output, Some(target)), output);
+            assert_eq!(run_size((1920, 1080), Some(target)), output);
+            assert_eq!(run_size(output, None), listed(output.0, output.1));
+            assert_ne!(run_size(output, None), output);
+        }
     }
 
     #[test]

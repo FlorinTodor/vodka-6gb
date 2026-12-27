@@ -582,6 +582,15 @@ fn proxy(dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Native play runs outside the installation, so its process cannot
+/// discover this adapter beside the executable. Permit only the active,
+/// verified VISE proxy, never another local XInput replacement.
+#[cfg(any(windows, test))]
+pub(crate) fn native_vise_enabled(dir: &Path) -> bool {
+    metadata(&dir.join("vise_core.dll")).is_ok_and(|m| m.is_some_and(|m| m.is_file()))
+        && proxy(dir).is_ok_and(|path| path == dir.join(PROXY))
+}
+
 fn vise_root(config: &Config) -> Result<Option<&Path>> {
     let dir = runner(config)?;
     Ok(metadata(&dir.join("vise_core.dll"))?
@@ -1046,6 +1055,20 @@ mod tests {
             );
             fs::write(self.root.join(PROXY), proxy).unwrap();
         }
+    }
+
+    #[test]
+    fn native_play_only_uses_the_verified_active_adapter() {
+        let f = Fixture::new();
+        assert!(!native_vise_enabled(&f.root));
+        f.install_vise();
+        assert!(native_vise_enabled(&f.root));
+        fs::rename(f.root.join(PROXY), f.root.join(PROXY_OFF)).unwrap();
+        assert!(!native_vise_enabled(&f.root));
+        fs::write(f.root.join(PROXY), b"MZ other adapter").unwrap();
+        assert!(!native_vise_enabled(&f.root));
+        fs::remove_file(f.root.join(PROXY_OFF)).unwrap();
+        assert!(!native_vise_enabled(&f.root));
     }
 
     #[test]

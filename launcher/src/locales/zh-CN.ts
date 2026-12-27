@@ -588,7 +588,7 @@ export default {
   "Lets the processor write straight into the graphics card’s memory. Turn it off if the game crashes or stutters with it.": "让处理器直接写入显卡内存。如果游戏因此崩溃或卡顿，请将其关闭。",
   "Off in your BIOS, or your card, driver or Windows does not support it. Look for Resizable BAR or Smart Access Memory in the BIOS.": "BIOS 中已关闭，或者您的显卡、驱动程序或 Windows 不支持。请在 BIOS 中查找 Resizable BAR 或 Smart Access Memory。",
   "Resizable BAR": "Resizable BAR",
-  "Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.": "原生模式直接使用游戏自身的数据绘制，可能提高 FPS。需要 Windows 11 24H2，搭配 Resizable BAR 效果最佳。HDR、Ray Reconstruction、Neural Rendering、FSR、XeSS 和模组暂不支持，另有部分设置不起作用。启动前会备份你的存档。",
+  "Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR and XeSS do not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.": "原生模式直接使用游戏自身的数据绘制，可能提高 FPS。需要 Windows 11 24H2，搭配 Resizable BAR 效果最佳。HDR、Ray Reconstruction、Neural Rendering、FSR、XeSS暂不支持，另有部分设置不起作用。启动前会备份你的存档。",
   "Downloading the native renderer…": "正在下载原生渲染器…",
   "Before the native renderer": "原生渲染器启动前",
   "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.": "vodka-continued.exe 旁缺少原生渲染器。请重新解压完整的 vodka-continued-win64.zip，或在 设置 → 图形 → 渲染器 中选择“普通”。",

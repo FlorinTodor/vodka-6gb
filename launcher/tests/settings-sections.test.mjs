@@ -46,6 +46,8 @@ test('Resolution fallback matches the native catalog and prefers the live defini
   const native = title.split('key: "resolution"')[1].split('when: When::')[0]
   const sizes = [...native.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
   assert.equal(sizes.length, 24)
+  const pc = rust('../../native/crates/larp-game/src/settings.rs').split('key: "resolution"')[1].split('when: When::')[0]
+  assert.deepEqual([...pc.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1]), sizes)
   assert.deepEqual(controls.resolutionChoices(new Map()), sizes)
   const definitions = new Map([['resolution', { choices: ['1920x1080'] }]])
   assert.deepEqual(controls.resolutionChoices(definitions), ['1920x1080'])
@@ -74,6 +76,11 @@ test('Aspect edits persist only resolution, keep the toggle and update grouped c
   assert.match(select(), /<optgroup label="21:9">/)
   assert.equal(select().match(/<option /g).length, 25)
   assert.equal(app.getFieldDimState('ultrawide').disabled, false)
+  launch.renderer = 'native'
+  assert.equal(app.getFieldDimState('ultrawide').disabled, false)
+  assert.equal(app.getFieldDimState('resolution').disabled, false)
+  assert.match(select(), /5120x1440/)
+  delete launch.renderer
   change('16:9')
   assert.deepEqual(saves[0], { console: 'series-x', resolution: '2560x1440', ultrawide: true })
   assert.equal(app.getFieldDimState('ultrawide').disabled, true)

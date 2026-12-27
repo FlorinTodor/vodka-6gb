@@ -15,7 +15,7 @@ mod family;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nVODKA's launcher adds --hosted: its variables stay, and Direct3D and NVIDIA files come from its installation.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|WIDTHxHEIGHT] [--mods] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nVODKA's launcher adds --hosted: its variables stay, and Direct3D and NVIDIA files come from its installation.\nStandalone play loads DLL and ASI mods beside the generated program only with --mods. Use a launcher resolution preset.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -40,6 +40,7 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    mods: bool,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
 }
@@ -71,7 +72,7 @@ fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
 /// What the player chose in VODKA's launcher. (Not what steers a renderer: those are other switches here.)
 fn is_launchers(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
-    key.starts_with("LARP_") && !["LARP_PC_", "LARP_D3D12_", "LARP_CACHE_DIR", "LARP_GAME_DIR", "LARP_MODS_DIR"].iter().any(|p| key.starts_with(p))
+    key.starts_with("LARP_") && !["LARP_PC_", "LARP_D3D12_", "LARP_CACHE_DIR", "LARP_GAME_DIR"].iter().any(|p| key.starts_with(p))
 }
 
 fn isolated(key: &OsStr) -> bool {
@@ -174,26 +175,25 @@ impl Session {
         let mut resolution = None;
         let mut profile = false;
         let mut warmup = false;
+        let mut mods = false;
         let (mut nvidia, mut fetch, mut hosted) = (false, false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
+                "--mods" if !mods && action != Action::Prepare => mods = true,
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--nvidia" if !nvidia => nvidia = true,
                 "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--resolution" if resolution.is_none() => match args.next() {
-                    Some(
-                        value @ ("auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440"
-                        | "3840x2160"),
-                    ) => resolution = Some(value),
+                    Some(value) if value == "auto" || larp_game::settings::output_choice(value).is_some() => resolution = Some(value),
                     _ => return Err(USAGE.into()),
                 },
                 _ => return Err(USAGE.into()),
             }
         }
-        if (profile && !nvidia) || (hosted && fetch) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
+        if (profile && !nvidia) || (hosted && (fetch || mods)) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
             return Err(USAGE.into());
         }
         let game = plain(fs::canonicalize(game)?);
@@ -206,6 +206,7 @@ impl Session {
             nvidia,
             profile,
             warmup,
+            mods,
             fetch,
             hosted,
         })
@@ -243,8 +244,21 @@ impl Session {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         cmd.env("LARP_GAME_DIR", &self.game)
             .env("LARP_CACHE_DIR", self.root.join("cache"))
-            .env("LARP_NO_MODS", "1")
             .arg("-skipToIIS");
+        // Standalone isolation strips LARP_* overrides. Keep an explicit
+        // request to disable third-party code even when --mods was passed.
+        let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+        if check || (!self.hosted && (!self.mods || disabled)) {
+            cmd.env("LARP_NO_MODS", "1");
+        }
+        let installation = self.bin.parent().filter(|_| self.hosted);
+        cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
+        if let Some(dir) = installation {
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
+            if !check && env::var_os("VODKA_NATIVE_VISE").as_deref() == Some(OsStr::new("1")) {
+                cmd.env("VODKA_NATIVE_VISE", "1");
+            }
+        }
         // The launcher's choice where it made one.
         let ours = [
             ("LARP_DATA_DIR", self.root.join("data").into_os_string()),

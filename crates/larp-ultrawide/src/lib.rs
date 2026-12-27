@@ -32,7 +32,7 @@ pub struct Started {
     pub ui: Option<(u32, u32)>,
     /// VODKA owns the heap, alias pool and back-buffer sizes.
     pub hosted: bool,
-    /// True when any memory patch was asked for (and the patcher thread started).
+    /// True when memory patching started. Check settle() before using the target.
     pub patching: bool,
     /// The options file.
     pub ini: PathBuf,
@@ -72,6 +72,33 @@ pub fn start_at(
     custom: Option<(u32, u32)>,
     screen: impl FnOnce() -> Option<(u32, u32)>,
 ) -> Started {
+    start_inner(dir, game_dir, custom, screen, None)
+}
+
+/// Native uses the title itself as the process executable. Windows has
+/// already mapped it, so finish the attempt synchronously before any other
+/// startup hooks run. The two added sections changed its PE image size.
+///
+/// # Safety
+/// The caller verified the original build and supplies its timestamp and
+/// image size. The title has not started and no other thread may edit it.
+pub unsafe fn start_native_at(
+    dir: PathBuf,
+    game_dir: PathBuf,
+    custom: Option<(u32, u32)>,
+    screen: impl FnOnce() -> Option<(u32, u32)>,
+    original: (u32, u32),
+) -> Started {
+    start_inner(dir, Some(game_dir), custom, screen, Some(original))
+}
+
+fn start_inner(
+    dir: PathBuf,
+    game_dir: Option<PathBuf>,
+    custom: Option<(u32, u32)>,
+    screen: impl FnOnce() -> Option<(u32, u32)>,
+    native: Option<(u32, u32)>,
+) -> Started {
     let _ = std::fs::create_dir_all(&dir);
     let _ = sys::DIR.set(dir.clone());
     if let Some(game) = game_dir
@@ -79,20 +106,24 @@ pub fn start_at(
     {
         set_env("VICTORY_GAME_DIR", &game.to_string_lossy());
     }
-    patches::restore_exe();
+    if native.is_none() {
+        patches::restore_exe();
+    }
     let o = resolve_options(custom, || options::options(screen()));
     let ui = patches::ui_size(&o);
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
     }
-    let patching = patches::wanted(&o) && {
+    let patching = patches::wanted(&o) && if let Some(original) = native {
+        patches::native_image(&o, original)
+    } else {
         let o2 = o.clone();
         std::thread::Builder::new()
             .name("ultrawide-patcher".into())
             .spawn(move || patches::memory_patcher(o2))
             .is_ok()
     };
-    if o.borderless != options::Borderless::Off {
+    if o.borderless != options::Borderless::Off && (native.is_none() || o.res.is_none() || patching) {
         let (mode, res) = (o.borderless, o.res);
         std::thread::Builder::new()
             .name("ultrawide-window".into())

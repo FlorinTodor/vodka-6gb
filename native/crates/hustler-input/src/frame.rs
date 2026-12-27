@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 //! One frame's input, read as the frame begins.
 //!
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host_pads};
 use crate::keys::{self, Kept, Keys};
-use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input, with_keys};
+use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input};
 use crate::script::Scripted;
 use crate::{menumouse, mnk, playstation, rumble, xinput};
 
@@ -216,15 +217,14 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     let typed = mnk::sample(window.filter(|_| !out), keys::was_unfocused(), held, passed.buttons());
     reader.every_press = typed.as_ref().is_some_and(|typed| typed.retain_taps);
     let keyboard = held.without(keys::MOUSE);
-    let typed = match typed {
-        Some(typed) => typed.pad,
-        None if reader.pad_used => PadState::REST,
-        None => fallback(keyboard),
-    };
-    if !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
+    let typed = typed.unwrap_or_else(|| mnk::Sample {
+        pad: if reader.pad_used { PadState::REST } else { fallback(keyboard) },
+        ..Default::default()
+    });
+    if !pad.pressed() && (!keyboard.is_empty() || typed.pad.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }
-    lock(&SHOWN).next(with_keys(pad, &typed));
+    lock(&SHOWN).next(typed.merge(pad));
     keyboard
 }
 

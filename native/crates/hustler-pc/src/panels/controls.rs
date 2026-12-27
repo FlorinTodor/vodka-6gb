@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! Keys and mouse on the menu: what `bindings.ini` says, each as an [`Item`], and what a change does to it (the input's own functions write the file
 //! and go by it from the next frame on).
@@ -9,6 +10,7 @@ use super::menu::{Is, Item, Leaf};
 /// Radians for one step of the mouse, and how fast the mouse moves the stick it stands for.
 const AIM: [f32; 13] = [0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050, 0.0060];
 const STICK: [f32; 8] = [0.045, 0.075, 0.100, 0.135, 0.175, 0.220, 0.280, 0.350];
+const GAS_RAMP_STEPS: [u16; 6] = [0, 300, 500, 700, 1000, 1500];
 const CENTRE: [AutoCenterMode; 3] = [AutoCenterMode::Off, AutoCenterMode::Auto, AutoCenterMode::On];
 const RESET: &str = "ResetDefaults";
 
@@ -31,11 +33,16 @@ fn nearest(of: &[f32], now: f32) -> usize {
     (0..of.len()).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
 }
 
+// A short nonzero ramp must never display as off. Prefer the lower step on ties.
+fn gas_ramp_index(saved: u16) -> usize {
+    (usize::from(saved != 0)..GAS_RAMP_STEPS.len()).min_by_key(|&i| GAS_RAMP_STEPS[i].abs_diff(saved)).unwrap_or(0)
+}
+
 fn done<T>(written: Result<T, String>) -> Result<(), String> {
     written.map(|_| ())
 }
 
-const CONTROLS: [Control; 10] = [
+const CONTROLS: [Control; 11] = [
     Control {
         key: "AimSensitivity",
         label: "Mouse speed",
@@ -83,6 +90,16 @@ const CONTROLS: [Control; 10] = [
             (vec!["never".into(), "after 1.5 s".into(), "always".into()], at)
         },
         set: |to| done(mnk::set_vehicle_auto_center_mode(CENTRE[to])),
+    },
+    Control {
+        key: "GasRiseMs",
+        label: "Gas ramp",
+        about: "How long keyboard gas takes to reach full throttle in cars and boats. Off gives full gas at once.",
+        now: || {
+            let names = ["Off", "300 ms", "500 ms", "700 ms (recommended)", "1000 ms", "1500 ms"];
+            (names.map(str::to_owned).to_vec(), gas_ramp_index(mnk::gas_rise_ms()))
+        },
+        set: |to| done(mnk::set_gas_rise_ms(GAS_RAMP_STEPS[to])),
     },
     Control {
         key: "NativeActions",
@@ -171,6 +188,13 @@ mod tests {
     fn the_nearest_of_the_steps_is_what_is_set() {
         assert_eq!([0.0, 0.0022, 0.0023, 1.0].map(|v| nearest(&AIM, v)), [0, 7, 7, 12]);
         assert!(AIM.is_sorted() && STICK.is_sorted());
+    }
+
+    #[test]
+    fn keyboard_gas_choices_match_the_launcher() {
+        assert_eq!(GAS_RAMP_STEPS.map(gas_ramp_index), [0, 1, 2, 3, 4, 5]);
+        assert_eq!([1, 400, 401, 699, 5000].map(gas_ramp_index), [1, 1, 2, 3, 5]);
+        assert!(has("GasRiseMs") && !has("GasFallMs"));
     }
 
     #[test]

@@ -58,6 +58,8 @@ For standalone `plan` or `play`, pass `--bindings` followed by the absolute path
 
 Remove Mouse4 from Focus before testing. Try mapping forward to Z and A to Enter and Mouse4. Verify the bindings in F10 and in the game. Change forward to P, close the game, reload the desktop file and check P on the next shared launch. A launch with sharing off should still use your separate native keys. The aircraft roll and fire overrides still need native support.
 
+**Gas ramp** in the launcher or **F10 > Keys and mouse** sets how long keyboard gas takes to reach full pressure in cars and boats. The default is Off. Try 700 ms with keyboard driving on. Compare a short tap with a sustained press, then release. Check that braking and mouse input still respond immediately. In a test copy of `bindings.ini`, `GasRiseMs` sets the rise time and `GasFallMs` sets the release time (default 250 ms, 0 for instant release). Both accept 0 to 5000 ms. An instant rise disables the ramp entirely. F10 changes only the rise time. Hand-edited times stay exact until you select a step.
+
 **Nitro** starts unbound. With keyboard driving on, choose a free key in the launcher or under **F10 > Keys and mouse**, or set `Nitro = LShift` in a test copy. Use a key you can hold. Keep Quick Navigation, manual stick control, the sensitivity brackets and shortcuts free. F10 flags a conflicting saved key as in use. Tap to honk, hold for nitro in a car equipped with it. Boats use the same horn button. Left Shift should allow full steering without leaning. Right Shift should still lean. Check Sprint on foot, the horn key and Quick Navigation separately. Rebinding takes effect live. Restart to refresh the cached key icons.
 
 ### Controller-only play

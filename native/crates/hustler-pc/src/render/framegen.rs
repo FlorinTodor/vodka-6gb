@@ -246,7 +246,8 @@ static EARLIER: Mutex<Option<View>> = Mutex::new(None);
 
 /// Right before the present of the frame `number`: Streamline is given what there is of it. `bare`: its picture without the interface.
 pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) {
-    if !on() {
+    // Switched off while frames were generated: Streamline has to hear it once, or it stays as last given (and Reflex's sleep with it).
+    if !on() && streamline::generating() == 0 {
         return;
     }
     let mut earlier = held(&EARLIER);

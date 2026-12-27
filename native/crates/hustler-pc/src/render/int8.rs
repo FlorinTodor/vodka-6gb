@@ -30,6 +30,13 @@ pub(crate) fn dlss_int8_wanted() -> bool {
     std::env::var("LARP_DLSS_INT8").ok().is_some_and(|v| matches!(dlss_int8_modes(&v), Ok(Some(_))))
 }
 
+/// Which are loaded of the MFG Unlocker and the package: never both, as both hook NGX. The Unlocker where it is named, unless the package is wanted to
+/// generate the frames; then no package, not for upscaling either.
+pub(crate) fn providers(unlocker_named: bool, package_wanted: bool, package_fg: bool) -> [bool; 2] {
+    let unlocker = unlocker_named && !(package_wanted && package_fg);
+    [unlocker, package_wanted && !unlocker]
+}
+
 /// The package's `dlssg_sm86.ini`.
 pub(crate) fn dlss_int8_ini(sr_mode: &str, rr_mode: &str, fg: bool) -> String {
     let enabled = u8::from(fg);
@@ -45,6 +52,19 @@ pub(crate) fn dlss_int8_ini(sr_mode: &str, rr_mode: &str, fg: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unlocker_and_the_package_are_never_both_loaded() {
+        for bits in 0..8u8 {
+            let [named, wanted, fg] = [1, 2, 4].map(|bit| bits & bit != 0);
+            let [unlocker, package] = providers(named, wanted, fg);
+            assert!(!(unlocker && package), "{named} {wanted} {fg}");
+            assert_eq!(unlocker || package, named || wanted, "{named} {wanted} {fg}");
+        }
+        // Forced off while the Unlocker is named: the Unlocker alone.
+        assert_eq!(providers(true, true, false), [true, false]);
+        assert_eq!(providers(true, true, true), [false, true]);
+    }
 
     #[test]
     fn the_package_is_told_the_launchers_mode_and_whether_to_generate() {

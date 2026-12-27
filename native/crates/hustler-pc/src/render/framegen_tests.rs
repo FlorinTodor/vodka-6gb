@@ -99,7 +99,17 @@ fn the_window_shows_more_frames_than_there_are() {
     println!("{n} frames in {:.1} s\n{}\n{}\n{}", began.elapsed().as_secs_f64(), framegen::line().unwrap(), reflex::line().unwrap(), screen.line());
     // SAFETY: a plain query.
     unsafe { gpu.device.GetDeviceRemovedReason() }.unwrap();
-    let shown = streamline::shown_each();
+    let (shown, count) = (streamline::shown_each(), streamline::count());
     println!("shown for the last: {shown}");
-    assert_eq!(shown, streamline::count() + 1);
+
+    // Switched off: one more present has to tell Streamline.
+    assert_eq!(streamline::generating(), count);
+    streamline::generate(Some(0.0));
+    let planes = [plane(&scene, 0), plane(&over, 0)];
+    // SAFETY: as above.
+    unsafe { screen.show(2, planes.as_ptr()) };
+    assert_eq!(streamline::generating(), 0);
+    println!("switched off: {} generated", streamline::generating());
+
+    assert_eq!(shown, count + 1);
 }

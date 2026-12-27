@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
 use windows::core::Interface;
 
-use super::int8::{dlss_int8_fg, dlss_int8_ini, dlss_int8_modes, dlss_int8_wanted};
+use super::int8::{dlss_int8_fg, dlss_int8_ini, dlss_int8_modes, dlss_int8_wanted, providers};
 use super::streamline_abi as abi;
 
 const INTERPOSER: &str = "sl.interposer.dll";
@@ -215,14 +215,19 @@ fn helper() -> bool {
 /// DLSS INT8 package, or neither.
 fn chosen_runtime() {
     let unlocker = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty());
-    if let Some(path) = unlocker.filter(|_| !(dlss_int8_wanted() && dlss_int8_fg())) {
+    let [its_turn, package] = providers(unlocker.is_some(), dlss_int8_wanted(), dlss_int8_fg());
+    if let Some(path) = unlocker.filter(|_| its_turn) {
         let as_streamline_says = std::env::var("LARP_MFG_STREAMLINE_MOST").is_ok_and(|v| v.trim() == "1");
         if std::path::absolute(&path).is_ok_and(|path| library(&path)) {
             STOOD_IN.store(true, Relaxed);
             UNLOCKED.store(!as_streamline_says, Relaxed);
         }
     }
-    int8();
+    if package {
+        int8();
+    } else if dlss_int8_wanted() {
+        tracing::warn!("frame generation: DLSS INT8 is not loaded, its upscaling either: the MFG Unlocker is, and the two cannot share a process (LARP_DLSS_INT8_FG)");
+    }
 }
 
 /// The DLSS INT8 package: told its modes and whether it generates the frames.

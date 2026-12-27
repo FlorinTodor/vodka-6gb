@@ -170,7 +170,7 @@ fn with(ctx: usize, compute: bool, what: &'static str, f: impl FnOnce(&mut Recor
 }
 
 /// The engine has an upscaler called in the list at `list`: `f` records ours, with the textures of `objects`.
-pub(super) fn upscale(list: usize, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+pub(super) fn upscale(list: usize, objects: [usize; 7], f: impl FnOnce(&ID3D12GraphicsCommandList7, &mut super::dlss::Given)) -> Result<u64, String> {
     let s = STATE.get().ok_or("the renderer is not there")?;
     // The context whose list that is. (The engine's contexts stay for good.)
     // SAFETY: a context's own word; only its thread changes it, and if that is another thread it is another list.

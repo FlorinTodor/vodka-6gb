@@ -46,6 +46,7 @@ extern "system" fn begins(token: u64) -> u64 {
 #[ignore = "shows a window, and wants LARP_PC_STREAMLINE=1 and NVIDIA's files"]
 fn the_window_shows_more_frames_than_there_are() {
     let _card_test = crate::d3d::tests::one_at_a_time();
+    crate::render::dlss::tests::simulate_dlss(true);
     streamline::generate(Some(2.0));
     card::make().unwrap();
     assert!(framegen::on(), "{:?}", streamline::offered());
@@ -102,4 +103,6 @@ fn the_window_shows_more_frames_than_there_are() {
     let shown = streamline::shown_each();
     println!("shown for the last: {shown}");
     assert_eq!(shown, streamline::count() + 1);
+    streamline::generate(None);
+    crate::render::dlss::tests::simulate_dlss(false);
 }

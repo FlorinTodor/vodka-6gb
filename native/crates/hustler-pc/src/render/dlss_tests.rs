@@ -55,7 +55,7 @@ fn a_plain_picture_comes_out_plain_and_larger() {
             assert!(rec.aside(&textures, |list| textures.iter().zip(&these).for_each(|(t, (_, value))| fill(&d, list, t, *value))));
             for _ in 0..8 {
                 let mut result = Err("nothing was recorded".to_owned());
-                rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], |list, given| {
+                rec.upscale([base, base + 0x10, base + 0x20, 0, 0, 0, base + 0x30], |list, given| {
                     result = dlss::tests::picture(context, list, given, [render, output]);
                 })
                 .unwrap();
@@ -64,9 +64,95 @@ fn a_plain_picture_comes_out_plain_and_larger() {
             rec.end();
             d.rec = rec;
         }
+        dlss::tests::end(context);
         let got = middle(&d, &textures[3], output);
         println!("{render:?} to {output:?}: {got:?}, of {want:?}");
         assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.03), "{got:?}");
     }
+    d.quiet();
+}
+
+#[test]
+fn fsr_gpu_readback() { vendor_readback(&[true]); }
+
+#[test]
+fn xess_gpu_readback() { vendor_readback(&[false]); }
+
+#[test]
+fn switching_gpu_readback() { vendor_readback(&[true, false, true]); }
+
+fn vendor_readback(sequence: &[bool]) {
+    use crate::render::{fsr, xess};
+    let name = match sequence { [true] => "fsr", [false] => "xess", _ => "switching" };
+    if (sequence.contains(&true) && !fsr::installed()) || (sequence.contains(&false) && !xess::installed()) {
+        println!("{name} skipped, runtime absent");
+        return;
+    }
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(mut d) = Desk::new(name, &[], &[]) else { panic!("no D3D12 test device") };
+    if std::env::var("HUSTLER_D3D_DEBUG").as_deref() == Ok("1") {
+        d.gpu.device.cast::<ID3D12InfoQueue>().expect("D3D12 debug layer required");
+    }
+    // SAFETY: use the adapter of the actual test device, even on multi-GPU machines.
+    unsafe {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4, IDXGIAdapter1};
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
+        let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(d.gpu.device.GetAdapterLuid()).unwrap();
+        let desc = adapter.GetDesc1().unwrap();
+        println!("{name} on {}", String::from_utf16_lossy(&desc.Description).trim_end_matches('\0'));
+    }
+    let (render, output) = ([1280, 720], [1920, 1080]);
+    let shape = |[w, h]: [u32; 2], format, flags| [3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, flags, 0u32];
+    let base = 0xb000;
+    let want = [0.5, 0.25, 0.125, 1.0];
+    let these = [
+        (shape(render, 10, TARGET), want),
+        (shape(render, 40, DEPTH), [0.25, 0.0, 0.0, 0.0]),
+        (shape(render, 34, TARGET), [0.0; 4]),
+        (shape(output, 10, UNORDERED | TARGET), [0.0; 4]),
+        (shape(render, 61, TARGET), [0.0; 4]),
+        (shape(render, 61, TARGET), [0.0; 4]),
+    ];
+    let textures: Vec<Arc<Tex>> = these.iter().enumerate().map(|(i, (s, _))| d.r.textures.of(base + 0x10 * i, s).unwrap()).collect();
+    let mut rec = std::mem::replace(&mut d.rec, Recorder::new(d.r.clone(), d.ctx, false, Arc::default()).unwrap());
+    // SAFETY: owned recorder on its context thread. AtOnce waits for each list.
+    unsafe {
+        assert!(rec.aside(&textures, |list| textures.iter().zip(&these).for_each(|(t, (_, value))| fill(&d, list, t, *value))));
+    }
+    d.quiet();
+    let mut vendor = dlss::tests::Vendor::new(&d.gpu.device, render, output);
+    let missing = d.m.take(0x100);
+    for (turn, &amd) in sequence.iter().enumerate() {
+        let name = if amd { "FSR" } else { "XeSS" };
+        // Clear the previous result so a missed dispatch cannot pass on an old pixel.
+        unsafe {
+            assert!(rec.aside(&textures[3..4], |list| fill(&d, list, &textures[3], [0.0; 4])));
+        }
+        d.quiet();
+        vendor.switch(amd, turn as u64);
+        for i in 0..4 {
+            // A nonresident optional texture is treated as absent.
+            let masks = if amd && i >= 2 { [base + 0x40, base + 0x50] } else { [0; 2] };
+            let exposure = if i == 1 { missing } else { 0 };
+            let mut result = Err("nothing was recorded".to_owned());
+            // SAFETY: recorder and textures remain live through execution.
+            unsafe {
+                rec.upscale([base, base + 0x10, base + 0x20, exposure, masks[0], masks[1], base + 0x30], |list, given| {
+                    result = vendor.picture(list, given, i);
+                }).unwrap();
+            }
+            result.unwrap();
+        }
+        let got = middle(&d, &textures[3], output);
+        println!("{name} {render:?} to {output:?}: {got:?}");
+        assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.05), "{got:?}");
+        let complaints = d.gpu.complaints();
+        assert!(complaints.is_empty(), "{}", complaints.join(" | "));
+    }
+    drop(vendor);
+    let complaints = d.gpu.complaints();
+    let debug = if d.gpu.device.cast::<ID3D12InfoQueue>().is_ok() { "active" } else { "unavailable" };
+    println!("{name} debug queue {debug}, {} complaints", complaints.len());
+    assert!(complaints.is_empty(), "{}", complaints.join(" | "));
     d.quiet();
 }

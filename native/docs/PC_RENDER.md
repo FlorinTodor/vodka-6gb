@@ -686,9 +686,23 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `driver_profile.rs` | NVIDIA's profile for the program: room for all of its shaders; how busy the card is |
 | `src/panels/` | what of ours lies over a picture |
 
+## Super resolution
+
+The Picture menu (F10) and `settings.ini` share `upscaler` and `upscaler_mode`. The default `auto` tries DLSS, FSR and XeSS in that order.
+An unavailable explicit choice falls back to the game's own upscaler, as do `off`, `taa` and `native`. In `upscaler_mode`, `native` instead
+means full resolution on the renderer's grid. Changing backend or size resets temporal history. Streamline frame generation requires active DLSS.
+
+Use `shadermaker fetch <sdk folder> amd intel` for the pinned FidelityFX 2.4.0 and XeSS 3.0.2 files. Either package can be fetched alone.
+The native launcher stages installed packages automatically. A standalone renderer looks for the libraries in `fsr` and `xess` beside the executable,
+then beside the executable itself. `LARP_FSR_PATH` and `LARP_XESS_PATH` override the respective directories. The FidelityFX loader selects the
+supported FSR provider. XeSS checks support on the selected device. These SDKs record their own pipelines and do not change the render pack format.
+
+To test with installed SDKs, point the two path variables at their directories and run `cargo test -p hustler-pc gpu_readback -- --nocapture`
+from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBUG=1` with Windows Graphics Tools installed to require the debug queue.
+
 ## Not done yet
 
-* Ray reconstruction, and the upscalers and frame generation of AMD and Intel.
+* Ray reconstruction and AMD and Intel frame generation.
 * HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.
 
 ## The first start

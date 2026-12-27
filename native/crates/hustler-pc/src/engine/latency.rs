@@ -1,4 +1,4 @@
-//! Where a frame of the engine's begins, for Reflex and frame generation ([`crate::render::reflex`]), and for a change of DLSS.
+//! Where a frame of the engine's begins, for Reflex and frame generation ([`crate::render::reflex`]), and for upscaler changes.
 use larp_game::hooks::Hooks;
 
 use crate::render::{dlss, reflex, streamline};
@@ -6,7 +6,7 @@ use crate::render::{dlss, reflex, streamline};
 /// # Safety
 /// See [`super::install`].
 pub(super) unsafe fn install(base: usize, hooks: &Hooks) -> Result<(), String> {
-    if !streamline::reflex_ready() && !dlss::there() {
+    if !streamline::reflex_ready() && !dlss::any() {
         return Ok(());
     }
     let post = super::known(hooks.post_frame_token, "the render thread's beginning of a frame")?;

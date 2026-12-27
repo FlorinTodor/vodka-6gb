@@ -144,6 +144,8 @@ fn set(event: usize) -> bool {
 
 /// A list and the memory its commands are in.
 struct Pair {
+    // May own descriptors and pipelines referenced by this batch until the fence passes.
+    upscaler: Option<Arc<dyn Send + Sync>>,
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList7,
     kind: usize,
@@ -268,10 +270,11 @@ impl Submission {
         let mut g = lock(&card.going);
         for order in orders {
             match order {
-                Order::Run(open) => {
+                Order::Run(mut open) => {
                     let kind = {
                         let pair = &mut lock(&self.pairs)[open.number];
                         pair.sent = true;
+                        pair.upscaler = open.upscaler.take();
                         pair.kind
                     };
                     match open.list.cast::<ID3D12CommandList>() {
@@ -416,12 +419,13 @@ impl Submission {
     }
 
     fn give_back(&self, pair: usize) {
-        let kind = {
+        let (kind, upscaler) = {
             let pair = &mut lock(&self.pairs)[pair];
             (pair.begun, pair.sent) = (false, false);
             self.counts.longest.fetch_max(pair.since.elapsed().as_micros() as u64, Relaxed);
-            pair.kind
+            (pair.kind, pair.upscaler.take())
         };
+        drop(upscaler);
         lock(&self.free[kind]).push(pair);
         *lock(&self.more.0) = true;
         self.more.1.notify_one();
@@ -537,7 +541,7 @@ impl Lists for Submission {
         if let Some(number) = number {
             let p = &mut lock(&self.pairs)[number];
             (p.begun, p.since) = (true, Instant::now());
-            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() });
+            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), upscaler: None });
         }
         let kind_of = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE][kind];
         // SAFETY: plain creations.
@@ -547,8 +551,8 @@ impl Lists for Submission {
             (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
         };
         let mut pairs = lock(&self.pairs);
-        pairs.push(Pair { allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now() });
-        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() })
+        pairs.push(Pair { upscaler: None, allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now() });
+        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), upscaler: None })
     }
 
     fn send(&self, open: Open, token: usize) {

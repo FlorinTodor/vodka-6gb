@@ -37,7 +37,7 @@ static MODE: AtomicU32 = AtomicU32::new(1);
 
 /// How many frames are to be generated to each of the engine's (2x is one).
 pub(crate) fn count() -> u32 {
-    COUNT.load(Relaxed)
+    if super::dlss::active_dlss() { COUNT.load(Relaxed) } else { 0 }
 }
 
 /// The option `frame_generation`; from the next frame on.

@@ -15,7 +15,7 @@ mod family;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nVODKA's launcher adds --hosted: its variables stay, and Direct3D and NVIDIA files come from its installation.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned]\nVODKA's launcher adds --hosted: its variables stay, and pinned runtimes come from its installation.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -37,6 +37,7 @@ struct Session {
     root: PathBuf,
     resolution: String,
     nvidia: bool,
+    optional: Vec<&'static str>,
     fetch: bool,
     profile: bool,
     warmup: bool,
@@ -204,6 +205,7 @@ impl Session {
             game,
             resolution: resolution.unwrap_or("auto").into(),
             nvidia,
+            optional: Vec::new(),
             profile,
             warmup,
             fetch,
@@ -211,12 +213,13 @@ impl Session {
         })
     }
 
-    fn packages(&self) -> &'static [&'static str] {
+    fn packages(&self) -> Vec<&'static str> {
+        let mut packages = vec!["direct3d"];
         if self.nvidia {
-            &["direct3d", "nvidia"]
-        } else {
-            &["direct3d"]
+            packages.push("nvidia");
         }
+        packages.extend_from_slice(&self.optional);
+        packages
     }
 
     fn tool(&self, name: &str) -> Command {
@@ -227,7 +230,7 @@ impl Session {
         cmd
     }
 
-    /// Where the files of Microsoft's and NVIDIA's are: VODKA's own installation has them in the same folders.
+    /// Where the runtime files are: VODKA's own installation has them in the same folders.
     fn sdk(&self) -> PathBuf {
         match self.bin.parent() {
             Some(installation) if self.hosted => installation.to_path_buf(),
@@ -259,6 +262,14 @@ impl Session {
         cmd.env("LARP_D3D12_DRED", card_record(self.hosted, env::var("LARP_D3D12_DRED").ok().as_deref()));
         if self.nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+        }
+        // A hosted launch must only load the verified copies in this generation.
+        for (name, switch, path, folder) in [
+            ("amd", "LARP_PC_FSR", "LARP_FSR_PATH", "fsr"),
+            ("intel", "LARP_PC_XESS", "LARP_XESS_PATH", "xess"),
+        ] {
+            cmd.env(switch, if self.optional.contains(&name) { "1" } else { "0" });
+            cmd.env(path, dir.join(folder));
         }
         if self.warmup && !check {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
@@ -299,6 +310,9 @@ impl Session {
         }
         let mut extra = options.as_bytes().to_vec();
         extra.push(self.nvidia.into());
+        for package in &self.optional {
+            extra.extend_from_slice(package.as_bytes());
+        }
         Ok((digest(&inputs, &extra)?, adapter.to_owned()))
     }
 
@@ -321,7 +335,7 @@ impl Session {
             dir.join("hustler_game.dll"),
         )?;
         for package in self.packages() {
-            if self.fetch {
+            if self.fetch && !self.optional.contains(&package) {
                 run(self
                     .tool("shadermaker.exe")
                     .arg("fetch")
@@ -387,6 +401,8 @@ impl Session {
             println!("DLSS is off: the installation does not have the versions of DLSS and Streamline that this renderer was tested with.");
             self.nvidia = false;
         }
+        let sdk = self.sdk();
+        self.optional = ["amd", "intel"].into_iter().filter(|name| self.has(&sdk, name)).collect();
         let (key, adapter) = self.key()?;
         if self.action == Action::Prepare {
             return self.prepare(&key, &adapter);

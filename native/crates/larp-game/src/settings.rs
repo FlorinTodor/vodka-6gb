@@ -37,7 +37,7 @@ pub enum Target {
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
-    /// title's own, 1 DLSS, 2 FSR.
+    /// title's own, 1 DLSS, 2 FSR, 3 XeSS, 4 automatic.
     Upscaler,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
@@ -102,7 +102,7 @@ impl Target {
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
-            Target::Upscaler => Some("dlss"),
+            Target::Upscaler => Some("auto"),
             Target::UpscalerScale => Some("quality"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
@@ -531,9 +531,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "DLSS: NVIDIA's upscaler; Upscaler mode says at which size the game draws. Off: the game's own upscaler, which draws at two thirds of the width and height.",
+        about: "Auto tries DLSS, FSR, then XeSS. Off or an unavailable choice uses the game's own upscaler. Frame generation requires DLSS.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("auto", 4.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -541,7 +541,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "The size the game draws at for DLSS. Native is DLAA, the full size. Quality is 1280x720 for 1920x1080, and 1712x960 for 2560x1440.",
+        about: "The size the game draws at for DLSS, FSR or XeSS. Native uses the full size. Quality is 1280x720 for 1920x1080, and 1712x960 for 2560x1440.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),

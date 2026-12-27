@@ -1,5 +1,5 @@
 //! The files of others that the port needs, fetched from those who make them (`MAKE.cmd`): Microsoft's Direct3D runtime,
-//! NVIDIA's DLSS and Streamline. None of them comes with the port. Only the packages below are fetched, over https and from these
+//! NVIDIA's DLSS and Streamline, AMD FSR and Intel XeSS. None of them comes with the port. Only the packages below are fetched, over https and from these
 //! addresses, and a file is put in its place only if it is, byte for byte, the one the port was tested with.
 
 use std::io::Write;
@@ -29,16 +29,41 @@ struct Package {
     name: &'static str,
     says: &'static str,
     host: &'static str,
-    path: &'static str,
+    source: Source,
     files: &'static [Wanted],
 }
 
-const PACKAGES: [Package; 2] = [
+enum Source {
+    Archive(&'static str, Option<&'static str>),
+    Files(&'static str),
+}
+
+const PACKAGES: [Package; 4] = [
+    Package {
+        name: "amd",
+        says: "AMD FidelityFX 2.4.0",
+        host: "github.com",
+        source: Source::Files("/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin"),
+        files: &[
+            Wanted("amd_fidelityfx_loader_dx12.dll", "fsr/amd_fidelityfx_loader_dx12.dll", "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
+            Wanted("amd_fidelityfx_upscaler_dx12.dll", "fsr/amd_fidelityfx_upscaler_dx12.dll", "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
+        ],
+    },
+    Package {
+        name: "intel",
+        says: "Intel XeSS 3.0.2",
+        host: "github.com",
+        source: Source::Archive("/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip", Some("88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990")),
+        files: &[
+            Wanted("bin/libxess.dll", "xess/libxess.dll", "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"),
+            Wanted("LICENSE.txt", "xess/LICENSE.txt", "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"),
+        ],
+    },
     Package {
         name: "direct3d",
         says: "Microsoft's Direct3D 12 runtime 1.620.2 (34 MB)",
         host: "www.nuget.org",
-        path: "/api/v2/package/Microsoft.Direct3D.D3D12/1.620.2",
+        source: Source::Archive("/api/v2/package/Microsoft.Direct3D.D3D12/1.620.2", None),
         files: &[
             Wanted("build/native/bin/x64/D3D12Core.dll", "D3D12/D3D12Core.dll", "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0"),
             Wanted("LICENSE.txt", "D3D12/LICENSE.txt", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"),
@@ -48,7 +73,7 @@ const PACKAGES: [Package; 2] = [
         name: "nvidia",
         says: "NVIDIA's DLSS, frame generation and Reflex: Streamline 2.14.16 (263 MB)",
         host: "github.com",
-        path: "/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+        source: Source::Archive("/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip", None),
         files: &[
             // (DLSS itself is asked without Streamline: of that only frame generation and Reflex are loaded, `streamline.rs`.)
             Wanted("bin/x64/nvngx_dlss.dll", "dlss/nvngx_dlss.dll", "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
@@ -81,7 +106,7 @@ fn sha256(data: &[u8]) -> String {
 }
 
 /// Whether all of package `name` is below `bin`. The Direct3D runtime has to be the very one: `larp.exe` says which it wants, and Windows
-/// starts no other. Require the reviewed versions for the optional NVIDIA files too.
+/// starts no other. Require the reviewed versions for the optional runtime files too.
 pub fn there(bin: &Path, name: &str) -> Result<bool> {
     Ok(package(name)?.files.iter().all(|w| match std::fs::read(bin.join(w.1)) {
         Ok(data) => sha256(&data) == w.2,
@@ -111,16 +136,36 @@ pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
 /// Fetches package `name` and puts its files below `bin`. A file with one of their names that is another one is kept as `<name>.before`.
 pub fn fetch(bin: &Path, name: &str) -> Result<()> {
     let package = package(name)?;
-    if there(bin, name)? {
+    if there(bin, name)? && package.files.iter().all(|w| bin.join(w.1).is_file()) {
         println!("  {}: there already", package.says);
         return Ok(());
     }
-    println!("  {}\n    from https://{}{}", package.says, package.host, package.path);
-    let data = get(package.host, package.path)?;
+    println!("  {}", package.says);
+    let download = |path: &str| {
+        println!("    from https://{}{path}", package.host);
+        get(package.host, path)
+    };
+    enum Download {
+        Archive(Vec<u8>),
+        Files(&'static str),
+    }
+    let source = match package.source {
+        Source::Archive(path, pin) => {
+            let data = download(path)?;
+            if pin.is_some_and(|expected| sha256(&data) != expected) {
+                return Err(format!("{path} is not the pinned archive."));
+            }
+            Download::Archive(data)
+        }
+        Source::Files(base) => Download::Files(base),
+    };
     // All of them are looked at before the first is written.
     let mut files = Vec::new();
     for Wanted(from, to, sha) in package.files {
-        let one = unzip(&data, from).ok_or_else(|| format!("{from} is not in what came from {}.", package.host))?;
+        let one = match &source {
+            Download::Archive(data) => unzip(data, from).ok_or_else(|| format!("{from} is not in what came from {}.", package.host))?,
+            Download::Files(base) => download(&format!("{base}/{from}"))?,
+        };
         if sha256(&one) != *sha {
             return Err(format!("{from} from {} is not the file it should be. Nothing was changed.", package.host));
         }

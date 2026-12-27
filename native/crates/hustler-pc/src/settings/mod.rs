@@ -85,6 +85,11 @@ fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    let text = if of.target == Target::Upscaler && ["taa", "native"].iter().any(|s| text.eq_ignore_ascii_case(s)) {
+        "off"
+    } else {
+        text
+    };
     let by_text = of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text));
     let by_number = || text.parse::<f64>().ok().and_then(|n| of.choices.iter().position(|c| (c.value - n).abs() < 1e-4));
     by_text.or_else(by_number).map(Some)
@@ -373,7 +378,7 @@ fn idle(of: &Setting) -> bool {
     match of.target {
         Reflex => return !streamline::there(),
         FrameGeneration => return !(streamline::there() && dlss::there()),
-        Upscaler | UpscalerScale => return !dlss::there(),
+        Upscaler | UpscalerScale => return !dlss::any(),
         _ => {}
     }
     let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
@@ -768,6 +773,12 @@ mod tests {
             ("live_vsync", "4", Some(4.0)),
             ("live_vsync", "5", None),
             ("upscaler", "off", Some(0.0)),
+            ("upscaler", "taa", Some(0.0)),
+            ("upscaler", "native", Some(0.0)),
+            ("upscaler", "dlss", Some(1.0)),
+            ("upscaler", "fsr", Some(2.0)),
+            ("upscaler", "XeSS", Some(3.0)),
+            ("upscaler", "auto", Some(4.0)),
             ("first_person", "1", Some(1.0)),
         ];
         for (key, text, want) in all {
@@ -931,7 +942,10 @@ mod tests {
     #[test]
     fn a_menu_has_only_what_does_something() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
-        let nothing = ["reflex", "upscaler", "upscaler_mode", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        for key in ["upscaler", "upscaler_mode"] {
+            assert_eq!(hidden.contains(&key), !dlss::any());
+        }
+        let nothing = ["reflex", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         assert!(choose("no such thing", None).is_err());
     }

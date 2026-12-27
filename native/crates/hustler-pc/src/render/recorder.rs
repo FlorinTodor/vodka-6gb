@@ -146,6 +146,7 @@ fn take_entry(entries: &mut &[(u8, u32)], entry: u32) -> bool {
 
 /// A list of ours that is being recorded.
 pub(crate) struct Open {
+    pub(crate) upscaler: Option<Arc<dyn Send + Sync>>,
     pub(crate) list: ID3D12GraphicsCommandList7,
     /// Whatever the lists' keeper wants to know it by.
     pub(crate) number: usize,
@@ -1093,6 +1094,11 @@ impl Recorder {
     /// # Safety
     /// See [`Self::begin`].
     pub(crate) unsafe fn aside(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+        // SAFETY: same recording contract.
+        unsafe { self.aside_with(textures, |open| f(&open.list)) }
+    }
+
+    unsafe fn aside_with(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&mut Open)) -> bool {
         self.end();
         // SAFETY: the caller's.
         if !unsafe { self.begin() } {
@@ -1100,9 +1106,9 @@ impl Recorder {
         }
         textures.iter().for_each(|t| self.tracker.visit(t, Range::whole(t)));
         self.mark(clock::ASIDE, || "lists of our own".into());
-        let list = self.list();
-        self.tracker.emit(&list);
-        f(&list);
+        let open = self.open.as_mut().expect("a list is open");
+        self.tracker.emit(&open.list);
+        f(open);
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
@@ -1111,38 +1117,46 @@ impl Recorder {
     }
 
     /// The engine has an upscaler called: `f` records one of ours, in a list by itself, whose number this says. `objects`: colour, depth, motion,
-    /// exposure, output.
+    /// exposure, reactive mask, transparency mask, output.
     ///
     /// # Safety
     /// See [`Self::begin`].
-    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 7], f: impl FnOnce(&ID3D12GraphicsCommandList7, &mut super::dlss::Given)) -> Result<u64, String> {
         // (What the engine said of these textures until now.)
         // SAFETY: the caller's, as below.
         unsafe { self.barriers() };
         let r = self.shared();
-        let [color, depth, motion, exposure, output] = objects;
+        let [color, depth, motion, exposure, reactive, transparency, output] = objects;
         let there = |object: usize, name: &str| r.texture(object, true).ok_or_else(|| format!("the {name} is no texture of ours ({object:#x})"));
         let (color, depth, motion, output) = (there(color, "colour")?, there(depth, "depth")?, there(motion, "motion")?, there(output, "output")?);
-        let exposure = if exposure == 0 { None } else { r.texture(exposure, true) };
+        // Optional inputs can refer to title objects with no resident host texture.
+        let optional = |id| if id == 0 { None } else { r.texture(id, true) };
+        let exposure = optional(exposure);
+        let reactive = optional(reactive);
+        let transparency = optional(transparency);
         if output.flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 as u32 == 0 {
             return Err("shaders cannot write the output".into());
         }
         self.tracker.wrote(&output);
-        let all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).cloned().collect();
-        let given = super::dlss::Given {
+        let all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).chain(&reactive).chain(&transparency).cloned().collect();
+        let mut given = super::dlss::Given {
+            keep: None,
+            reactive: reactive.as_ref().map(|t| &t.resource),
+            transparency: transparency.as_ref().map(|t| &t.resource),
             color: &color.resource,
             depth: &depth.resource,
             motion: &motion.resource,
             exposure: exposure.as_ref().map(|t| &t.resource),
             output: &output.resource,
         };
-        let record = |list: &ID3D12GraphicsCommandList7| {
-            super::layouts::to_write(list, &output, true);
-            f(list, &given);
-            super::layouts::to_write(list, &output, false);
+        let record = |open: &mut Open| {
+            super::layouts::to_write(&open.list, &output, true);
+            f(&open.list, &mut given);
+            open.upscaler = given.keep;
+            super::layouts::to_write(&open.list, &output, false);
         };
         // SAFETY: the caller's.
-        if unsafe { self.aside(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
+        if unsafe { self.aside_with(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
     }
 
     /// The engine's segment ended: what it said of textures is said anew.

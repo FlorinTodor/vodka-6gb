@@ -208,3 +208,22 @@ fn the_full_record_of_the_card_is_kept_only_when_the_launcher_asks() {
         assert_eq!(card_record(hosted, asked), kept, "{hosted} {asked:?}");
     }
 }
+
+#[test]
+fn optional_upscalers_are_enabled_only_for_staged_packages() {
+    let dir = Folder::new("upscalers");
+    let mut session = dir.session("play", &["--hosted"]).unwrap();
+    for (packages, amd, intel) in [
+        (vec![], "0", "0"), (vec!["amd"], "1", "0"),
+        (vec!["intel"], "0", "1"), (vec!["amd", "intel"], "1", "1"),
+    ] {
+        session.optional = packages;
+        assert_eq!(&session.packages()[1..], session.optional);
+        let cmd = session.runtime(&dir.0, false);
+        let vars: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for (name, value, folder) in [("FSR", amd, "fsr"), ("XESS", intel, "xess")] {
+            assert_eq!(vars[OsStr::new(&format!("LARP_PC_{name}"))], Some(OsStr::new(value)));
+            assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
+        }
+    }
+}

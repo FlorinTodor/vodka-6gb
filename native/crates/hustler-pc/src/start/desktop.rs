@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Apply desktop shortcut defaults and report the live menu key.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Handle desktop Stop before and during native play.
 //! A manual-reset event belongs to one launch, including its interactive collector
@@ -7,6 +8,18 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::HSTRING;
+
+#[path = "../../../../shortcuts.rs"]
+pub(crate) mod shortcuts;
+
+pub(crate) fn keys() -> Option<&'static shortcuts::Channel> {
+    static KEYS: OnceLock<Option<shortcuts::Channel>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let id = std::env::var("VODKA_NATIVE_DESKTOP_STOP").ok()?;
+        shortcuts::Channel::connect(&id, None).ok()
+    })
+    .as_ref()
+}
 
 fn open(id: &str) -> Option<OwnedHandle> {
     if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {

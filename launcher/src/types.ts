@@ -224,6 +224,8 @@ export interface Hardware {
 
 export interface ProcessStatus {
   native?: boolean
+  nativeMenuKey?: string
+  nativeMenuPending?: boolean
   kind: ProcessKind
   active: boolean
   message: string

@@ -538,12 +538,14 @@ function wireEvents(): void {
   window.addEventListener('focus', () => {
     void refreshMods()
     void refreshSettings()
+    void refreshNativeMenuKey()
     void refreshDisplays()
   })
 
   window.setInterval(() => {
     if (!document.hidden) {
       void refreshSettings()
+      void refreshNativeMenuKey()
     }
   }, 2500)
 
@@ -574,11 +576,29 @@ async function refreshSetup(): Promise<void> {
   await Promise.all([checks, refreshSaveSources().then(redraw)])
 }
 
+// Read the key the game actually accepted, including live edits and fallback.
+// A delayed response cannot change the next run or the regular renderer's hint.
+async function refreshNativeMenuKey(): Promise<void> {
+  const run = state.process
+  if (!run?.active || !run.native || run.nativeMenuPending) return
+  run.nativeMenuPending = true
+  try {
+    const key = await invoke<string | null>('native_menu_key').catch(() => null)
+    const label = key && /^F(?:[1-4]|10)$/.test(key) ? key : undefined
+    if (run !== state.process || !run.active || label === run.nativeMenuKey) return
+    run.nativeMenuKey = label
+    updateChrome()
+  } finally {
+    delete run.nativeMenuPending
+  }
+}
+
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
   if (wasActive !== state.process.active) renderPane('Mods')
   if (payload.native) {
+    if (payload.active) void refreshNativeMenuKey()
     // Native owns its saves, telemetry and logs. Leave the regular run history alone.
     if (wasActive !== payload.active) {
       renderPane('Benchmark')

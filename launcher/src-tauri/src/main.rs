@@ -490,6 +490,19 @@ fn native_helper(launcher: &Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
+fn native_menu_key(state: State<'_, Launcher>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        state.runner.native_menu_key()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        None
+    }
+}
+
+#[tauri::command]
 async fn play_native(app: AppHandle, state: State<'_, Launcher>, config: Config) -> Reply<()> {
     #[cfg(not(windows))]
     {
@@ -1050,6 +1063,11 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
 #[path = "../../../native/bridge.rs"]
 mod native_bridge;
 
+#[cfg(windows)]
+#[allow(dead_code)] // Both ends build this module. Only the game reports a live key.
+#[path = "../../../native/shortcuts.rs"]
+mod native_shortcuts;
+
 fn main() {
     // Before any DLL load: never pick up game mod proxies beside the launcher.
     #[cfg(windows)]
@@ -1135,6 +1153,7 @@ fn main() {
             reset_bindings,
             start_process,
             play_native,
+            native_menu_key,
             stop_process,
             benchmark_history,
             open_benchmark_run,

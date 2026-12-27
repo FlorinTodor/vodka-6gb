@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
 //! Mouse and keyboard as a pad, from `bindings.ini` (`LARP_MNK_BINDINGS`,
 //! the file's path; unset or a file that does not read: off). Ported from
@@ -41,7 +42,12 @@ static REBIND_MOUSE_VK: AtomicU8 = AtomicU8::new(0);
 static CONFIG_REV: AtomicU64 = AtomicU64::new(1);
 
 static PANEL_KEY: AtomicU8 = AtomicU8::new(0x78);
+static MENU_KEY: AtomicU8 = AtomicU8::new(0x79);
 static FIRST_PERSON_KEY: AtomicU8 = AtomicU8::new(0x76);
+
+pub fn menu_key() -> u8 {
+    MENU_KEY.load(Acquire)
+}
 
 pub fn panel_key() -> u8 {
     PANEL_KEY.load(Acquire)
@@ -49,6 +55,10 @@ pub fn panel_key() -> u8 {
 
 pub fn first_person_key() -> u8 {
     FIRST_PERSON_KEY.load(Acquire)
+}
+
+pub fn set_menu_key(vk: u8) {
+    set_shortcut(&MENU_KEY, vk);
 }
 
 pub fn set_panel_key(vk: u8) {
@@ -435,7 +445,7 @@ pub const CONTROLS: &[ControlMeta] = &[
 const DEFAULT_AIM_SENSITIVITY: f32 = 0.0015;
 
 const DEFAULT_BINDINGS_INI: &str = "\
-# Save to reload bindings while playing, or use F10 -> Controls.
+# Save to reload bindings while playing, or use Settings -> Keys and mouse.
 # Restart to change Enabled, NativeAim, MenuMouse or prompt icons.
 # Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
 Sensitivity = 0.135
@@ -3134,6 +3144,11 @@ mod tests {
         assert!(!keys::shortcut(0x74));
         assert_eq!(pitch(), [0x78]);
         assert!(set_binding("Horn", Some(0x70)).is_err());
+        set_menu_key(0x71);
+        assert!(keys::shortcut(0x71) && !keys::shortcut(0x79));
+        assert!(set_binding("Horn", Some(0x71)).is_err());
+        set_menu_key(0x79);
+        assert!(!keys::shortcut(0x71) && keys::shortcut(0x79));
         assert_eq!(std::fs::read(path).unwrap(), before);
     }
 

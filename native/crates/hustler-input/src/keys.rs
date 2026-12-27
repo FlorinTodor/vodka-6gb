@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
 //! The keyboard and the mouse's buttons, read once a frame.
 //!
@@ -16,13 +17,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 /// The mouse's buttons, as virtual keys.
 pub(crate) const MOUSE: Keys = Keys([1 << 1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6, 0, 0, 0]);
-/// Of Shift, Ctrl and Alt only the side goes to the game. F10 opens settings.
-/// The two live shortcuts are removed separately, including from asynchronous polling.
+/// Of Shift, Ctrl and Alt only the side goes to the game. The three live shortcuts are removed separately, including from asynchronous polling.
 const GAME_KEYS: Keys = {
     let mut keys = MOUSE;
     let mut vk = 0x08;
     while vk < 0xFF {
-        if !matches!(vk, 0x10..=0x12 | 0x79) {
+        if !matches!(vk, 0x10..=0x12) {
             keys.insert(vk);
         }
         vk += 1;
@@ -30,19 +30,20 @@ const GAME_KEYS: Keys = {
     keys
 };
 
-fn available(panel: u8, first_person: u8) -> Keys {
+fn available(menu: u8, panel: u8, first_person: u8) -> Keys {
     let mut keys = GAME_KEYS;
+    keys.remove(menu);
     keys.remove(panel);
     keys.remove(first_person);
     keys
 }
 
 fn game_keys() -> Keys {
-    available(crate::mnk::panel_key(), crate::mnk::first_person_key())
+    available(crate::mnk::menu_key(), crate::mnk::panel_key(), crate::mnk::first_person_key())
 }
 
 pub(crate) fn shortcut(vk: u8) -> bool {
-    vk != 0 && (vk == 0x79 || vk == crate::mnk::panel_key() || vk == crate::mnk::first_person_key())
+    vk != 0 && (vk == crate::mnk::menu_key() || vk == crate::mnk::panel_key() || vk == crate::mnk::first_person_key())
 }
 
 pub(crate) fn is_the_programs(vk: u8) -> bool {
@@ -551,9 +552,13 @@ mod tests {
 
     #[test]
     fn shortcuts_leave_released_keys_available_to_the_game() {
+        for key in [0x70, 0x71, 0x72, 0x73] {
+            let allowed = available(key, 0x78, 0);
+            assert!(allowed.has(0x79) && !allowed.has(key));
+        }
         for panel in [0, 0x21, 0x2c, 0x70, 0x76, 0x78, 0x91] {
             for first in [0, 0x76] {
-                let allowed = available(panel, first);
+                let allowed = available(0x79, panel, first);
                 for key in [0x21, 0x2c, 0x70, 0x76, 0x78, 0x91] {
                     assert_eq!(allowed.has(key), key != panel && key != first);
                 }

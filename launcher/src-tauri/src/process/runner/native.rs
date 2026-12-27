@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::native_shortcuts::{Channel, KEYS, UNSET};
+use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
     Win32::{
@@ -57,7 +59,41 @@ fn emit_native(app: &AppHandle, status: &Status) {
     let _ = app.emit("process-status", payload);
 }
 
+// The active profile is already saved under the settings gate. Read only
+// its title settings, never inactive profiles, arbitrary variables or an
+// alternative native data directory. No file is created for missing settings.
+fn shortcut_defaults(data: &Path) -> [u8; 3] {
+    if !data.is_absolute() {
+        return [UNSET; 3];
+    }
+    let values = settings::load(data).unwrap_or_default();
+    KEYS.map(|key| {
+        let Some(value) = values.get(key) else {
+            return UNSET;
+        };
+        let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else {
+            return UNSET;
+        };
+        def.choice_index(value)
+            .map_or(UNSET, |i| def.choices[i].value as u8)
+    })
+}
+
+fn menu_label(vk: u8) -> Option<String> {
+    let def = settings::SETTINGS
+        .iter()
+        .find(|def| def.key == "menu_key")?;
+    let choice = def.choices.iter().find(|c| c.value == f64::from(vk))?;
+    Some(choice.text.to_ascii_uppercase())
+}
+
 impl Runner {
+    pub fn native_menu_key(&self) -> Option<String> {
+        let active = self.active.lock().unwrap();
+        let bytes = active.native_shortcuts.as_ref()?.read().ok()?;
+        menu_label(bytes[3])
+    }
+
     pub fn start_native(&self, app: AppHandle, base: &Path, config: Config) -> Result<()> {
         let operation = self.reserve(Kind::Play)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
@@ -68,11 +104,14 @@ impl Runner {
         ensure!(
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
+                && saved.paths.data_dir == config.paths.data_dir
                 && saved.launch == config.launch,
             "Save the active profile before native play"
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         let (id, stop) = stop_event()?;
+        let defaults = shortcut_defaults(&saved.paths.data_dir);
+        let shortcuts = Channel::connect(&id, Some(defaults)).ok();
         let mut cmd = play_command(&helper, &saved, &id);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
@@ -82,6 +121,7 @@ impl Runner {
             let mut active = self.active.lock().unwrap();
             ensure!(!active.cancelled, Cancelled);
             active.native_stop = Some(stop);
+            active.native_shortcuts = shortcuts;
         }
         let child = installation.spawn(cmd)?;
         let mut status = Status::starting(Kind::Play);
@@ -108,6 +148,38 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_shortcuts_follow_the_saved_profile_without_writing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(shortcut_defaults(dir), [UNSET; 3]);
+        assert!(!path.parent().unwrap().exists());
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        let ini = "menu_key = F2\npanel_key = PgUp\nfirst_person_key = Disabled\n";
+        std::fs::write(&path, ini).unwrap();
+        assert_eq!(shortcut_defaults(dir), [0x71, 0x21, 0]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        std::fs::write(
+            &path,
+            "menu_key = F5\npanel_key = f10\nfirst_person_key = default\n",
+        )
+        .unwrap();
+        assert_eq!(shortcut_defaults(dir), [UNSET; 3]);
+        for key in [0, 0x74, 0x78, UNSET] {
+            assert_eq!(menu_label(key), None);
+        }
+        for (key, label) in [
+            (0x70, "F1"),
+            (0x71, "F2"),
+            (0x72, "F3"),
+            (0x73, "F4"),
+            (0x79, "F10"),
+        ] {
+            assert_eq!(menu_label(key).as_deref(), Some(label));
+        }
+    }
 
     #[test]
     fn desktop_play_freezes_only_supported_options() {

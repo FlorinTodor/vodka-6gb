@@ -154,10 +154,8 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         *active = Active {
-            #[cfg(windows)]
-            native_stop: None,
             kind: Some(kind),
-            cancelled: false,
+            ..Active::default()
         };
         Ok(Operation(self.clone()))
     }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Apply desktop shortcut defaults and report the live menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! What the player set (`docs/PC_SYSTEM.md`, "Settings"): `settings.ini` beside the saves, and what comes of it.
@@ -22,6 +23,8 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{AUTO_RATE, BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, TITLE_SIZES, Target, When, auto_frame_rate, size, size_of, title_lists};
 
 use crate::engine;
+use crate::start::desktop;
+use crate::start::desktop::shortcuts::{KEYS, UNSET};
 use crate::render::{GIVEN_UP, dlss, streamline};
 
 /// An option, and what the player wants of it.
@@ -29,6 +32,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    /// Desktop shortcut default for this launch. Never written as a native selection.
+    profile: Option<usize>,
     /// What an environment variable says.
     env: Option<f64>,
     /// The engine's own value, as its first settings have it.
@@ -37,7 +42,18 @@ struct Opt {
 
 impl Opt {
     fn value(&self) -> Option<f64> {
-        self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
+        self.env.or_else(|| self.pick.or(self.profile).map(|i| self.def.choices[i].value))
+    }
+
+    fn usual(&self) -> String {
+        self.profile.map(|i| self.def.choices[i].text.to_owned())
+            .or_else(|| self.def.target.layer_default().map(str::to_owned))
+            .or_else(|| self.own.map(|v| self.text(v))).unwrap_or_default()
+    }
+
+    fn shortcut(&self, pick: Option<usize>) -> u8 {
+        let default = || self.def.choice_index(self.def.target.layer_default().unwrap()).unwrap();
+        self.env.unwrap_or_else(|| self.def.choices[pick.or(self.profile).unwrap_or_else(default)].value) as u8
     }
 
     /// The rate of frames is to be the screen's.
@@ -137,7 +153,7 @@ fn environment(of: &Setting) -> Option<f64> {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, profile: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
@@ -161,6 +177,42 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         }
     }
     opts
+}
+
+/// The desktop supplies defaults, never locked choices. Native settings.ini overrides
+/// them, and a direct LARP_PANEL_KEY still wins. Validate each code against its own list.
+fn shortcut_defaults(opts: &mut [Opt], defaults: [u8; 3]) {
+    for (key, vk) in KEYS.into_iter().zip(defaults) {
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else { continue };
+        o.profile = o.def.choices.iter().position(|c| c.value == f64::from(vk));
+    }
+    // As on main (skuzadev, 274bf1a8), a duplicate must never lock the player out.
+    // Keep the file intact and make the menu show the same fallback that input uses.
+    let panel = opts.iter().find(|o| o.def.key == "panel_key").map(|o| o.shortcut(o.pick));
+    if let Some(menu) = opts.iter_mut().find(|o| o.def.key == "menu_key")
+        && Some(menu.shortcut(menu.pick)) == panel
+    {
+        // Recover for this run only. Default must still select the desktop
+        // key after the player moves the overlay away from it.
+        menu.pick = menu.def.choice_index("f10");
+        tracing::warn!("settings: overlay shortcut conflicts with settings, restoring F10");
+    }
+}
+
+fn check_shortcut(opts: &[Opt], o: &Opt, pick: Option<usize>) -> Result<(), String> {
+    let vk = o.shortcut(pick);
+    if vk == o.shortcut(o.pick) {
+        return Ok(());
+    }
+    let other = match o.def.key {
+        "panel_key" => "menu_key",
+        "menu_key" => "panel_key",
+        _ => return hustler_input::mnk::check_shortcut(vk),
+    };
+    if opts.iter().any(|other_opt| other_opt.def.key == other && other_opt.shortcut(other_opt.pick) == vk) {
+        return Err("The menu and overlay need different keys.".into());
+    }
+    hustler_input::mnk::check_shortcut(vk)
 }
 
 /// What `file` sets of the earlier program's options that there is nothing for here yet, as it has them.
@@ -242,7 +294,9 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let opts = options(&path, &file);
+    let mut opts = options(&path, &file);
+    let defaults = desktop::keys().and_then(|keys| keys.read().ok()).map_or([UNSET; 3], |[a, b, c, _]| [a, b, c]);
+    shortcut_defaults(&mut opts, defaults);
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
         tracing::info!("settings: set for the program before this one, and nothing here does it yet: {}", not_yet.join(", "));
@@ -280,9 +334,15 @@ fn tell(o: &Opt) {
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
-        Target::PanelKey(default) => {
-            let vk = value.unwrap_or_else(|| o.def.choices[o.def.choice_index(default).unwrap()].value) as u8;
+        Target::PanelKey(_) => {
+            let vk = o.shortcut(o.pick);
             match o.def.key {
+                "menu_key" => {
+                    hustler_input::mnk::set_menu_key(vk);
+                    if let Some(keys) = desktop::keys() {
+                        let _ = keys.report(vk);
+                    }
+                }
                 "panel_key" => hustler_input::mnk::set_panel_key(vk),
                 "first_person_key" => hustler_input::mnk::set_first_person_key(vk),
                 _ => unreachable!(),
@@ -386,7 +446,7 @@ pub(crate) fn shown() -> Vec<Shown> {
         Some(Shown {
             unavailable,
             def: o.def,
-            usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
+            usual: o.usual(),
             pick: o.pick,
             fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
         })
@@ -431,19 +491,18 @@ pub(crate) fn named(key: &str, value: &str) -> Result<Option<usize>, String> {
 fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), String> {
     let mut guard = state();
     let s = guard.as_mut().ok_or("there are no settings")?;
-    let o = s.opts.iter_mut().find(|o| o.def.key == key).ok_or("nobody knows it")?;
+    let index = s.opts.iter().position(|o| o.def.key == key).ok_or("nobody knows it")?;
+    let o = &s.opts[index];
     if let Some(by) = o.def.env.filter(|_| o.env.is_some()) {
         return Err(format!("{by} in the environment says it"));
     }
     if pick.is_some_and(|i| i >= o.def.choices.len()) {
         return Err("it has no such choice".into());
     }
-    if let Target::PanelKey(default) = o.def.target {
-        let selected = |p: Option<usize>| o.def.choices[p.unwrap_or_else(|| o.def.choice_index(default).unwrap())].value as u8;
-        if selected(o.pick) != selected(pick) {
-            hustler_input::mnk::check_shortcut(selected(pick))?;
-        }
+    if matches!(o.def.target, Target::PanelKey(_)) {
+        check_shortcut(&s.opts, o, pick)?;
     }
+    let o = &mut s.opts[index];
     o.pick = pick;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
@@ -756,8 +815,76 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_defaults_follow_the_profile_but_remain_editable() {
+        let mut all = opts("menu_key = default\nfirst_person_key = f7\n");
+        shortcut_defaults(&mut all, [0x71, 0, 0]);
+        let menu = opt(&mut all, "menu_key");
+        assert_eq!((menu.pick, menu.shortcut(None), menu.usual().as_str()), (None, 0x71, "f2"));
+        menu.pick = menu.def.choice_index("f3");
+        assert_eq!(menu.shortcut(menu.pick), 0x72);
+        assert_eq!(menu.shortcut(None), 0x71);
+        assert_eq!(opt(&mut all, "panel_key").value(), Some(0.0));
+        assert_eq!(opt(&mut all, "first_person_key").value(), Some(118.0));
+        let mut native = opts("menu_key = F4\npanel_key = F1\n");
+        shortcut_defaults(&mut native, [0x70, 0x78, UNSET]);
+        let menu = native.iter().find(|o| o.def.key == "menu_key").unwrap();
+        assert_eq!(menu.shortcut(menu.pick), 0x73);
+        assert!(check_shortcut(&native, menu, None).is_err());
+        let panel = native.iter().find(|o| o.def.key == "panel_key").unwrap();
+        assert!(check_shortcut(&native, panel, panel.def.choice_index("f4")).is_err());
+    }
+
+    #[test]
+    fn recovery_keeps_the_desktop_default_across_reset_and_restart() {
+        let original = "menu_key=default\npanel_key=f2\n";
+        let defaults = [0x71, 0x78, UNSET];
+        let mut all = opts(original);
+        shortcut_defaults(&mut all, defaults);
+        let menu = opt(&mut all, "menu_key");
+        assert_eq!(menu.shortcut(menu.pick), 0x79);
+        assert_eq!(menu.usual(), "f2");
+        let menu = all.iter().find(|o| o.def.key == "menu_key").unwrap();
+        assert!(check_shortcut(&all, menu, None).is_err());
+        let panel = opt(&mut all, "panel_key");
+        panel.pick = panel.def.choice_index("f3");
+        let mut saved = file::File::parse(original);
+        saved.set(panel.def.key, "f3", panel.def.page);
+        let menu = opt(&mut all, "menu_key");
+        menu.pick = menu.def.choice_index("f1");
+        assert_eq!(menu.shortcut(menu.pick), 0x70);
+        let menu = all.iter().find(|o| o.def.key == "menu_key").unwrap();
+        saved.set(menu.def.key, "default", menu.def.page);
+        let live = menu.shortcut(None);
+        assert_eq!(live, 0x71);
+        let mut reopened = opts(&saved.text());
+        shortcut_defaults(&mut reopened, defaults);
+        let menu = opt(&mut reopened, "menu_key");
+        assert_eq!(menu.shortcut(menu.pick), live);
+    }
+
+    #[test]
+    fn shortcut_conflicts_always_leave_a_working_settings_key() {
+        for (text, defaults, env) in [
+            ("menu_key=f1\npanel_key=f1\n", [UNSET; 3], None),
+            ("menu_key=F2\n", [UNSET, 0x71, UNSET], None),
+            ("panel_key=f3\n", [0x72, UNSET, UNSET], None),
+            ("", [0x73, 0x73, UNSET], None),
+            ("menu_key=f1\npanel_key=off\n", [UNSET; 3], Some(112.0)),
+            ("menu_key=off\n", [0, 0x79, 1], None),
+        ] {
+            let mut all = opts(text);
+            opt(&mut all, "panel_key").env = env;
+            shortcut_defaults(&mut all, defaults);
+            let menu = opt(&mut all, "menu_key");
+            assert_eq!(menu.shortcut(menu.pick), 0x79);
+            let panel = opt(&mut all, "panel_key");
+            assert_ne!(panel.shortcut(panel.pick), 0x79);
+        }
+    }
+
+    #[test]
     fn shortcut_values_survive_round_trips_and_reject_reserved_or_invalid_keys() {
-        for key in ["panel_key", "first_person_key"] {
+        for key in KEYS {
             let def = setting(key);
             assert!(!idle(def));
             let mut file = file::File::parse(&format!("[picture]\n{key} = default ; keep\nother = kept\n"));
@@ -770,7 +897,10 @@ mod tests {
                 assert_eq!(meant(def, c.text), Some(c.value));
             }
             assert_eq!(choice(def, "default"), Some(None));
-            for bad in ["1", "yes", "on", "121", "f10"] {
+            if key != "menu_key" {
+                assert_eq!(meant(def, "f10"), None);
+            }
+            for bad in ["1", "yes", "on", "f5-invalid", "0xffff"] {
                 assert_eq!(meant(def, bad), None);
             }
         }

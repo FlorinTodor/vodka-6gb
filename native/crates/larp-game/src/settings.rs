@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Port the overlay and first-person shortcuts.
 //! The title's graphics settings the layer offers the player (the
 //! settings file and the menu over the game, `larp_hle::settings`):
@@ -907,6 +908,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "menu_key",
+        page: Page::Picture,
+        label: "Settings menu key",
+        about: "Open or close settings. Choose F10 to restore the original shortcut.",
+        target: Target::PanelKey("f10"),
+        choices: &[PANEL_KEYS[0], PANEL_KEYS[1], PANEL_KEYS[2], PANEL_KEYS[3], c("f10", 121.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "first_person_key",
         page: Page::Picture,
         label: "First-person key",
@@ -1133,6 +1144,18 @@ mod tests {
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
         let choices: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
         assert_eq!(choices, [("left", 0.0), ("right", 1.0)]);
+    }
+
+    #[test]
+    fn menu_keeps_the_five_original_keys_and_cannot_be_disabled() {
+        let def = SETTINGS.iter().find(|s| s.key == "menu_key").unwrap();
+        assert_eq!(def.target.layer_default(), Some("f10"));
+        assert_eq!((def.page, def.when), (Page::Picture, When::Now));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert_eq!(def.choices.iter().map(|c| c.value as u8).collect::<Vec<_>>(), [0x70, 0x71, 0x72, 0x73, 0x79]);
+        for invalid in ["0", "off", "disabled", "f5", "f9", "f11", "insert"] {
+            assert_eq!(def.choice_index(invalid), None);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { pathsReady, pathFields } from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 const functions = ['actionbar', 'activityText', 'isBusyProcess', 'profileEditBlocked', 'launchNative',
-  'runAction', 'stopProcess', 'handleProcessStatus', 'updateActionbar', 'refreshReady', 'playHeading', 'isPlaying', 'getTopbarSubtitle', 'updateHomeFacts']
+  'runAction', 'stopProcess', 'handleProcessStatus', 'refreshNativeMenuKey', 'updateActionbar', 'refreshReady', 'playHeading', 'isPlaying', 'getTopbarSubtitle', 'updateHomeFacts']
 const script = launcherScript(statements.filter(node => functions.includes(node.name?.text))
   .map(node => node.getText().replace(/^export /, '')).join('\n'))
 
@@ -24,7 +24,11 @@ function fixture() {
     commands: [], notices: [], prompts: [],
     async confirmAction(...args) { s.prompts.push(args); return true },
     async flushPendingWrites() { s.commands.push('flush') },
-    async invoke(command, args) { s.commands.push(command); s.args = args },
+    async invoke(command, args) {
+      if (command === 'native_menu_key') return s.liveKey
+      s.commands.push(command)
+      s.args = args
+    },
     setNotice(...args) { s.notices.push(args) },
   }
   vm.runInNewContext(script, s)
@@ -161,15 +165,42 @@ test('a delayed game path check must settle before confirming the saved game', a
   }
 })
 
-test('native shows F10 during play even with a regular F1 binding', () => {
+test('native shows only the key confirmed by this run, including fallback', async () => {
   const s = fixture()
   s.values = { menu_key: 'f1' }
   s.process = { active: true, kind: 'play', native: true }
-  assert.equal(s.playHeading()[1], 'F10 opens the settings in the game')
+  assert.equal(s.playHeading()[1], '')
+  for (const key of ['F10', 'F1', 'F2', 'F3', 'F4', null, 'F9', 'private', 'F10']) {
+    s.liveKey = key
+    await s.refreshNativeMenuKey()
+    assert.equal(s.playHeading()[1], ['F1', 'F2', 'F3', 'F4', 'F10'].includes(key)
+      ? `${key} opens the settings in the game` : '')
+  }
   assert.equal(s.getTopbarSubtitle(), s.playHeading()[1])
   s.updateHomeFacts()
   assert.equal(s.el('home-hint').textContent, s.playHeading()[1])
   s.process.native = false
   assert.match(s.getTopbarSubtitle(), /Press F1 in game/)
   assert.match(s.playHeading()[1], /Press F1 in game/)
+})
+
+test('a late native hint cannot overwrite the next play session', async () => {
+  const s = fixture()
+  let finish
+  let calls = 0
+  s.invoke = () => {
+    calls++
+    return new Promise(resolve => { finish = resolve })
+  }
+  s.process = { active: true, kind: 'play', native: true }
+  const first = s.refreshNativeMenuKey()
+  await s.refreshNativeMenuKey()
+  assert.equal(calls, 1)
+  s.process = { active: true, kind: 'play', native: true, nativeMenuKey: 'F3' }
+  finish('F1')
+  await first
+  assert.equal(s.playHeading()[1], 'F3 opens the settings in the game')
+  s.invoke = async () => { throw new Error('unavailable') }
+  await s.refreshNativeMenuKey()
+  assert.equal(s.playHeading()[1], '')
 })

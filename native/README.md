@@ -38,15 +38,23 @@ On Windows with the matching optional package beside the launcher, finish setup,
 
 **Stop game** requests normal shutdown, including after an in-game restart. Wait for the game to close before starting another session. Stop also cancels the first-run prompt and reaches the interactive pipeline collector. During startup the request can wait for initialization or a compiler to finish. With a matching helper and runtime, the helper starts each replacement after the previous game exits and reports a failure from any launch in the chain. The waiting game also checks the last first-run collector if it restarts. Direct launches and older runtimes keep their original restart path. The helper can only report the initial exit status on that path. If Stop is unavailable, close the game window normally. Check the native play log for game errors. If the game never starts, verify the package version, the selected folder and native preparation.
 
+### Native shortcuts
+
+In the desktop launcher, save the active profile before **Play native**. Its settings menu, performance overlay and first-person shortcuts become the defaults for that launch. Native choices in **Picture** or the native `settings.ini` take priority. Selecting **default** returns to the launch default. Direct native launches use F10, F9 and F7 by default. The command-line `--launcher-config` option reads the launch configuration only. It does not read the desktop shortcut file.
+
+Choose F1 through F4 or F10 for `menu_key`. Alt+F4 still closes the game. If the menu and overlay have the same key at startup, F10 opens settings. Pick different keys in Picture to save the correction. Changes apply immediately. The desktop hint follows the running game when it reports a key. Older packages without this connection keep their own shortcuts.
+
+### Desktop launch options
+
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.
 
-- Only the resolution, VRAM and streaming budgets, texture cache limit and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
+- With `--launcher-config` only the resolution, VRAM and streaming budgets, texture cache limit and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
 - Native stays on Series X. The default resolution uses native `auto`. For a size outside the native list, add `--resolution auto` or choose a listed size. Preview the result with `plan`.
 - Other desktop settings, custom variables, paths, automatic crash tracking and inactive profiles stay separate. Preparation, the saved NVIDIA choice and driver permissions are unchanged.
 
 For optional NVIDIA support, add --nvidia to prepare. A successful preparation remembers the choice for plan and play. To skip NVIDIA features for one launch use play --no-nvidia. This still checks the prepared files. To clear the choice, prepare again without --nvidia. An older NVIDIA preparation still needs play --nvidia until you prepare again. No driver profile permission is saved.
 
-Use plan to preview the requested features. The game checks the device and driver at startup. Look in F10 under Picture for the upscaler and mode when DLSS is available. Frame generation defaults to off and also requires working Streamline support.
+Use plan to preview the requested features. The game checks the device and driver at startup. Look in the settings menu (F10 by default) under Picture for the upscaler and mode when DLSS is available. Frame generation defaults to off and also requires working Streamline support.
 
 Shader preparation and play check the same GPU capabilities and use the same adapter for the session. A different GPU or a changed shader configuration may require a fresh preparation. The maker logs unsupported scan candidates in render.pack.log. A failed worker, malformed pack, or missing program required by a recorded draw stops the launch. After a missing program, prepare again to include the newly recorded data. The drawn list uses complete records, including the quad variant. The larger list of all created pipelines is discovery data only.
 

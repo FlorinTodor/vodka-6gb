@@ -130,7 +130,10 @@ export function gameFileWarning(): string {
 }
 
 function playHeading(): [string, string] {
-  if (isPlaying() && state.process?.native) return [t('Native game running'), t('{0} opens the settings in the game', 'F10')]
+  if (isPlaying() && state.process?.native) {
+    const key = state.process.nativeMenuKey
+    return [t('Native game running'), key ? t('{0} opens the settings in the game', key) : '']
+  }
   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.').replace('F10', (state.values?.menu_key ?? 'f10').toUpperCase())]
   if (showFirstRun()) return [t('Set up VODKA'), firstRunSubtitle()]
   if (state.process?.active && state.process.kind === 'shaders') {

@@ -712,7 +712,7 @@ export default {
   "Turning off frame generation may make this crash less likely.": "Kare oluşturmayı kapatmak bu çökmenin yaşanma olasılığını azaltabilir.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIA 617.42 sürücüsünü yükleyin. Raporlarımıza göre bu çökme onunla çok daha seyrek.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Yerel oluşturucu deneyseldir. Ayarlar → Grafikler → Oluşturucu altında Normal seçin.",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "Yerel mod Radeon RX 6000 kartlarda henüz çalışmıyor. Oyun başladıktan hemen sonra çöküyor.",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Yerel mod Radeon kartlarda henüz güvenilir çalışmıyor. Ekran kartı başlangıçtan kısa süre sonra yanıt vermeyi bırakabilir. Normal modu seçin.",
   "Native needs Windows 11 24H2 or newer.": "Yerel mod Windows 11 24H2 veya daha yenisini gerektirir.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "{0} sürücüsüyle, DLSS kare üretimi açıkken oyun sık sık çöküyor. Çökme raporlarımıza göre 617.42 ile çok daha az çöküyor.",
   "Crash details after a graphics failure": "Grafik hatasından sonra çökme ayrıntıları",

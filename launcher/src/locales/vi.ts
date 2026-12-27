@@ -684,7 +684,7 @@ export default {
   "At one point the game waited 20 seconds or longer for the graphics card.": "Có lúc game đã phải chờ card đồ họa từ 20 giây trở lên.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Cài trình điều khiển NVIDIA 617.42. Theo báo cáo của chúng tôi, lỗi này hiếm hơn nhiều với bản đó.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Trình kết xuất gốc đang thử nghiệm. Chọn Thường trong Cài đặt → Đồ họa → Trình kết xuất.",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "Chế độ gốc chưa hoạt động trên card Radeon RX 6000. Trò chơi bị sập ngay sau khi khởi động.",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Chế độ gốc chưa hoạt động ổn định trên card Radeon. Card đồ họa có thể ngừng phản hồi ngay sau khi khởi động. Hãy chọn Thường.",
   "Native needs Windows 11 24H2 or newer.": "Chế độ gốc cần Windows 11 24H2 trở lên.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "Với trình điều khiển {0}, trò chơi thường bị sập khi bật tạo khung hình DLSS. Theo báo cáo sự cố của chúng tôi, bản 617.42 ít bị sập hơn nhiều.",
   "Crash details after a graphics failure": "Chi tiết crash sau lỗi đồ họa",

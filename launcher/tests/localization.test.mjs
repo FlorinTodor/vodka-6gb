@@ -15,7 +15,7 @@ import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '.
 import { PALETTE_PRESETS } from '../src/palette.ts'
 import { bindingConflicts } from '../src/pages/settings/bindings.ts'
 import { settingCopy } from '../src/pages/settings/copy.ts'
-import { ShaderStats } from '../src/shaderStats.ts'
+import { ShaderStats, preparesShaders } from '../src/shaderStats.ts'
 
 // Resolve the extensionless imports that Vite normally handles.
 registerHooks({
@@ -775,7 +775,7 @@ test('the Prepare drawer localizes memory limits separately from progress and cl
   const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
   const notice = {}, progress = {}, percent = {}
   const elements = { 'shader-drawer': {}, 'shader-compile-limit': notice, 'shader-msg': progress, 'shader-pct': percent, 'shader-c-translated': {} }
-  const state = { process: { active: true, kind: 'shaders' }, ShaderStats, el: id => elements[id], t, getLanguage }
+  const state = { process: { active: true, kind: 'shaders' }, ShaderStats, preparesShaders, el: id => elements[id], t, getLanguage }
   runInNewContext(launcherScript(functions.map(fn => fn.getText()).join('\n')), state)
   state.resetLiveMetrics('shaders')
   const log = text => state.ingestLogMetrics({ source: 'stdout', text })

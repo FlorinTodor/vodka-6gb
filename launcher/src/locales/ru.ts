@@ -707,7 +707,7 @@ export default {
   "Turning off frame generation may make this crash less likely.": "Отключение генерации кадров может снизить вероятность этого сбоя.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Установите драйвер NVIDIA 617.42. По нашим отчётам, с ним этот вылет случается гораздо реже.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Нативный рендерер экспериментальный. Выберите «Обычный» в разделе Настройки → Графика → Рендерер.",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "Нативный режим пока не работает на картах Radeon RX 6000. Игра вылетает сразу после запуска.",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "Нативный режим пока работает на картах Radeon ненадёжно. Видеокарта может перестать отвечать вскоре после запуска. Выберите «Обычный».",
   "Native needs Windows 11 24H2 or newer.": "Нативному режиму нужна Windows 11 24H2 или новее.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "С драйвером {0} игра часто вылетает при включённой генерации кадров DLSS. По нашим отчётам, с 617.42 это происходит гораздо реже.",
   "Crash details after a graphics failure": "Подробности сбоев после ошибки графики",

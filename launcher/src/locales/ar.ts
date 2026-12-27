@@ -712,7 +712,7 @@ export default {
   "Turning off frame generation may make this crash less likely.": "قد يقل احتمال حدوث هذا التعطل عند إيقاف توليد الإطارات.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "ثبّت برنامج تشغيل NVIDIA بالإصدار 617.42. وفق تقاريرنا، هذا العطل أندر بكثير معه.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "العارض الأصلي تجريبي. اختر «عادي» من الإعدادات → الرسومات → العارض.",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "لا يعمل الوضع الأصلي على بطاقات Radeon RX 6000 بعد. تتعطل اللعبة فور بدئها.",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "لا يعمل الوضع الأصلي بشكل موثوق على بطاقات Radeon بعد. قد تتوقف بطاقة الرسومات عن الاستجابة بعد البدء بقليل. اختر الوضع العادي.",
   "Native needs Windows 11 24H2 or newer.": "يحتاج الوضع الأصلي إلى Windows 11 24H2 أو أحدث.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "مع برنامج التشغيل {0}، تتعطل اللعبة كثيرًا أثناء تشغيل توليد الإطارات عبر DLSS. وفق تقارير الأعطال لدينا، تتعطل بدرجة أقل بكثير مع 617.42.",
   "Crash details after a graphics failure": "تفاصيل الأعطال بعد فشل الرسومات",

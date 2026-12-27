@@ -713,7 +713,7 @@ export default {
   "Turning off frame generation may make this crash less likely.": "關閉畫格生成可能會降低發生這類當機的機率。",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "請安裝 NVIDIA 驅動程式 617.42。根據我們的報告，使用它時這種當機要少得多。",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "原生算繪器為實驗性功能。請在 設定 → 畫面 → 算繪器 中選擇「一般」。",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "原生模式目前尚不支援 Radeon RX 6000 系列顯示卡，遊戲啟動後會立即當機。",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "原生模式在 Radeon 顯示卡上尚不穩定，顯示卡可能在啟動後不久停止回應。請選擇一般模式。",
   "Native needs Windows 11 24H2 or newer.": "原生模式需要 Windows 11 24H2 或更新版本。",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "使用驅動程式 {0} 時，開啟 DLSS 畫面生成後遊戲經常當機。根據我們的當機報告，617.42 的當機要少得多。",
   "Crash details after a graphics failure": "圖形錯誤後記錄當機詳情",

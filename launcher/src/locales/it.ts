@@ -712,7 +712,7 @@ export default {
   "Turning off frame generation may make this crash less likely.": "Disattivare la generazione di fotogrammi può ridurre la probabilità di questo arresto.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Installa il driver NVIDIA 617.42. Nei nostri rapporti questo blocco è molto più raro.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Il renderer nativo è sperimentale. Scegli Normale in Impostazioni → Grafica → Renderer.",
-  "Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.": "La modalità nativa non funziona ancora sulle schede Radeon RX 6000. Il gioco si blocca subito dopo l’avvio.",
+  "Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.": "La modalità nativa non funziona ancora in modo affidabile sulle schede Radeon. La scheda grafica può smettere di rispondere poco dopo l'avvio. Scegli Normale.",
   "Native needs Windows 11 24H2 or newer.": "La modalità nativa richiede Windows 11 24H2 o versioni successive.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "Con il driver {0} il gioco si blocca spesso quando la generazione di fotogrammi DLSS è attiva. Nei nostri rapporti, con 617.42 si blocca molto meno.",
   "Crash details after a graphics failure": "Dettagli degli arresti dopo un errore grafico",

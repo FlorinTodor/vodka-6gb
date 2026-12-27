@@ -266,6 +266,7 @@ fn startup_recovery_is_separate_from_the_original_process_message() {
             message: THROW.into(),
             done: None,
             total: None,
+            preparing: false,
             startup_error: error,
             crash: None,
         })

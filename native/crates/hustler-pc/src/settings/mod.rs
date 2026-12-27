@@ -372,7 +372,7 @@ fn idle(of: &Setting) -> bool {
     // (NVIDIA's part has to be loaded for these, and frames are generated from what DLSS is given.)
     match of.target {
         Reflex => return !streamline::there(),
-        FrameGeneration => return !(streamline::there() && dlss::there()),
+        FrameGeneration => return !(streamline::frames_there() && dlss::there()),
         Upscaler | UpscalerScale => return !dlss::there(),
         _ => {}
     }

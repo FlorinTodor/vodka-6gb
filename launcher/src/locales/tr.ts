@@ -2365,6 +2365,7 @@ export default {
   "Needs {0} on {1} or higher.": "{0} ayarının {1} veya üzeri olması gerekir.",
   "Play native (Series X)": "Yerel modda oyna (Series X)",
   "Native game running": "Oyun yerel modda çalışıyor",
+  "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "Bu sefer başlatıcıda kayıtlı tuş atamalarını kullan. Oyun içindeki değişiklikler başlatıcının dosyasına da yansır.",
   "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "Hazırlanmış bir Series X paketi gerekir. Yerel modun kayıtları ayrıdır. Çözünürlük, bellek sınırları, doku önbelleği ve elle etkinleştirilen GPU tanılaması aktarılır. Kısayollar ve performans göstergesi için yerel ayarlar başlatıcı ayarlarından önceliklidir.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Yerel mod bu çözünürlüğü desteklemiyor. Varsayılan veya 1920x1080 seçip yeniden deneyin.",
   "Native play log {0} may be incomplete. Keep it private.": "Yerel oyun günlüğü {0} eksik olabilir. Günlüğü gizli tutun.",

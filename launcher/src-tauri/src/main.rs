@@ -508,10 +508,12 @@ fn native_menu_key(state: State<'_, Launcher>) -> Option<String> {
 }
 
 #[tauri::command]
-async fn play_native(app: AppHandle, state: State<'_, Launcher>, config: Config) -> Reply<()> {
+async fn play_native(
+    app: AppHandle, state: State<'_, Launcher>, config: Config, shared_bindings: Option<bindings::Source>,
+) -> Reply<()> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state, config);
+        let _ = (app, state, config, shared_bindings);
         Err("Native play requires Windows".into())
     }
     #[cfg(windows)]
@@ -519,7 +521,7 @@ async fn play_native(app: AppHandle, state: State<'_, Launcher>, config: Config)
         let state = state.inner().clone();
         async_runtime::spawn_blocking(move || {
             guarded_start(&state, Some(config), |config| {
-                reply(state.runner.start_native(app, &state.base, config))
+                reply(state.runner.start_native(app, &state.base, config, shared_bindings.as_ref()))
             })
         }).await.map_err(|e| e.to_string())?
     }

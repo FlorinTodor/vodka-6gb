@@ -1036,6 +1036,15 @@ fn persist_ini(path: &Path, clean: Bindings, ini: &str, expected: Option<&str>) 
     })
 }
 
+// VODKA Continued, 2026-12-27. Share only the saved revision confirmed for this launch.
+pub(crate) fn check_shared(path: &Path, expected: &Source) -> Result<()> {
+    ensure!(expected.path == path && expected.digest.is_some(), CHANGED);
+    crate::config::validate_path("bindings", path)?;
+    let current = load(path)?;
+    ensure!(current.source == *expected && current.bindings.is_some_and(|b| b.enabled), CHANGED);
+    Ok(())
+}
+
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 /// Copy only the controller-only choice and icon style. An unrelated broken
 /// binding must not turn the keyboard back on. Never create or repair the file.

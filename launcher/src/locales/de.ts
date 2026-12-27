@@ -2365,6 +2365,7 @@ export default {
   "Needs {0} on {1} or higher.": "Benötigt „{0}“ auf „{1}“ oder höher.",
   "Play native (Series X)": "Nativ spielen (Series X)",
   "Native game running": "Spiel läuft nativ",
+  "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "Diesmal die gespeicherte Tastenbelegung des Launchers verwenden. Änderungen im Spiel ändern auch die Datei des Launchers.",
   "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "Ein vorbereitetes Series X-Paket ist erforderlich. Native Spielstände sind separat. Auflösung, Speicherbudgets, Texturcache und manuell aktivierte GPU-Diagnose werden übernommen. Native Einstellungen für Tastenkürzel und Overlays haben Vorrang vor den Vorgaben des Launchers.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Auflösung für natives Spielen nicht unterstützt. Standard oder 1920x1080 wählen und erneut versuchen.",
   "Native play log {0} may be incomplete. Keep it private.": "Das native Spielprotokoll {0} ist möglicherweise unvollständig. Veröffentliche es nicht.",

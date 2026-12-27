@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Verify explicit key binding selection.
 // VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Verify the final game status across supervised restarts.
@@ -302,6 +303,49 @@ fn runtime_gets_the_ordinary_game_drive_for_validation_and_play() {
         assert_eq!(env[OsStr::new("LARP_GAME_DIR")], Some(expected));
         assert_eq!(session.game, full);
     }
+}
+
+#[test]
+fn shared_bindings_are_explicit_and_only_for_standalone_play() {
+    let dir = Folder::new("shared controls");
+    let ini = dir.0.join("Key 設定.INI");
+    let path = ini.to_str().unwrap();
+    let invalid = dir.0.join("profile.txt");
+    fs::write(&invalid, "MoveUp = W").unwrap();
+    fs::write(&ini, "MoveUp = Z").unwrap();
+    let selected = |cmd: Command| {
+        cmd.get_envs()
+            .find(|(key, _)| *key == "LARP_MNK_BINDINGS")
+            .and_then(|(_, value)| value.map(PathBuf::from))
+    };
+    for action in ["plan", "play"] {
+        let session = dir.session(action, &["--bindings", path]).unwrap();
+        assert_eq!(selected(session.runtime(&dir.0, false)), Some(ini.clone()));
+        assert_eq!(selected(session.runtime(&dir.0, true)), None);
+        assert_eq!(selected(session.tool("shadermaker.exe")), None);
+        assert_eq!(
+            selected(dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            None
+        );
+        for bad in [
+            &["--bindings"][..],
+            &["--bindings", "relative.ini"],
+            &["--bindings", invalid.to_str().unwrap()],
+            &["--bindings", path, "--bindings", path],
+            &["--bindings", path, "--controller-only=xbox"],
+            &["--controller-only", "--bindings", path],
+            &["--hosted", "--bindings", path],
+            &["--bindings", path, "--hosted"],
+        ] {
+            assert!(dir.session(action, bad).is_err(), "{bad:?}");
+        }
+    }
+    assert!(dir.session("prepare", &["--bindings", path]).is_err());
+    assert_eq!(fs::read_to_string(&ini).unwrap(), "MoveUp = Z");
+    fs::remove_file(&ini).unwrap();
+    assert!(dir.session("play", &["--bindings", path]).is_err());
+    fs::create_dir(&ini).unwrap();
+    assert!(dir.session("play", &["--bindings", path]).is_err());
 }
 
 #[test]

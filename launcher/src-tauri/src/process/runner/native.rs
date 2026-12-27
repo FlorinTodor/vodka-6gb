@@ -31,8 +31,11 @@ pub(super) fn signal(event: &OwnedHandle) -> Result<()> {
 }
 
 // Freeze the active profile at launch. The desktop may save other edits
-// while the helper is starting. Never forward custom environment or paths.
-fn play_command(helper: &Path, config: &Config, id: &str, base: &Path) -> Result<Command> {
+// while the helper is starting. The only shared settings path is the
+// resolved bindings file when the player explicitly chose to share it.
+fn play_command(
+    helper: &Path, config: &Config, id: &str, base: &Path, shared: Option<&crate::bindings::Source>,
+) -> Result<Command> {
     let launch = &config.launch;
     let mut cmd = crate::platform::command(helper);
     cmd.arg("play")
@@ -56,7 +59,10 @@ fn play_command(helper: &Path, config: &Config, id: &str, base: &Path) -> Result
     let paths = &config.paths;
     let bindings =
         crate::bindings::resolve_path(&paths.bindings, &paths.game_dir, &paths.data_dir, base);
-    if let Some(style) = crate::bindings::controller_prompts(&bindings)? {
+    if let Some(expected) = shared {
+        crate::bindings::check_shared(&bindings, expected)?;
+        cmd.arg("--bindings").arg(&bindings);
+    } else if let Some(style) = crate::bindings::controller_prompts(&bindings)? {
         cmd.arg(format!("--controller-only={style}"));
     }
     Ok(cmd)
@@ -173,7 +179,9 @@ impl Runner {
         menu_label(bytes[3])
     }
 
-    pub fn start_native(&self, app: AppHandle, base: &Path, config: Config) -> Result<()> {
+    pub fn start_native(
+        &self, app: AppHandle, base: &Path, config: Config, shared: Option<&crate::bindings::Source>,
+    ) -> Result<()> {
         // The separate play button must respect the same startup limits as Renderer.
         let hardware = crate::hardware::detect();
         if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os) {
@@ -196,7 +204,7 @@ impl Runner {
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
-        let mut cmd = play_command(&helper, &saved, &id, base)?;
+        let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -446,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn native_play_only_forwards_the_saved_controller_choice() {
+    fn native_play_only_forwards_the_saved_controller_choice_by_default() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut c = Config::default();
@@ -459,7 +467,7 @@ mod tests {
         let game = c.paths.game_dir.join("bindings.ini");
         let data = c.paths.data_dir.join("bindings.ini");
         let options = || {
-            play_command(Path::new("helper"), &c, "id", base)
+            play_command(Path::new("helper"), &c, "id", base, None)
                 .unwrap()
                 .get_args()
                 .skip(4)
@@ -482,7 +490,47 @@ mod tests {
         assert_eq!(options(), ["--controller-only=auto"]);
         c.paths.bindings = base.join("wrong.txt");
         std::fs::write(&c.paths.bindings, "Enabled=0").unwrap();
-        assert!(play_command(Path::new("helper"), &c, "id", base).is_err());
+        assert!(play_command(Path::new("helper"), &c, "id", base, None).is_err());
+    }
+
+    #[test]
+    fn sharing_requires_the_same_enabled_file_and_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut c = Config::default();
+        c.paths.game_dir = base.join("game");
+        c.paths.data_dir = base.join("data");
+        std::fs::create_dir(&c.paths.data_dir).unwrap();
+        std::fs::create_dir(&c.paths.game_dir).unwrap();
+        let data = c.paths.data_dir.join("bindings.ini");
+        let game = c.paths.game_dir.join("bindings.ini");
+        c.paths.bindings = base.join("Saved keys.ini");
+        let file = &c.paths.bindings;
+        let source = |p: &Path| crate::bindings::load(p).unwrap().source;
+        let play = |expected: &crate::bindings::Source| {
+            play_command(Path::new("helper"), &c, "id", base, Some(expected))
+        };
+        let keys = "Enabled = yes\nMoveUp = Z\nA = Enter, Mouse4\n";
+        assert!(play(&source(&data)).is_err());
+        assert!(!data.exists());
+        for (path, old) in [(&data, None), (&game, Some(&data)), (file, Some(&game))] {
+            std::fs::write(path, keys).unwrap();
+            if let Some(previous) = old {
+                assert!(play(&source(previous)).is_err());
+            }
+            let cmd = play(&source(path)).unwrap();
+            assert_eq!(cmd.get_args().skip(4).collect::<Vec<_>>(), [std::ffi::OsStr::new("--bindings"), path.as_os_str()]);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), keys);
+        }
+        let saved = source(file);
+        std::fs::write(file, "MoveUp = W").unwrap();
+        assert!(play(&saved).is_err());
+        for invalid in ["Enabled = off", "A = NoSuchKey"] {
+            std::fs::write(file, invalid).unwrap();
+            assert!(play(&source(file)).is_err());
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(play(&saved).is_err());
     }
 
     #[test]
@@ -492,7 +540,7 @@ mod tests {
         config.paths.game_dir = dir.path().join("Test Folder");
         config.paths.data_dir = dir.path().join("data");
         let args = |c: &Config| {
-            play_command(Path::new("helper"), c, "id", Path::new(""))
+            play_command(Path::new("helper"), c, "id", Path::new(""), None)
                 .unwrap()
                 .get_args()
                 .map(|v| v.to_string_lossy().into_owned())

@@ -2513,6 +2513,7 @@ export default {
   "Needs {0} on {1} or higher.": "{0}を「{1}」以上にする必要があります。",
   "Play native (Series X)": "ネイティブでプレイ (Series X)",
   "Native game running": "ネイティブで実行中",
+  "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "今回はランチャーで保存したキー設定を使用します。ゲーム内での変更はランチャーの設定ファイルにも反映されます。",
   "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "準備済みの Series X パッケージが必要です。ネイティブ版のセーブデータは別に保存されます。解像度、メモリ予算、テクスチャキャッシュ、手動で有効にした GPU 診断を引き継ぎます。ショートカットとオーバーレイはランチャーよりもネイティブ版の設定が優先されます。",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "ネイティブで未対応の解像度です。デフォルトまたは 1920x1080 を選んで再試行してください。",
   "Native play log {0} may be incomplete. Keep it private.": "ネイティブ実行のログ {0} は不完全な可能性があります。公開しないでください。",

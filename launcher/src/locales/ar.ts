@@ -2365,6 +2365,7 @@ export default {
   "Needs {0} on {1} or higher.": "يتطلب ضبط {0} على {1} أو أعلى.",
   "Play native (Series X)": "تشغيل أصلي (Series X)",
   "Native game running": "اللعبة تعمل بالوضع الأصلي",
+  "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "استخدم تعيينات مفاتيح المشغّل المحفوظة هذه المرة. ستغيّر التعديلات داخل اللعبة ملف المشغّل أيضًا.",
   "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "يتطلب حزمة Series X مجهزة. ملفات الحفظ منفصلة. تنتقل إعدادات الدقة وميزانيات الذاكرة وذاكرة التخزين المؤقت للأنسجة وتشخيصات معالج الرسومات المفعّلة يدويًا. تُعطى الأولوية لإعدادات الاختصارات ولوحة الأداء في الوضع الأصلي على إعدادات المشغّل.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "الدقة غير مدعومة في الوضع الأصلي. اختر الإعداد الافتراضي أو 1920x1080 وأعد المحاولة.",
   "Native play log {0} may be incomplete. Keep it private.": "قد يكون سجل التشغيل الأصلي {0} غير مكتمل. لا تنشره.",

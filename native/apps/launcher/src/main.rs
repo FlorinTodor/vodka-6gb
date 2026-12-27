@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Report only the current standalone play log.
 // VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
+// VODKA Continued, 2026-12-27. Opt into the saved desktop bindings (main 8b3fad8e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Supervise replacements and report their actual exit status.
 // VODKA Continued, 2026-12-27. Pass the desktop stop event to native play alone.
@@ -31,7 +32,7 @@ pub mod restart;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
 const DEFAULT_DSTORAGE_GB: u64 = 15;
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation]] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -63,6 +64,7 @@ struct Session {
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
     desktop_stop: Option<String>,
+    bindings: Option<PathBuf>,
     controller_only: Option<&'static str>,
     dred: Option<&'static str>,
     hide_pipeline_banner: bool,
@@ -386,6 +388,7 @@ impl Session {
         let mut skip_nvidia = false;
         let mut warmup = false;
         let mut desktop_stop = None;
+        let mut bindings = None;
         let mut controller_only = None;
         let mut dred = None;
         let mut hide_pipeline_banner = None;
@@ -426,6 +429,20 @@ impl Session {
                         _ => return Err(USAGE.into()),
                     });
                 }
+                "--bindings" if bindings.is_none() && action != Action::Prepare => {
+                    let path = PathBuf::from(args.next().ok_or(USAGE)?);
+                    if !path.is_absolute()
+                        || !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+                        || !path.is_file()
+                    {
+                        return Err(
+                            "Use an absolute path to an existing .ini file for --bindings.".into(),
+                        );
+                    }
+                    bindings = Some(path);
+                }
                 value
                     if value.starts_with("--controller-only")
                         && controller_only.is_none()
@@ -461,6 +478,7 @@ impl Session {
         }
         if (profile && !nvidia)
             || (hosted && fetch)
+            || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
             || !root.is_absolute()
             || !bin.is_absolute()
@@ -516,6 +534,7 @@ impl Session {
             profile,
             warmup,
             desktop_stop,
+            bindings,
             controller_only,
             dred,
             hide_pipeline_banner: hide_pipeline_banner.unwrap_or(saved.hide_pipeline_banner),
@@ -618,6 +637,10 @@ impl Session {
                 if icons != "native" {
                     cmd.env("LARP_PROMPTS", icons);
                 }
+            }
+            if let Some(path) = &self.bindings {
+                cmd.env("LARP_MNK_BINDINGS", path)
+                    .env("VODKA_NATIVE_SHARED_BINDINGS", "1");
             }
             if self.hide_pipeline_banner {
                 cmd.env("LARP_HIDE_PIPELINE_BANNER", "1");
@@ -801,13 +824,17 @@ impl Session {
                 let details = if mode == "1" { "full" } else { mode };
                 println!("GPU crash diagnostics requested: {details}");
             }
+            let mut preview = self.runtime(&self.root.join("<generation>"), false);
+            if self.bindings.is_some() {
+                preview.env("LARP_MNK_BINDINGS", "<shared bindings>");
+            }
             println!(
                 "Game folder: {}\nIsolated files: {}\nPackages: {:?}\nNVIDIA features requested: {}\nPlay: {:?}",
                 self.game.display(),
                 self.root.display(),
                 self.packages(),
                 self.nvidia && !self.skip_nvidia,
-                self.runtime(&self.root.join("<generation>"), false)
+                preview
             );
             return Ok(());
         }

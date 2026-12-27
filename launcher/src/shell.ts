@@ -782,7 +782,22 @@ async function launchNative(): Promise<void> {
   if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return
   if (!available() || profileEditBlocked()) return
   const detail = t('Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.')
-  if (!await confirmAction(t('Play native (Series X)'), `<p><bdi>${esc(profile)}</bdi></p><p>${esc(detail)}</p>`, t('Play'))) return
+  // A queued first save can select a different bindings folder.
+  if (state.bindingsSaveTimer !== undefined || state.savingCount > 0) {
+    try {
+      await flushPendingWrites()
+    } catch (error) {
+      setNotice(error, true)
+      return
+    }
+    if (!available() || profileEditBlocked()) return
+  }
+  // F10 can edit the selected file. Only offer a saved, enabled map and
+  // keep the exact revision the player agreed to share for this launch.
+  const source = state.bindingsSource?.digest && state.bindingsState?.enabled && !state.bindingsLoading && !state.bindingsError
+    ? { ...state.bindingsSource } : undefined
+  const share = source ? { label: t('Use saved desktop key bindings this time. In-game edits also change the desktop file.'), checked: false } : undefined
+  if (!await confirmAction(t('Play native (Series X)'), `<p><bdi>${esc(profile)}</bdi></p><p>${esc(detail)}</p>`, t('Play'), undefined, share)) return
   if (!available() || profileEditBlocked()) return
   state.starting = true
   updateChrome()
@@ -790,9 +805,14 @@ async function launchNative(): Promise<void> {
     await flushPendingWrites()
     if (!available()) return
     setNotice()
-    await invoke<void>('play_native', { config: state.config })
+    const sharedBindings = share?.checked ? source : undefined
+    if (sharedBindings && (sharedBindings.path !== state.bindingsSource?.path ||
+        sharedBindings.digest !== state.bindingsSource.digest || state.bindingsError || !state.bindingsState?.enabled)) {
+      return setNotice(t('Reload bindings.ini from disk'), true)
+    }
+    await invoke<void>('play_native', { config: state.config, sharedBindings })
   } catch (error) {
-    setNotice(error, true)
+    setNotice(error === 'bindings-changed' ? t('Reload bindings.ini from disk') : error, true)
   } finally {
     state.starting = false
     updateChrome()

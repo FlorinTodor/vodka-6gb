@@ -60,6 +60,45 @@ test('native play requires consent and flushes the active profile without requir
   assert.deepEqual(cancel.commands, [])
 })
 
+test('only a confirmed, saved keyboard file can be shared with the separate native game', async () => {
+  const setup = () => {
+    const s = fixture()
+    s.bindingsState = { enabled: true }
+    s.bindingsSource = { path: 'Controls.ini', digest: 'saved' }
+    return s
+  }
+  const off = setup()
+  await off.launchNative()
+  assert.equal(off.prompts[0][4].checked, false)
+  assert.match(off.prompts[0][4].label, /In-game edits/)
+  assert.equal(off.args.sharedBindings, undefined)
+  for (const overrides of [{ bindingsError: 'bad' }, { bindingsSource: { digest: null } },
+    { bindingsState: { enabled: false } }, { bindingsLoading: true }]) {
+    const s = Object.assign(setup(), overrides)
+    await s.launchNative()
+    assert.equal(s.prompts[0][4], undefined)
+    assert.equal(s.args.sharedBindings, undefined)
+  }
+  const s = setup()
+  s.confirmAction = async (...args) => { args[4].checked = true; return true }
+  await s.launchNative()
+  assert.equal(s.args.sharedBindings.path, 'Controls.ini')
+  assert.equal(s.args.sharedBindings.digest, 'saved')
+  const pending = setup()
+  pending.bindingsSource = { path: 'initial.ini', digest: null }
+  pending.bindingsSaveTimer = 1
+  pending.flushPendingWrites = async () => { pending.bindingsSource = { path: 'fallback.ini', digest: 'created' } }
+  pending.confirmAction = s.confirmAction
+  await pending.launchNative()
+  assert.equal(pending.args.sharedBindings.path, 'fallback.ini')
+  const stale = setup()
+  stale.confirmAction = s.confirmAction
+  stale.flushPendingWrites = async () => { stale.bindingsSource.digest = 'other' }
+  await stale.launchNative()
+  assert.equal(stale.commands.includes('play_native'), false)
+  assert.match(stale.notices.at(-1)[0], /Reload/)
+})
+
 test('the separate native action follows the renderer gate even after confirmation', async () => {
   for (const [arch, os, reason] of [
     ['rdna2', '10.0.26100', 'RX 6000'],
@@ -188,8 +227,8 @@ test('only a failed native session with a current log offers its own folder', as
 
 test('native action, confirmation, activity and errors have translations in every locale', () => {
   const dir = new URL('../src/locales/', import.meta.url)
-  const keys = [...script.matchAll(/\btx?\(['"](Play native |Native game |Requires a prepared |Unsupported native |Native play failed\. |Native play log |Native play is |Run native preparation |Native graphics setup |The native game |Could not open the native )([^'"]*)['"]/g)]
-  assert.equal(new Set(keys.map(match => match[1] + match[2])).size, 13)
+  const keys = [...script.matchAll(/\btx?\(['"](Use saved desktop |Play native |Native game |Requires a prepared |Unsupported native |Native play failed\. |Native play log |Native play is |Run native preparation |Native graphics setup |The native game |Could not open the native )([^'"]*)['"]/g)]
+  assert.equal(new Set(keys.map(match => match[1] + match[2])).size, 14)
   for (const file of readdirSync(dir).filter(f => f.endsWith('.ts'))) {
     const content = readFileSync(new URL(file, dir), 'utf8')
     for (const [, prefix, suffix] of keys) assert.ok(content.includes(JSON.stringify(prefix + suffix) + ': '), file)

@@ -2365,6 +2365,7 @@ export default {
   "Needs {0} on {1} or higher.": "Richiede {0} su {1} o superiore.",
   "Play native (Series X)": "Gioca in modalità nativa (Series X)",
   "Native game running": "Gioco in modalità nativa",
+  "Use saved desktop key bindings this time. In-game edits also change the desktop file.": "Usa questa volta i comandi salvati nel launcher. Le modifiche in gioco cambiano anche il file del launcher.",
   "Requires a prepared Series X package. Native saves are separate. Resolution, memory budgets, texture cache and manual GPU diagnostics carry over. Native shortcut and overlay settings override desktop defaults.": "Richiede un pacchetto Series X preparato. I salvataggi nativi sono separati. Si applicano risoluzione, limiti di memoria, cache delle texture e diagnostica GPU manuale. Le impostazioni native delle scorciatoie e del pannello delle prestazioni hanno la precedenza su quelle del launcher.",
   "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Risoluzione non supportata in modalità nativa. Scegli Predefinita o 1920x1080 e riprova.",
   "Native play log {0} may be incomplete. Keep it private.": "Il registro della modalità nativa {0} potrebbe essere incompleto. Non pubblicarlo.",

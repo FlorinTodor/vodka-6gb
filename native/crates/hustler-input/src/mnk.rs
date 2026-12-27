@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Protect the shared desktop file at startup.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Route the active settings menu key.
 // VODKA Continued, 2026-12-27. Reserve live shortcuts in keyboard and flight input.
@@ -914,14 +915,32 @@ fn upsert_ini_key(text: &str, key_name: &str, aliases: &[&str], value: &str) -> 
 }
 
 /// Puts `text` in the file's place. After a power cut there is what was there before, or this, and nothing in between.
+fn replace_bindings(path: &Path, text: &str, expected: Option<&str>) -> std::io::Result<()> {
+    if expected.is_none() {
+        folder_of(path)?;
+    }
+    // A different editor may already own the usual .ini.new sibling.
+    let tmp = path.with_extension(format!("ini.{}.new", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        // The desktop can save while the game stages the new contents.
+        if let Some(before) = expected && text_of(path)? != before {
+            return Err(std::io::Error::other("Bindings changed on disk. Retry the edit."));
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+#[cfg(test)]
 fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    folder_of(path)?;
-    let tmp = path.with_extension("ini.new");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    replace_bindings(path, text, None)
 }
 
 /// The first file. One that is there after all (it could not be seen for a moment) stays as it is, and that is an error.
@@ -940,16 +959,13 @@ fn folder_of(path: &Path) -> std::io::Result<()> {
 }
 
 /// Keeps what stands in the file beside it, under a name nothing has yet. Nothing is kept if it says no more than a new one.
-fn keep_old(path: &Path) -> std::io::Result<()> {
-    let old = match text_of(path) {
-        Ok(text) if text != DEFAULT_BINDINGS_INI => text,
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
+fn keep_old(path: &Path, old: &str) -> std::io::Result<()> {
+    if old == DEFAULT_BINDINGS_INI {
+        return Ok(());
+    }
     let names = std::iter::once("ini.old".to_owned()).chain((2..100).map(|n| format!("ini.old{n}")));
     for name in names {
-        match save_first(&path.with_extension(name), &old) {
+        match save_first(&path.with_extension(name), old) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             done => return done,
         }
@@ -1296,6 +1312,7 @@ fn keys_of(input: &str) -> (Vec<u8>, bool) {
 
 struct LiveStore {
     path: PathBuf,
+    shared: bool,
     // Serialize writers separately. Frames refreshing their snapshot never wait on file I/O.
     raw_text: Mutex<String>,
     bindings: Mutex<Arc<Bindings>>,
@@ -1393,7 +1410,10 @@ fn store() -> Option<&'static LiveStore> {
             }
             let (mut path, exists) = configured_path();
             let mut trouble = Vec::new();
-            let begun = begin(&mut path, exists);
+            // A shared file could disappear between launch and input setup.
+            // Wait for an external save instead of seeding it or a fallback.
+            let shared = std::env::var("VODKA_NATIVE_SHARED_BINDINGS").as_deref() == Ok("1");
+            let begun = begin(&mut path, exists || shared);
             let unread = AtomicBool::new(begun.is_err());
             let raw_text = match begun {
                 Ok(text) => text,
@@ -1418,7 +1438,7 @@ fn store() -> Option<&'static LiveStore> {
             );
             trouble.extend(not_understood(&wrong));
             watch_bindings();
-            Some(LiveStore { path, raw_text: Mutex::new(raw_text), bindings: Mutex::new(Arc::new(b)), wrong: Mutex::new(trouble), unread })
+            Some(LiveStore { path, shared, raw_text: Mutex::new(raw_text), bindings: Mutex::new(Arc::new(b)), wrong: Mutex::new(trouble), unread })
         })
         .as_ref()
 }
@@ -1611,12 +1631,12 @@ fn change(make: impl FnOnce(&LiveStore, &str, &str) -> Result<String, String>) -
     let mut raw = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
     let disk = match text_of(&live.path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => raw.clone(),
+        Err(e) if !live.shared && e.kind() == std::io::ErrorKind::NotFound => raw.clone(),
         Err(e) => return Err(e.to_string()),
     };
     let text = make(live, &raw, &disk)?;
     let (bindings, wrong) = understood(&text, true)?;
-    save_atomic(&live.path, &text).map_err(|e| e.to_string())?;
+    replace_bindings(&live.path, &text, live.shared.then_some(disk.as_str())).map_err(|e| e.to_string())?;
     live.publish(&mut raw, text, bindings, &wrong);
     Ok(live.path.clone())
 }
@@ -1988,9 +2008,10 @@ pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String>
 
 /// Everything as in the beginning. What the file said before stays beside it.
 pub fn reset_defaults() -> Result<PathBuf, String> {
-    let live = store().ok_or("bindings.ini not active")?;
-    keep_old(&live.path).map_err(|e| format!("what bindings.ini says now cannot be kept: {e}"))?;
-    change(|_, _, _| Ok(DEFAULT_BINDINGS_INI.to_owned()))
+    change(|live, _, disk| {
+        keep_old(&live.path, disk).map_err(|e| format!("what bindings.ini says now cannot be kept: {e}"))?;
+        Ok(DEFAULT_BINDINGS_INI.to_owned())
+    })
 }
 
 /// The cursor is hidden: mouse and keyboard on, no panel of ours open, not unlocked
@@ -3083,11 +3104,12 @@ mod tests {
             assert_eq!(text_of(&path).unwrap(), says);
         }
         // What is there goes beside it, each under a name of its own; one that says nothing new does not.
-        keep_old(&path).unwrap();
+        let backup = || keep_old(&path, &text_of(&path).unwrap()).unwrap();
+        backup();
         save_atomic(&path, "MoveUp = S\n").unwrap();
-        keep_old(&path).unwrap();
+        backup();
         save_atomic(&path, DEFAULT_BINDINGS_INI).unwrap();
-        keep_old(&path).unwrap();
+        backup();
         let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["bindings.ini", "bindings.ini.old", "bindings.ini.old2"]);
@@ -3265,6 +3287,64 @@ mod tests {
         let mine = std::fs::read_to_string(&ini).unwrap();
         reset_defaults().unwrap();
         assert_eq!((forward(), std::fs::read_to_string(ini.with_extension("ini.old")).unwrap()), (vec![b'W'], mine));
+    }
+
+    #[test]
+    fn shared_bindings_recover_without_recreating_the_desktop_file() {
+        let this = concat!(module_path!(), "::shared_bindings_recover_without_recreating_the_desktop_file");
+        let ini = std::env::temp_dir().join(format!("hustler-shared-{}.ini", std::process::id()));
+        if !crate::alone(this, &[
+            ("LARP_MNK", &"1"), ("LARP_MNK_BINDINGS", &ini), ("VODKA_NATIVE_SHARED_BINDINGS", &"1"),
+        ]) {
+            return;
+        }
+        let path = PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap());
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert_eq!(bindings_path().as_ref(), Some(&path));
+        assert!(set_binding("MoveUp", Some(b'Q')).is_err());
+        assert!(!path.exists());
+        let original = "MoveUp = Z\nA = Enter, Mouse4\n";
+        std::fs::File::create_new(&path).unwrap().write_all(original.as_bytes()).unwrap();
+        let start = Instant::now();
+        while format_binding("MoveUp") != "Z" {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let pad = |vks: &[u8]| flight_pad(&load_bindings().unwrap(), vks, Seat::None, UiMode::None);
+        assert_eq!((pad(b"Z").left_y, pad(b"W").left_y), (1.0, 0.0));
+        assert_eq!((pad(&[13]).buttons, pad(&[5]).buttons), (A, A));
+        assert_eq!(text_of(&path).unwrap(), original);
+        let sibling = path.with_extension("ini.new");
+        std::fs::File::create_new(&sibling).unwrap().write_all(b"other file").unwrap();
+        assert_eq!(set_binding("MoveUp", Some(b'P')).unwrap(), path);
+        assert_eq!(text_of(&sibling).unwrap(), "other file");
+        std::fs::remove_file(sibling).unwrap();
+        assert_eq!((pad(b"P").left_y, pad(b"Z").left_y), (1.0, 0.0));
+        let edited = text_of(&path).unwrap();
+        assert!(edited.contains("MoveUp = P"));
+        reset_defaults().unwrap();
+        let backup = path.with_extension("ini.old");
+        assert_eq!(text_of(&backup).unwrap(), edited);
+        std::fs::remove_file(backup).unwrap();
+        // Simulate an external edit and then deletion after the read in change().
+        assert!(change(|_, _, _| {
+            std::fs::write(&path, original).unwrap();
+            Ok("MoveUp = Q\n".into())
+        }).is_err());
+        assert_eq!(text_of(&path).unwrap(), original);
+        let staged = path.with_extension(format!("ini.{}.new", std::process::id()));
+        assert!(!staged.exists());
+        std::fs::File::create_new(&staged).unwrap().write_all(b"untouched").unwrap();
+        assert!(set_binding("MoveUp", Some(b'Q')).is_err());
+        assert_eq!(text_of(&staged).unwrap(), "untouched");
+        std::fs::remove_file(&staged).unwrap();
+        assert!(change(|_, _, _| {
+            std::fs::remove_file(&path).unwrap();
+            Ok("MoveUp = Q\n".into())
+        }).is_err());
+        assert!(!path.exists() && !staged.exists());
+        assert!(set_binding("MoveUp", Some(b'Q')).is_err());
+        assert!(!path.exists());
     }
 
     #[test]

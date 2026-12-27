@@ -48,9 +48,19 @@ On Windows with the matching optional package beside the launcher, finish setup,
 
 **Stop game** requests normal shutdown, including after an in-game restart. Wait for the game to close before starting another session. Stop also cancels the first-run prompt and reaches the interactive pipeline collector. During startup the request can wait for initialization or a compiler to finish. With a matching helper and runtime, the helper starts each replacement after the previous game exits and reports a failure from any launch in the chain. The waiting game also checks the last first-run collector if it restarts. Direct launches and older runtimes keep their original restart path. The helper can only report the initial exit status on that path. If Stop is unavailable, close the game window normally. Check the native play log for game errors. If the game never starts, verify the package version, the selected folder and native preparation.
 
+### Keyboard and mouse
+
+For **Play native (Series X)**, save your desktop key bindings first. With a matching launcher, helper and prepared runtime, the confirmation offers to use that file for this session. Choose it only if you want to share edits. The box starts unchecked on every launch. Leave it unchecked to keep your separate native bindings. The normal **Renderer** route already uses the desktop file.
+
+Sharing requires an existing, enabled file that the launcher can read. If the file changed, reload the bindings in the launcher before trying again. Keyboard changes made in the game, including resets, also affect the selected file. Use a test copy for experiments. Native-only settings in the separate file stay there.
+
+For standalone `plan` or `play`, pass `--bindings` followed by the absolute path to an existing `.ini` file. Choose a file with keyboard input enabled. This uses the native parser and its existing fallback for disabled mappings. To block keyboard input, use `--controller-only` instead. Neither option changes the prepared package.
+
+Remove Mouse4 from Focus before testing. Try mapping forward to Z and A to Enter and Mouse4. Verify the bindings in F10 and in the game. Change forward to P, close the game, reload the desktop file and check P on the next shared launch. A launch with sharing off should still use your separate native keys. Some original controls, including Nitro and the aircraft roll and fire overrides, still need native support.
+
 ### Controller-only play
 
-In the desktop launcher, turn off **Keyboard and mouse**, save and start **Play native** again. Use a matching launcher, helper and freshly prepared runtime. The launcher reads the active bindings file once. It sends only the controller-only choice and the icon style. Xbox and PlayStation keep their icons. Auto follows the pad, as does a keyboard icon preference while the keyboard is off. Neither bindings file is rewritten by this option.
+In the desktop launcher, turn off **Keyboard and mouse**, save and start **Play native** again. Use a matching launcher, helper and freshly prepared runtime. When keyboard input is off, the launcher sends only the controller-only choice and the icon style. Xbox and PlayStation keep their icons. Auto follows the pad, as does a keyboard icon preference while the keyboard is off. Neither bindings file is rewritten by this option.
 
 For direct native `plan` or `play`, use `--controller-only` to keep native controller icons, or specify `--controller-only=auto`, `--controller-only=xbox` or `--controller-only=playstation`. The CLI never follows a bindings path from `--launcher-config`.
 

@@ -19,8 +19,6 @@ pub(super) const LATER: &[&str] = &[
     "live_drop_late",
     "live_tear_line",
     "dlss_mfg_unlock",
-    "antilag2",
-    "vram_limit",
     "hdr_tonemap",
     "hdr_peak_nits",
     "hdr_game_nits",

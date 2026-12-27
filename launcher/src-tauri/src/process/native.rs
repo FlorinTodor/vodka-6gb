@@ -53,10 +53,15 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
         };
     }
     let launch = &config.launch;
-    // The normal runtime takes these two as arguments.
+    // The normal runtime takes these settings as arguments.
     child.env("LARP_CONSOLE", &launch.console);
     if let Some(mb) = launch.stream_budget {
         child.env("LARP_STREAM_BUDGET_MB", mb.to_string());
+    }
+    if let Some(mb) = launch.card_budget {
+        child.env("LARP_CARD_BUDGET_MB", mb.to_string());
+    } else {
+        child.env_remove("LARP_CARD_BUDGET_MB");
     }
     child.env("VODKA_NATIVE_ROOT", config.paths.cache_dir.join(FOLDER));
     child
@@ -90,6 +95,7 @@ mod tests {
         config.launch.renderer = "native".into();
         config.launch.console = "series-x".into();
         config.launch.stream_budget = Some(4096);
+        config.launch.card_budget = Some(6144);
         config
     }
 
@@ -108,11 +114,24 @@ mod tests {
             assert_eq!(child.get_args().collect::<Vec<_>>(), want);
             let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
             let has = |name: &str| envs[std::ffi::OsStr::new(name)].unwrap().to_owned();
+            assert_eq!(has("LARP_CARD_BUDGET_MB"), "6144");
             assert_eq!(has("LARP_CONSOLE"), "series-x");
             assert_eq!(has("LARP_STREAM_BUDGET_MB"), "4096");
             assert_eq!(Path::new(&has("LARP_DATA_DIR")), config.paths.data_dir);
             assert_eq!(Path::new(&has("VODKA_NATIVE_ROOT")), config.paths.cache_dir.join("native"));
         }
+    }
+
+    #[test]
+    fn an_unset_card_budget_clears_a_stale_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.card_budget = None;
+        let mut normal = Command::new("normal");
+        normal.env("LARP_CARD_BUDGET_MB", "8192");
+        let child = command_for(Path::new(EXE), &normal, &config, temp.path(), Kind::Play, false);
+        let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(envs[std::ffi::OsStr::new("LARP_CARD_BUDGET_MB")], None);
     }
 
     #[test]

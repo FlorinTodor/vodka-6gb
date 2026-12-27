@@ -280,6 +280,7 @@ impl State {
             self.shots.take(frame, shot);
         }
         framegen::present(number, inputs, bare.map(|(bare, _)| bare), size, BUFFERS);
+        super::antilag::end_of_frame();
         let done = chain.present();
         streamline::presented();
         reflex::presented(number);

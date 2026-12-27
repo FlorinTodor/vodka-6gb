@@ -252,7 +252,9 @@ fn item(o: &settings::Shown) -> Item {
     let is = match &o.fixed {
         Some((value, by)) => Is::Fixed { value: value.clone(), by },
         None => {
-            let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
+            let usual = o.custom.clone().unwrap_or_else(|| {
+                if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) }
+            });
             let of = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
             Is::One { of, at: o.pick.map_or(0, |pick| pick + 1) }
         }
@@ -262,7 +264,14 @@ fn item(o: &settings::Shown) -> Item {
         When::Reset => Some("The engine makes its pictures anew for it, which takes a moment."),
         When::Start(_) => Some("It counts from the next start on."),
     };
-    Item { key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is }
+    let mut about = o.def.about.to_owned();
+    if o.def.target == larp_game::settings::Target::AntiLag {
+        let status = crate::render::antilag::status();
+        if !status.is_empty() {
+            about = status;
+        }
+    }
+    Item { key: o.def.key, label: o.def.label, about, when, is }
 }
 
 /// What the thread has.

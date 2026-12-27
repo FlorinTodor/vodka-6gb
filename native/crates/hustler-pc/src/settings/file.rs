@@ -77,7 +77,7 @@ impl File {
         if let Some(i) = self
             .lines
             .iter()
-            .rposition(|l| entry(l).is_some_and(|(k, _)| k == key))
+            .rposition(|l| entry(l).is_some_and(|(k, _)| k == key || (key == "anti_lag" && k == "antilag2")))
         {
             self.lines[i] = line;
             return;

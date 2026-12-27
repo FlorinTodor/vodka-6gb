@@ -33,6 +33,7 @@ pub enum Target {
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    AntiLag,
     /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
@@ -93,6 +94,7 @@ pub enum Target {
     /// Which top corner the F9 performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
+    VramLimit,
 }
 
 impl Target {
@@ -110,6 +112,7 @@ impl Target {
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
+            Target::AntiLag => Some("off"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -123,6 +126,7 @@ impl Target {
             Target::VSync | Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelSide => Some("right"),
+            Target::VramLimit => Some("off"),
         }
     }
 
@@ -133,6 +137,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag
             | Target::FrameWarp
             | Target::Upscaler
             | Target::Sharpening
@@ -153,7 +158,8 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
-            | Target::PanelSide => false,
+            | Target::PanelSide
+            | Target::VramLimit => false,
         }
     }
 }
@@ -647,6 +653,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_REFLEX"),
     },
     Setting {
+        key: "anti_lag",
+        page: Page::Picture,
+        label: "AMD Anti-Lag 2",
+        about: "Reduces input delay on AMD cards. Pauses while frame generation runs.",
+        target: Target::AntiLag,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_ANTI_LAG"),
+    },
+    Setting {
         key: "frame_warp",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp (Experimental)",
@@ -889,6 +905,19 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_HUD_SIDE"),
     },
+    Setting {
+        key: "vram_limit",
+        page: Page::Picture,
+        label: "VRAM budget (MiB)",
+        about: "Limits the video memory budget for streaming textures. Lower limits from Windows or the launcher still apply.",
+        target: Target::VramLimit,
+        choices: &[
+            c("off", 0.0), c("4096", 4096.0), c("5120", 5120.0), c("6144", 6144.0), c("6656", 6656.0),
+            c("7168", 7168.0), c("8192", 8192.0), c("10240", 10240.0), c("12288", 12288.0), c("16384", 16384.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_VRAM_LIMIT"),
+    },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Reset),
@@ -1059,6 +1088,17 @@ mod tests {
         for (choice, percent) in def.choices.iter().zip([50, 75, 100, 125, 150, 200, 250]) {
             assert_eq!(choice.text, format!("{percent}%"));
             assert_eq!(choice.value, f64::from(percent) / 100.0);
+        }
+    }
+
+    #[test]
+    fn latency_and_memory_controls_fit_the_live_picture_menu() {
+        for key in ["anti_lag", "vram_limit"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+            assert!(matches!(def.when, When::Now));
+            assert_eq!(def.target.layer_default(), Some("off"));
+            assert!(!def.target.in_block());
         }
     }
 

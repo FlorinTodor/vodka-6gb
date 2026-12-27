@@ -138,6 +138,7 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
     // SAFETY: the function whose place this took.
     let function: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(TICKS.load(Acquire)) };
     let engine = |state| {
+        super::antilag::tick_start();
         let from = Moment::now();
         if let Some(last) = LATELY.get() {
             BETWEEN.add(last, from);

@@ -27,6 +27,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    // A file value outside the menu presets remains editable.
+    custom: Option<f64>,
     /// What an environment variable says.
     env: Option<f64>,
     /// The engine's own value, as its first settings have it.
@@ -35,7 +37,7 @@ struct Opt {
 
 impl Opt {
     fn value(&self) -> Option<f64> {
-        self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
+        self.env.or(self.custom).or_else(|| self.pick.map(|i| self.def.choices[i].value))
     }
 
     /// The rate of frames is to be the screen's.
@@ -51,6 +53,7 @@ impl Opt {
     /// A value as the file would have it.
     fn text(&self, v: f64) -> String {
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
+            (_, Target::VramLimit) => if v <= 0.0 { "off".into() } else { format!("{v:.0}") },
             (Some(c), _) => c.text.into(),
             (None, Target::OutputSize { .. }) => {
                 let (w, h) = size_of(v);
@@ -99,6 +102,22 @@ fn part(text: &str, from: f64, to: f64) -> Option<f64> {
     (from..=to).contains(&part).then_some(part)
 }
 
+/// A small bare number denotes GiB. Explicit units take precedence.
+fn vram_mib(word: &str) -> Option<f64> {
+    if matches!(word, "off" | "0" | "default" | "false" | "no") {
+        return Some(0.0);
+    }
+    let mib = if let Some(g) = word.strip_suffix("gb").or_else(|| word.strip_suffix('g')) {
+        g.trim().parse::<f64>().ok()? * 1024.0
+    } else if let Some(m) = word.strip_suffix("mib").or_else(|| word.strip_suffix("mb")).or_else(|| word.strip_suffix('m')) {
+        m.trim().parse().ok()?
+    } else {
+        let n = word.parse::<f64>().ok()?;
+        if n <= 128.0 { n * 1024.0 } else { n }
+    };
+    (512.0..=131072.0).contains(&mib).then(|| mib.round())
+}
+
 /// What the text of an option's environment variable means.
 fn meant(of: &Setting, text: &str) -> Option<f64> {
     let text = text.trim();
@@ -107,6 +126,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::VramLimit => vram_mib(&word),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -136,18 +156,28 @@ fn environment(of: &Setting) -> Option<f64> {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, custom: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
     for e in file.entries() {
         let at = format!("{} line {}", path.display(), e.line);
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+        let key = if e.key == "antilag2" { "anti_lag" } else { e.key };
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else {
             if before::says(e.key, e.value) == before::Says::Unknown {
                 tracing::warn!("settings: {at}: nobody knows `{}`", e.key);
             }
             continue;
         };
+        if o.def.target == Target::VramLimit && !e.value.eq_ignore_ascii_case("default") {
+            if let Some(mib) = meant(o.def, e.value) {
+                o.pick = o.def.choices.iter().position(|c| c.value == mib);
+                o.custom = o.pick.is_none().then_some(mib);
+            } else {
+                tracing::warn!("settings: {at}: invalid VRAM limit `{}`", e.value);
+            }
+            continue;
+        }
         match choice(o.def, e.value) {
             // (The size of the picture is given at the start of the program.)
             Some(pick) if o.def.at_launch() => {
@@ -155,7 +185,10 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                     tracing::warn!("settings: {at}: {} is given by {}, not here", e.key, o.def.env.unwrap_or_default());
                 }
             }
-            Some(pick) => o.pick = pick,
+            Some(pick) => {
+                o.pick = pick;
+                o.custom = None;
+            }
             None => tracing::warn!("settings: {at}: {} is one of {}, not `{}`", e.key, file::values(o.def), e.value),
         }
     }
@@ -289,6 +322,8 @@ fn tell(o: &Opt) {
         Target::Upscaler => dlss::choose(value),
         Target::UpscalerScale => dlss::choose_scale(value),
         Target::Reflex => streamline::hold_back(value),
+        Target::AntiLag => crate::render::antilag::set(value == Some(1.0)),
+        Target::VramLimit => crate::render::card::set_vram_limit_mb(value.map(|v| v.round() as u64).filter(|&mb| mb >= 512)),
         _ => {}
     }
 }
@@ -349,6 +384,7 @@ pub(crate) struct Shown {
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
     pub(crate) pick: Option<usize>,
+    pub(crate) custom: Option<String>,
     /// An environment variable says it: the value, and which.
     pub(crate) fixed: Option<(String, &'static str)>,
 }
@@ -361,6 +397,7 @@ pub(crate) fn shown() -> Vec<Shown> {
         def: o.def,
         usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
         pick: o.pick,
+        custom: o.custom.map(|v| o.text(v)),
         fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
     });
     all.collect()
@@ -372,6 +409,7 @@ fn idle(of: &Setting) -> bool {
     // (NVIDIA's part has to be loaded for these, and frames are generated from what DLSS is given.)
     match of.target {
         Reflex => return !streamline::there(),
+        AntiLag => return !crate::render::antilag::there(),
         FrameGeneration => return !(streamline::there() && dlss::there()),
         Upscaler | UpscalerScale => return !dlss::there(),
         _ => {}
@@ -411,6 +449,7 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         return Err("it has no such choice".into());
     }
     o.pick = pick;
+    o.custom = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
@@ -729,6 +768,45 @@ mod tests {
         let rate = opt(&mut all, "frame_rate");
         rate.env = Some(144.0);
         assert_eq!((rate.value(), rate.text(144.0), rate.text(40.0)), (Some(144.0), "144".into(), "40".into()));
+    }
+
+    #[test]
+    fn legacy_anti_lag_uses_the_same_choice_and_save_slot() {
+        let mut all = opts("antilag2 = on\n");
+        let lag = opt(&mut all, "anti_lag");
+        assert_eq!(lag.pick, Some(1));
+        assert_eq!(lag.def.env, Some("LARP_ANTI_LAG"));
+        assert_eq!(meant(lag.def, "1"), Some(1.0));
+        let mut file = file::File::parse("anti_lag = off\nantilag2 = on\n");
+        file.set("anti_lag", "off", lag.def.page);
+        assert_eq!(opt(&mut opts(&file.text()), "anti_lag").pick, Some(0));
+        assert_eq!(opt(&mut opts("antilag2 = on\nanti_lag = off"), "anti_lag").pick, Some(0));
+    }
+
+    #[test]
+    fn vram_file_and_environment_share_units_and_limits() {
+        for (text, expected) in [
+            ("6144", 6144.0), ("6500MB", 6500.0), ("6500", 6500.0), ("6500.5 MiB", 6501.0),
+            ("512m", 512.0), ("6.5GB", 6656.0), ("7g", 7168.0), ("128", 131072.0),
+            ("off", 0.0), ("0", 0.0), ("false", 0.0), ("no", 0.0),
+        ] {
+            let mut all = opts(&format!("vram_limit = {text}"));
+            let limit = opt(&mut all, "vram_limit");
+            assert_eq!(limit.def.env, Some("LARP_VRAM_LIMIT"));
+            assert_eq!(limit.value(), Some(expected), "{text}");
+            assert_eq!(meant(limit.def, text), Some(expected));
+            assert_eq!(limit.text(expected), if expected == 0.0 { "off".into() } else { expected.to_string() });
+            limit.env = meant(limit.def, "default");
+            assert_eq!(limit.value(), Some(0.0));
+        }
+        for bad in ["129", "511MB", "129GB", "NaN", "inf", "-1", "on", "6Gi"] {
+            let mut all = opts(&format!("vram_limit = 6500\nvram_limit = {bad}"));
+            let limit = opt(&mut all, "vram_limit");
+            assert_eq!(meant(limit.def, bad), None);
+            assert_eq!(limit.value(), Some(6500.0));
+        }
+        let mut all = opts("vram_limit = 6500\nvram_limit = 6.5GB");
+        assert_eq!(opt(&mut all, "vram_limit").pick, Some(4));
     }
 
     #[test]

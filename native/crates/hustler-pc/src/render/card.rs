@@ -7,7 +7,7 @@
 //! before anything is made: a card that is not enough is named together with all it lacks.
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -43,12 +43,28 @@ pub(super) fn memory_used() -> Option<[u64; 2]> {
     memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
 }
 
-/// Tests: as if Windows gave us no more of the card's memory than so much (`LARP_PRETEND_BUDGET_MB`), as on a smaller card.
+static VRAM_LIMIT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_vram_limit_mb(mb: Option<u64>) {
+    VRAM_LIMIT_BYTES.store(mb.unwrap_or_default().saturating_mul(1 << 20), Relaxed);
+    if get().is_some() {
+        look();
+    }
+}
+
+fn cap_budget(room: u64, pretend_bytes: u64, launcher_bytes: u64, limit_bytes: u64) -> u64 {
+    [pretend_bytes, launcher_bytes, limit_bytes].into_iter().filter(|&cap| cap != 0).fold(room, u64::min)
+}
+
+/// Startup overrides and the live limit can only reduce the local DXGI budget.
 pub(super) fn pretended(room: u64) -> u64 {
-    static MOST: OnceLock<u64> = OnceLock::new();
-    room.min(*MOST.get_or_init(|| {
-        std::env::var("LARP_PRETEND_BUDGET_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mb| mb > 0).map_or(u64::MAX, |mb| mb << 20)
-    }))
+    static CAPS: OnceLock<[u64; 2]> = OnceLock::new();
+    let [pretend, launcher] = *CAPS.get_or_init(|| {
+        ["LARP_PRETEND_BUDGET_MB", "LARP_CARD_BUDGET_MB"].map(|name| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or_default().saturating_mul(1 << 20)
+        })
+    });
+    cap_budget(room, pretend, launcher, VRAM_LIMIT_BYTES.load(Relaxed))
 }
 
 /// So much of what Windows gives us is left free, or the card's memory is short.
@@ -126,6 +142,26 @@ fn cards() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
 }
 
 const AMD: u32 = 0x1002;
+
+fn preferred_is_amd<T>(cards: &[(T, DXGI_ADAPTER_DESC1)], requested: Option<&str>) -> bool {
+    let pick = match requested.filter(|id| !id.is_empty()) {
+        Some(id) => cards.iter().find(|(_, desc)| adapter_id(desc.AdapterLuid) == id),
+        None => cards.first(),
+    };
+    pick.is_some_and(|(_, desc)| desc.VendorId == AMD)
+}
+
+fn preferred_amd_adapter() -> bool {
+    static PREFERRED: OnceLock<bool> = OnceLock::new();
+    *PREFERRED.get_or_init(|| {
+        let requested = std::env::var("VODKA_NATIVE_ADAPTER").ok();
+        cards().is_ok_and(|all| preferred_is_amd(&all, requested.as_deref()))
+    })
+}
+
+pub(super) fn has_amd() -> bool {
+    get().map_or_else(preferred_amd_adapter, |card| card.amd)
+}
 
 pub(super) fn is_amd() -> bool {
     get().is_some_and(|card| card.amd)
@@ -299,6 +335,64 @@ pub(super) fn make() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_adapter_ignores_secondary_integrated_radeon_behind_discrete_gpu() {
+        let desc = |vendor, low| DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            AdapterLuid: LUID { HighPart: 0, LowPart: low },
+            ..Default::default()
+        };
+        let hybrid = [(1, desc(0x10de, 1)), (2, desc(AMD, 2))];
+        assert!(!preferred_is_amd(&hybrid, None));
+        assert!(!preferred_is_amd(&hybrid, Some("0000000000000001")));
+        assert!(preferred_is_amd(&hybrid, Some("0000000000000002")));
+        assert!(preferred_is_amd(&[(1, desc(AMD, 1)), (2, desc(0x10de, 2))], None));
+    }
+
+    #[test]
+    fn smallest_nonzero_cap_wins_without_raising_the_hardware_budget() {
+        assert_eq!(cap_budget(9, 0, 0, 0), 9);
+        assert_eq!(cap_budget(9, 3, 5, 7), 3);
+        assert_eq!(cap_budget(9, 0, 5, 7), 5);
+        assert_eq!(cap_budget(9, 7, 5, 3), 3);
+        assert_eq!(cap_budget(2, 7, 5, 3), 2);
+        assert_eq!(cap_budget(0, 7, 5, 3), 0);
+    }
+
+    #[test]
+    fn live_limit_round_trips_in_bytes() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        for (mb, bytes) in [(Some(6500), 6500 << 20), (Some(u64::MAX), u64::MAX), (Some(0), 0), (None, 0)] {
+            set_vram_limit_mb(mb);
+            assert_eq!(VRAM_LIMIT_BYTES.load(Relaxed), bytes);
+        }
+    }
+
+    #[test]
+    fn real_local_budget_can_be_capped_and_restored() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = crate::render::testgpu::Gpu::get() else { return };
+        // SAFETY: query the local segment of the test device's adapter.
+        let (name, room) = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(gpu.device.GetAdapterLuid()).unwrap();
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).unwrap();
+            (String::from_utf16_lossy(&adapter.GetDesc1().unwrap().Description), info.Budget)
+        };
+        let before = pretended(room);
+        set_vram_limit_mb(Some(6144));
+        let capped = pretended(room);
+        set_vram_limit_mb(None);
+        let restored = pretended(room);
+        eprintln!("{}: DXGI {room}, before {before}, capped {capped}, restored {restored}", name.trim_end_matches('\0'));
+        if std::env::var_os("LARP_PRETEND_BUDGET_MB").is_none() && std::env::var_os("LARP_CARD_BUDGET_MB").is_none() {
+            assert_eq!(before, room);
+        }
+        assert_eq!(capped, before.min(6_442_450_944));
+        assert_eq!(restored, before);
+    }
 
     #[test]
     fn preparation_uses_only_the_pinned_amd_adapter() {

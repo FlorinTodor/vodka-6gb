@@ -19,11 +19,12 @@
 //! * [`hooks`]: the engine's functions that all this takes the place of, [`on256`]: numbers changed in others; [`start`]: how it gets there. [`sheet`]: what is in our textures,
 //!   [`listing`]: what was drawn, [`crash`]: what the card was at when it stopped, [`driver`]: what the driver does about pipelines.
 mod ahead;
+pub(crate) mod antilag;
 pub mod bindings;
 mod required;
 pub(crate) mod buffers;
 mod cached;
-mod card;
+pub(crate) mod card;
 mod collect;
 pub(crate) mod clock;
 pub(crate) mod compiled;

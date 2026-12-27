@@ -30,6 +30,8 @@ Run native preparation again after replacing the runtime DLL. To report a proble
 
 `test-package` has two command files for a standalone test folder: the programs and notices from `dist/native` with `1 Prepare.cmd` and `2 Play.cmd` beside them. They ask for the game folder once, say what is downloaded before it happens and start `vodka-native.exe` with the options below.
 
+After standalone play, the helper names this launch's log if the game wrote output. Restarts share that file. If no name appears, report the error text instead of picking an older log. Keep full logs private and remove paths and personal details before sharing excerpts.
+
 ## Prepare and play
 
 Run these commands from the test installation. Replace the example directory with your own game folder. The launcher accepts the same explicit --native arguments. The standalone native/vodka-native.exe accepts them without --native. Normal launch, preparation and F10 settings remain independent by default.

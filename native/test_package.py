@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-27. Match standalone diagnostics to this launch.
 # VODKA Continued, 2026-12-27. Exercise native session ownership across restarts.
 # VODKA Continued, 2026-12-27. Check source labels and refuse stale packages.
 # VODKA Continued, 2026-12-27. Check the active desktop profile across launches.
@@ -119,8 +120,12 @@ for kind in ("CARD", "STREAM"):
 if action == "has" and args[-1] == "nvidia" and os.environ.get("FAIL") == "nvidia":
     sys.exit(9)
 if os.environ.get("FAIL") == action:
+    if playing:
+        print("fixture game failed", file=sys.stderr)
     sys.exit(9)
 if action == "settings":
+    if os.getenv("SEED_OLD_LOG"):
+        Path(f"play-{os.getppid()}.log").write_text("earlier session")
     print(os.environ.get("ADAPTER", "000000000000003b"), os.environ.get("CARD", "card1"))
 elif action == "pc-program":
     assert Path(args[1]).is_file()
@@ -164,6 +169,13 @@ elif action not in ("fetch", "stage", "has"):
 
 @unittest.skipUnless(os.name == "posix" and os.getenv("NATIVE_TEST_BINARY"), "requires a Unix host build")
 class Launch(unittest.TestCase):
+    def play_log_name(self, stderr):
+        prefix = "Play log for this launch: %LOCALAPPDATA%\\VodkaContinued\\Native\\"
+        names = [line[len(prefix):] for line in stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual(len(names), 1, stderr)
+        self.assertRegex(names[0], r"^play-\d+(-\d+)?\.log$")
+        return names[0]
+
     def test_prepare_failure_retry_and_play(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -192,6 +204,17 @@ class Launch(unittest.TestCase):
                     capture_output=True, text=True, timeout=20,
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
+                # The fixture game is silent except when it starts and fails.
+                if action == "play" and env.get("FAIL") == "-skipToIIS":
+                    self.assertIn("Native game exited", result.stderr)
+                    self.assertNotIn(str(base), result.stderr)
+                    name = self.play_log_name(result.stderr)
+                    self.assertEqual((root / name).read_text().strip(), "fixture game failed")
+                    previous, stamp = name.removesuffix(".log").rsplit("-", 1)
+                    self.assertTrue(stamp.isdigit())
+                    self.assertEqual((root / (previous + ".log")).read_text(), "earlier session")
+                else:
+                    self.assertNotIn("Play log for this launch", result.stderr)
                 return result.stdout
 
             details = "GPU crash diagnostics requested"
@@ -219,7 +242,10 @@ class Launch(unittest.TestCase):
             run("play", success=False, CARD="card2")
             run("play", success=False, ADAPTER="invalid")
             run("play", success=False, FAIL="has")
-            run("play", success=False, FAIL="-skipToIIS")
+            run("play", success=False, FAIL="-skipToIIS", SEED_OLD_LOG="1")
+            # This rejection happens before a game starts. The last failure's
+            # nonempty log is still there, but does not describe this attempt.
+            run("play", success=False, FAIL="settings")
             run("play", "--nvidia", success=False)
             program = root / first.splitlines()[0] / "render.pack"
             program.write_bytes(b"oops")
@@ -276,7 +302,7 @@ class Launch(unittest.TestCase):
                 self.assertEqual(config.read_text(), data)
             # The original game exits. Its replacement keeps using the same
             # data and log, so neither play nor prepare may take the lock.
-            with subprocess.Popen([exe, "play", game],
+            with subprocess.Popen([exe, "play", game], stderr=subprocess.PIPE, text=True,
                                   env=dict(os.environ, LOCALAPPDATA=str(base), RESTART_FIXTURE="1")) as player:
                 try:
                     for _ in range(500):
@@ -291,7 +317,9 @@ class Launch(unittest.TestCase):
                     (root / "return").touch()
                     player.wait(timeout=10)
                 self.assertEqual(player.returncode, 0)
-                log = (root / f"play-{player.pid}.log").read_text()
+                name = self.play_log_name(player.stderr.read())
+                self.assertRegex(name, rf"^play-{player.pid}(-\d+)?\.log$")
+                log = (root / name).read_text()
                 self.assertIn("x" * 262144, log)
                 self.assertIn("successor finished", log)
             run("play")

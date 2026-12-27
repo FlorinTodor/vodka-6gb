@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Report only the current standalone play log.
 // VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Supervise replacements and report their actual exit status.
@@ -185,14 +186,51 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+// Windows can reuse a PID. Never truncate evidence from an earlier session.
+fn play_log(root: &Path) -> io::Result<(String, File)> {
+    let pid = std::process::id();
+    let name = format!("play-{pid}.log");
+    match File::create_new(root.join(&name)) {
+        Ok(file) => Ok((name, file)),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let name = format!("play-{pid}-{stamp}.log");
+            let file = File::create_new(root.join(&name))?;
+            Ok((name, file))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 // A matching runtime asks this helper to start the next game after the old
 // one exits. Keep one lock and log, but wait for every process in the chain.
-fn play(command: impl FnMut(Option<&str>) -> Command, mut log: Option<File>) -> Result<()> {
+fn play(
+    command: impl FnMut(Option<&str>) -> Command,
+    mut log: Option<(String, File)>,
+) -> Result<()> {
     let mut log_error = None;
     let status = restart::supervise(command, |mut cmd| match log.as_mut() {
-        Some(log) => play_once(cmd, log, &mut log_error),
+        Some((_, log)) => play_once(cmd, log, &mut log_error),
         None => cmd.status(),
-    })?;
+    });
+    // A failed game can still have useful output. Check the open file even
+    // on a supervision error, and never print the player's account path.
+    if let Some((name, file)) = log
+        && file.metadata().is_ok_and(|m| m.len() != 0)
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            io::stderr(),
+            r"Play log for this launch: %LOCALAPPDATA%\VodkaContinued\Native\{name}"
+        );
+        if log_error.is_some() {
+            let _ = writeln!(io::stderr(), "The play log may be incomplete.");
+        }
+    }
+    let status = status?;
     if !status.success() {
         return Err(format!("Native game exited with {status}").into());
     }
@@ -797,9 +835,7 @@ impl Session {
         let log = if self.hosted {
             None
         } else {
-            Some(File::create(
-                self.root.join(format!("play-{}.log", std::process::id())),
-            )?)
+            Some(play_log(&self.root)?)
         };
         let played = play(
             |arguments| {

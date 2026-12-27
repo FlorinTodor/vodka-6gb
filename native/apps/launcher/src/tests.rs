@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Verify the final game status across supervised restarts.
 // VODKA Continued, 2026-12-27. Test saved settings and explicit overrides.
@@ -568,6 +569,22 @@ fn only_supported_values_follow_the_current_profile() {
     assert!(next.card_budget.is_none() && next.stream_budget.is_none() && next.dred.is_none());
 }
 
+#[test]
+fn reusing_a_process_id_preserves_the_previous_log() {
+    use std::io::Write;
+    let folder = Folder::new("play-logs");
+    let (first, mut original) = play_log(&folder.0).unwrap();
+    assert_eq!(first, format!("play-{}.log", std::process::id()));
+    original.write_all(b"earlier run").unwrap();
+    drop(original);
+    let (next, mut current) = play_log(&folder.0).unwrap();
+    assert_ne!(first, next);
+    current.write_all(b"this run").unwrap();
+    drop(current);
+    assert_eq!(fs::read(folder.0.join(first)).unwrap(), b"earlier run");
+    assert_eq!(fs::read(folder.0.join(next)).unwrap(), b"this run");
+}
+
 // Run this test binary as a synthetic game, without a renderer or game files.
 #[cfg(windows)]
 #[test]
@@ -601,7 +618,7 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
         (&["first", "second", "fail"], false),
     ] {
         let folder = Folder::new("restart");
-        let log = folder.0.join("test.log");
+        let (name, log) = play_log(&folder.0).unwrap();
         let mut calls = 0usize;
         let result = play(
             |args| {
@@ -612,11 +629,11 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
                 calls += 1;
                 cmd
             },
-            Some(File::create(&log).unwrap()),
+            Some((name.clone(), log)),
         );
         assert_eq!(calls, actions.len());
         assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
-        let contents = fs::read_to_string(log).unwrap();
+        let contents = fs::read_to_string(folder.0.join(name)).unwrap();
         assert_eq!(contents.matches("test game ").count(), actions.len());
         if actions.last() == Some(&"fail") {
             assert!(

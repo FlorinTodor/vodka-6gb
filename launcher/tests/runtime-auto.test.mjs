@@ -29,7 +29,7 @@ function fixture(missing = ['streamline']) {
     packages: ['agility', 'sdl', 'dlss', 'dlss-rr', 'dlss-latewarp', 'dlss-int8', 'dlss-nr', 'dlss-nr-compat',
       'fsr', 'xess', 'streamline', 'mfg'].map(id => ({ id, title: id, status: missing.includes(id) ? 'Missing' : 'Verified' })),
     values: { frame_generation: '2x' }, pendingSettingWrites: {}, configQueue: Promise.resolve(), savingCount: 0,
-    structuredClone, updateSyncPill() {}, pathsReady: () => true, flushPendingWrites: async () => {}, telemetry: {},
+    structuredClone, updateSyncPill() {}, pathsReady: () => true, flushPendingWrites: async () => {}, startOnQuality: async () => {}, telemetry: {},
     updateChrome() { s.progress.push(s.runtimeProgress?.id) },
     renderPane() { s.updateChrome() }, drawSettingsTabContent() {}, refreshSettingsViewPreservingFocus() {},
     drawRuntimeProgress() {}, updateQuickGraphics() {}, updateFactsBar() {},

@@ -218,6 +218,18 @@ export function applyPresetSettings(settings: Values, label?: string): Promise<v
   return flushSettingWrites(label)
 }
 
+let startedOnQuality = false
+
+/** A new installation starts on the Quality preset: everything is shown, and the upscaler renders two
+ * thirds of the output (Auto is half of it on Series X). Once, and never over settings that are there. */
+export async function startOnQuality(): Promise<void> {
+  if (startedOnQuality || !state.boot?.firstRun || state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
+  startedOnQuality = true
+  const quality = graphicsPresets().find(preset => preset.id === 'quality')!
+  if (Object.keys(quality.settings).some(key => settingValue(key) !== 'default')) return
+  await applyPresetSettings(quality.settings)
+}
+
 let historyEntry: { profile: string; dataDir: string; id?: string; undo?: GraphicsPreset } | undefined
 
 export function clearPresetHistory(): void {

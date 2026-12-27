@@ -716,3 +716,35 @@ test('processors of up to 12 threads get the recommendation too, and a small car
   app.hardware.vramBytes = 8 * 2 ** 30
   assert.equal(why(), 'Recommended for 8 GB')
 })
+
+test('a new installation starts on Quality once, and settings that are there stay', async () => {
+  for (const [arch, upscaler] of [['ampere', 'dlss'], ['rdna3', 'fsr']]) {
+    const app = fixture(arch)
+    app.boot = { firstRun: true }
+    app.values = {}
+    app.hardwarePending = true
+    await app.startOnQuality()
+    assert.equal(app.writes.length, 0, 'waits until the card is known')
+    app.hardwarePending = false
+    await app.startOnQuality()
+    assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'quality')
+    assert.equal(app.writes.length, 1)
+    assert.equal(app.writes[0].upscaler, upscaler)
+    assert.equal(app.writes[0].upscaler_mode, 'quality')
+    assert.equal(app.writes[0].draw_scale, '100%')
+    assert.equal(app.writes[0].crowd_density, '100%')
+    assert.ok(!('frame_generation' in app.writes[0]))
+    app.values = {}
+    await app.startOnQuality()
+    assert.equal(app.writes.length, 1, 'not again after a reset')
+  }
+  const known = fixture()
+  known.boot = { firstRun: false }
+  known.values = {}
+  await known.startOnQuality()
+  const brought = fixture()
+  brought.boot = { firstRun: true }
+  brought.values = { draw_scale: '70%' }
+  await brought.startOnQuality()
+  assert.deepEqual([known.writes.length, brought.writes.length], [0, 0])
+})

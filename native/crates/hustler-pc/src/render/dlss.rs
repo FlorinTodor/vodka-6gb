@@ -460,7 +460,8 @@ pub(crate) fn request_at(address: usize) {
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
     let wanted = choice();
-    if TAKEN.swap(wanted, Relaxed) != wanted {
+    crate::engine::reflections::reset();
+    if TAKEN.load(Relaxed) != NOTHING && TAKEN.swap(wanted, Relaxed) != wanted {
         match used(wanted) {
             Some(scale) => tracing::info!("DLSS: in use, at {scale:.4} of the output's width and height"),
             None => tracing::info!("DLSS: not in use, the game has its own upscaler"),
@@ -478,7 +479,8 @@ pub(crate) fn frame_begins() {
     let request = REQUEST.load(Acquire);
     let taken = TAKEN.load(Relaxed);
     // (Pictures given up at the last change may still lie in the card's memory; there is not room for many sets of them.)
-    if request != 0 && taken != NOTHING && taken != choice() && super::pictures_given_up() < super::GIVEN_UP {
+    let changed = (taken != NOTHING && taken != choice()) || crate::engine::reflections::pending();
+    if request != 0 && changed && super::pictures_given_up() < super::GIVEN_UP {
         // SAFETY: a byte of the engine's that its own code sets to 1 for this.
         unsafe { (request as *mut u8).write_volatile(1) };
     }
@@ -1008,6 +1010,12 @@ pub(super) mod tests {
         RESETS.store(engine as *const () as usize, Release);
         let mut byte = 0u8;
         request_at(&raw mut byte as usize);
+        // Reflection detail requests a reset even without an active upscaler.
+        crate::engine::reflections::choose(true);
+        frame_begins();
+        assert_eq!(byte, 1);
+        crate::engine::reflections::choose(false);
+        byte = 0;
         // Nothing is asked of the engine before it asked for the first time.
         choose_scale(Some(0.5));
         frame_begins();

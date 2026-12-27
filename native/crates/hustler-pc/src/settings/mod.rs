@@ -85,6 +85,13 @@ fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    let text = match of.target {
+        Target::AnisotropicFiltering if text.eq_ignore_ascii_case("on") => "16x",
+        Target::AnisotropicFiltering if text == "1" => "off",
+        Target::PanelSide if text.eq_ignore_ascii_case("top-left") => "left",
+        Target::PanelSide if text.eq_ignore_ascii_case("top-right") => "right",
+        _ => text,
+    };
     let by_text = of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text));
     let by_number = || text.parse::<f64>().ok().and_then(|n| of.choices.iter().position(|c| (c.value - n).abs() < 1e-4));
     by_text.or_else(by_number).map(Some)
@@ -107,6 +114,13 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::AnisotropicFiltering if let Ok(n) = text.parse::<u32>() => Some(n.min(16).into()),
+        // Keep the original F9 startup aliases, including 1 for the full display.
+        Target::PerfOverlay => Some(match word.as_str() {
+            "" | "0" | "off" => 0.0,
+            "mini" | "small" | "simple" => 1.0,
+            _ => 2.0,
+        }),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -134,6 +148,10 @@ fn environment(of: &Setting) -> Option<f64> {
     value
 }
 
+fn native_key(key: &str) -> &str {
+    if key == "panel_position" { "panel_side" } else { key }
+}
+
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
@@ -142,7 +160,8 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     }
     for e in file.entries() {
         let at = format!("{} line {}", path.display(), e.line);
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+        let key = native_key(e.key);
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else {
             if before::says(e.key, e.value) == before::Says::Unknown {
                 tracing::warn!("settings: {at}: nobody knows `{}`", e.key);
             }
@@ -217,7 +236,14 @@ fn keep_chosen(path: &Path, of: &'static Setting) -> Result<(), String> {
 fn keep(path: &Path, of: &Setting, value: &str) -> std::io::Result<()> {
     let before = read(path)?;
     let mut file = file::File::parse(&before.clone().unwrap_or_else(file::default_text));
-    file.set(of.key, value, of.page);
+    // Keep the shared spelling if that is the last entry for this corner.
+    let shared = of.target == Target::PanelSide
+        && file.entries().filter(|e| native_key(e.key) == of.key).last().is_some_and(|e| e.key == "panel_position");
+    if shared {
+        file.set("panel_position", match value { "left" => "top-left", "right" => "top-right", _ => value }, of.page);
+    } else {
+        file.set(of.key, value, of.page);
+    }
     write(path, before.as_deref(), &file.text())
 }
 
@@ -279,6 +305,12 @@ fn tell(o: &Opt) {
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::FramePacing => crate::render::frames::evenly(value != Some(0.0)),
         Target::VSync => crate::render::frames::wait_refreshes(value.map_or(0, |v| v as u32)),
+        // Like the upscaler, this lives outside the settings block and requests its own frame reset.
+        Target::FullReflections => engine::reflections::choose(value == Some(1.0)),
+        Target::AnisotropicFiltering => crate::render::samplers::filtering(value.unwrap_or(16.0) as u32),
+        Target::PerfOverlay => crate::panels::set_figures(value.unwrap_or(0.0) as u8),
+        // LARP_RAIN_FIX is the launcher's fallback, so it must not lock the F10 override.
+        Target::RainFix => engine::rain::set(value.map(|v| v != 0.0)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
@@ -769,6 +801,12 @@ mod tests {
             ("live_vsync", "5", None),
             ("upscaler", "off", Some(0.0)),
             ("first_person", "1", Some(1.0)),
+            ("full_reflections", "on", Some(1.0)),
+            ("anisotropic_filtering", "8x", Some(8.0)),
+            ("anisotropic_filtering", "32", Some(16.0)),
+            ("perf_overlay", "mini", Some(1.0)),
+            ("perf_overlay", "1", Some(2.0)),
+            ("perf_overlay", "full", Some(2.0)),
         ];
         for (key, text, want) in all {
             assert_eq!(meant(setting(key), text), want, "{key}={text}");
@@ -796,6 +834,41 @@ mod tests {
     }
 
     #[test]
+    fn shared_launcher_options_are_known() {
+        let text = "[picture]
+raw_reflections = on
+full_reflections = on
+anisotropic_filtering = 16x
+perf_overlay = simple
+panel_position = top-right
+rain_fix = on
+texture_sharpness = soft
+anti_lag = on
+neural_rendering_detail = default
+hdr_black_level = default
+[controller]
+controller_light_bar = on
+controller_remap_drone_square = default
+right_stick_curve = default";
+        let mut all = opts(text);
+        for entry in file::File::parse(text).entries() {
+            let key = native_key(entry.key);
+            assert!(all.iter().any(|o| o.def.key == key) || before::says(key, entry.value) != before::Says::Unknown, "{key}");
+        }
+        for (key, value) in [("full_reflections", 1.0), ("anisotropic_filtering", 16.0), ("perf_overlay", 1.0), ("panel_side", 1.0), ("rain_fix", 1.0)] {
+            let o = opt(&mut all, key);
+            assert_eq!(o.value(), Some(value), "{key}");
+            assert!(!idle(o.def) && !o.def.ini_only() && !o.def.target.in_block());
+            assert_eq!(matches!(o.def.when, When::Reset), key == "full_reflections");
+        }
+        assert_eq!(opt(&mut opts("panel_position = top-left"), "panel_side").value(), Some(0.0));
+        for (text, level) in [("off", 0), ("1", 0), ("2x", 2), ("4", 4), ("8X", 8), ("on", 16), ("16x", 16)] {
+            let mut all = opts(&format!("anisotropic_filtering = {text}"));
+            assert_eq!(opt(&mut all, "anisotropic_filtering").value(), Some(level.into()));
+        }
+    }
+
+    #[test]
     fn a_choice_changes_one_line_of_the_players_file() {
         let folder = std::env::temp_dir().join(format!("hustler-settings-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -805,6 +878,9 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let set: Vec<_> = opts(&text).iter().filter(|o| o.value().is_some()).map(|o| o.def.key).collect();
         assert_eq!(set, ["first_person"]);
+        std::fs::write(&path, "panel_position = top-left\n").unwrap();
+        keep(&path, setting("panel_side"), "right").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "panel_position = top-right\n");
         // The player's own, with notes, other line ends and keys nobody here knows.
         let theirs = "; mine\r\n[picture]\r\nhdr = on ; for the TV\r\nsync_interval_of_mine = 1\r\nfirst_person = on\r\n";
         std::fs::write(&path, theirs).unwrap();

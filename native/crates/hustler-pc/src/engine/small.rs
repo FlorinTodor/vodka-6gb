@@ -42,45 +42,6 @@ extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scal
     3u32.saturating_sub(passed as u32).saturating_sub(COARSER.load(Relaxed))
 }
 
-/// How far each of three kinds of reflected light reaches, for each quality of it: four numbers a kind, of which the engine divides by the difference
-/// of the first two. For the finest quality, which neither console has, all of them are 1. It gets the middle one's.
-/// (Found by aqu1nex, Nerr and sov87: VODKA, larp-rt-ultra; GPL-3.0.)
-mod reflections {
-    pub(super) const TABLE: usize = 0x06B4_D760;
-    const QUALITY: usize = 0x100;
-    pub(super) const KINDS: [usize; 3] = [0x80, 0x90, 0xA0];
-    pub(super) const MIDDLE: usize = TABLE + QUALITY;
-    pub(super) const FINEST: usize = TABLE + 3 * QUALITY;
-    pub(super) const HAS: [f32; 4] = [1.0; 4];
-    pub(super) const GETS: [f32; 4] = [0.75, 1.0, 0.75, 0.75];
-}
-
-fn bytes(numbers: [f32; 4]) -> [u8; 16] {
-    let mut bytes = [0; 16];
-    bytes.chunks_exact_mut(4).zip(numbers).for_each(|(to, n)| to.copy_from_slice(&n.to_le_bytes()));
-    bytes
-}
-
-/// # Safety
-/// See [`super::install`].
-unsafe fn reflections(base: usize) -> Result<(), String> {
-    use reflections::*;
-    for kind in KINDS {
-        // SAFETY: the engine's own table, which nobody reads yet.
-        let there = |at: usize| unsafe { ((base + at + kind) as *const [u8; 16]).read_unaligned() };
-        // (A program made by an older version of ours has it already.)
-        if there(MIDDLE) == bytes(GETS) && there(FINEST) == bytes(GETS) {
-            continue;
-        }
-        if there(MIDDLE) != bytes(GETS) {
-            return Err(format!("the engine: how far reflected light reaches at +{:#x} is another", MIDDLE + kind));
-        }
-        // SAFETY: by contract.
-        unsafe { super::change(base, FINEST + kind, &bytes(HAS), &bytes(GETS), "how far reflected light reaches") }?;
-    }
-    Ok(())
-}
-
 /// The probes that light is gathered with have two grids: rays go out from one, and the filters behind them work on another that may be finer. How
 /// far apart the second one's are is the quality's own number, but no more than a limit; and the engine writes the outcome over the limit (+0x6b4dc88).
 /// The limit is 32, which is what every quality has but the finest, with 8. So once the finest had been chosen the second grid stayed at 8 for good,
@@ -102,12 +63,13 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
     let turn = super::known(hooks.turn_limit, "the camera's turn")?;
     // SAFETY: by contract.
     unsafe {
+        // Reflections need the same reset boundary even without DLSS.
+        super::before(base, &mode.reset_sizes, dlss::resets as *const () as usize, &dlss::RESETS, "the sizes of the pictures")?;
+        dlss::request_at(base + mode.reset_request);
         if dlss::prepare() {
             dlss::caps_at(base + mode.caps);
             super::before(base, &mode.render_size, dlss::size as *const () as usize, &dlss::SIZE, "the size for AMD's upscaler")?;
             super::before(base, &mode.pick, dlss::mode as *const () as usize, &dlss::MODE, "the choice of the upscaler")?;
-            super::before(base, &mode.reset_sizes, dlss::resets as *const () as usize, &dlss::RESETS, "the sizes of the pictures")?;
-            dlss::request_at(base + mode.reset_request);
         } else {
             super::before(base, &mode.pick, upscaler as *const () as usize, &UPSCALER, "the choice of the upscaler")?;
         }
@@ -116,7 +78,6 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
         // It holds the camera's turn between two frames down to a few degrees, so what it says of where things moved is far too little in a fast
         // turn. (Found by SASKOMANDO: SAS CNF LARP LAUNCHER 1.4.2, GPL-3.0.)
         super::change(base, turn.rva, turn.old, turn.new, "the camera's turn")?;
-        reflections(base)?;
         super::change(base, probes::LIMIT_READ, &probes::HAS, &probes::GETS, "how far apart the light's probes are")?;
     }
     if !crate::settings::screen_effect_kept(ScreenEffect::AimVignette) {
@@ -149,30 +110,6 @@ mod tests {
         leave_out_levels(1);
         assert_eq!(levels(1.0), [2, 2, 1, 0, 0, 0]);
         leave_out_levels(0);
-    }
-
-    #[test]
-    fn the_finest_reflections_reach_as_far_as_the_middle_ones() {
-        // (A stand-in for the program, whose table lies far in.)
-        let mut image = vec![0u8; reflections::TABLE + 0x400];
-        let base = image.as_mut_ptr() as usize;
-        let row = |quality: usize, kind: usize| reflections::TABLE + quality * 0x100 + kind;
-        for kind in reflections::KINDS {
-            image[row(1, kind)..][..16].copy_from_slice(&bytes(reflections::GETS));
-            image[row(3, kind)..][..16].copy_from_slice(&bytes(reflections::HAS));
-        }
-        let before = image.clone();
-        // SAFETY: this test's own memory. (Twice: the second time there is nothing left to do.)
-        unsafe { reflections(base).and_then(|()| reflections(base)) }.unwrap();
-        for kind in reflections::KINDS {
-            assert_eq!(image[row(3, kind)..][..16], bytes(reflections::GETS));
-            image[row(3, kind)..][..16].copy_from_slice(&bytes(reflections::HAS));
-        }
-        assert!(image == before, "nothing else changes");
-        // Another table is not touched.
-        image[row(3, 0x90)] ^= 1;
-        // SAFETY: as above.
-        assert!(unsafe { reflections(base) }.is_err());
     }
 
     #[test]

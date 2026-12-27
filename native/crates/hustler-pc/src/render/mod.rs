@@ -91,7 +91,7 @@ mod rectangles;
 pub(crate) mod records;
 pub(crate) mod resources;
 mod sampler_places;
-mod samplers;
+pub(crate) mod samplers;
 mod sizes;
 pub(crate) mod slow;
 pub(crate) mod space;

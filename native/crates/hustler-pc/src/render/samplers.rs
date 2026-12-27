@@ -2,7 +2,7 @@
 //!
 //! It describes one in the console's words, which name the fields of the card there, and has 16 bytes for it, into which a description of the PC's
 //! does not fit. So what is written there is a number: which one of those made so far it is.
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -19,18 +19,17 @@ pub(super) type Desc = [u32; 13];
 
 pub(super) struct Samplers {
     numbers: Numbers<Desc>,
-    /// Texels an anisotropic sampler takes at least, and whether those that only mix two levels become such ones.
-    finer: (u32, bool),
+    all: bool,
 }
 
 impl Samplers {
     pub(super) fn new() -> Samplers {
-        Samplers { numbers: Numbers::new(ROOM), finer: finer() }
+        Samplers { numbers: Numbers::new(ROOM), all: std::env::var("LARP_ANISO_ALL").is_ok_and(|v| v.trim() == "1") }
     }
 
     /// What the engine keeps for the sampler it describes. `None`: there is no room for another one.
     pub(super) fn record(&self, described: &[u32; 27]) -> Option<Record> {
-        let d = sharpened(plain(described), self.finer);
+        let d = sharpened(plain(described), (TEXELS.load(Relaxed), self.all));
         // SAFETY: 52 bytes of numbers.
         let words = unsafe { (&raw const d).cast::<Desc>().read() };
         Some([TAG, self.numbers.number(&words)?.into(), 0, 0])
@@ -42,14 +41,11 @@ impl Samplers {
     }
 }
 
-/// `LARP_ANISO`: 16 texels unless it says otherwise (0: as the engine wants it, which is one). `LARP_ANISO_ALL=1`: the others, too.
-fn finer() -> (u32, bool) {
-    static SAID: OnceLock<(u32, bool)> = OnceLock::new();
-    *SAID.get_or_init(|| {
-        let var = |name| std::env::var(name).ok();
-        let texels = var("LARP_ANISO").and_then(|v| v.trim().parse::<u32>().ok()).map_or(16, |n| n.min(16));
-        (texels, var("LARP_ANISO_ALL").is_some_and(|v| v.trim() == "1"))
-    })
+/// Minimum for newly recorded samplers. Existing records stay immutable.
+static TEXELS: AtomicU32 = AtomicU32::new(16);
+
+pub(crate) fn filtering(texels: u32) {
+    TEXELS.store(texels.min(16), Relaxed);
 }
 
 /// The engine's description as the PC has it. Its words: flags; how it mixes texels when it magnifies and when it shrinks (0 not, 1 four of them,
@@ -144,8 +140,21 @@ mod tests {
     }
 
     #[test]
+    fn filtering_changes_new_records_only() {
+        let all = Samplers::new();
+        let input = described([3, 3, 2], 0, 0);
+        filtering(4);
+        let first = all.record(&input).unwrap();
+        filtering(16);
+        let second = all.record(&input).unwrap();
+        let old: D3D12_SAMPLER_DESC = as_desc(all.read(&first).unwrap());
+        let new: D3D12_SAMPLER_DESC = as_desc(all.read(&second).unwrap());
+        assert_eq!((old.MaxAnisotropy, new.MaxAnisotropy), (4, 16));
+    }
+
+    #[test]
     fn a_record_says_which_sampler_it_is() {
-        let all = Samplers { numbers: Numbers::new(2), finer: (16, false) };
+        let all = Samplers { numbers: Numbers::new(2), all: false };
         let (a, b) = (described([1, 1, 2], 0, 0), described([0, 0, 1], 0, 0));
         let (first, second) = (all.record(&a).unwrap(), all.record(&b).unwrap());
         assert_ne!(first, second);

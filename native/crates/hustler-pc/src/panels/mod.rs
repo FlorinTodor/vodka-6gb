@@ -70,16 +70,14 @@ pub fn install() {
         Ok(_) => _ = THREAD.set(say),
         Err(e) => tracing::warn!("panels: there are none: {e}"),
     }
-    let begins = std::env::var("LARP_PERF_OVERLAY").unwrap_or_default();
-    let figures = match begins.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => 0,
-        "mini" | "small" | "simple" => 1,
-        _ => 2,
-    };
-    FIGURES.store(figures, Relaxed);
-    if figures > 0 {
+    if FIGURES.load(Relaxed) != 0 {
         tell(Event::Changed);
     }
+}
+
+pub(crate) fn set_figures(figures: u8) {
+    FIGURES.store(figures, Relaxed);
+    tell(Event::Changed);
 }
 
 /// The menu is open: pads, keys and the mouse are its own.
@@ -140,8 +138,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     match meant(message, wparam, lparam, open()) {
         For::Windows => return false,
         For::Figures if !again => {
-            FIGURES.store((FIGURES.load(Relaxed) + 1) % 3, Relaxed);
-            tell(Event::Changed);
+            set_figures((FIGURES.load(Relaxed) + 1) % 3);
         }
         For::Opening if !again => {
             OPEN.fetch_xor(true, Relaxed);

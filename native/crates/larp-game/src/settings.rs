@@ -90,8 +90,11 @@ pub enum Target {
     TrafficDensity,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
-    /// Which top corner the F9 performance overlay sits in
-    /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
+    AnisotropicFiltering,
+    FullReflections,
+    RainFix,
+    PerfOverlay,
+    /// Which top corner the F9 performance overlay sits in: 0 left, 1 right.
     PanelSide,
 }
 
@@ -122,6 +125,10 @@ impl Target {
             Target::FramePacing => Some("on"),
             Target::VSync | Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
+            Target::AnisotropicFiltering => Some("16x"),
+            Target::FullReflections => Some("off"),
+            Target::RainFix => Some("launcher"),
+            Target::PerfOverlay => Some("off"),
             Target::PanelSide => Some("right"),
         }
     }
@@ -153,6 +160,10 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
+            | Target::RainFix
+            | Target::PerfOverlay
             | Target::PanelSide => false,
         }
     }
@@ -657,6 +668,26 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "anisotropic_filtering",
+        page: Page::Picture,
+        label: "Anisotropic filtering",
+        about: "Sharpens surfaces seen at an angle. Applies to new samplers. Off keeps the title's own filtering.",
+        target: Target::AnisotropicFiltering,
+        choices: &[c("off", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
+        when: When::Now,
+        env: Some("LARP_ANISO"),
+    },
+    Setting {
+        key: "full_reflections",
+        page: Page::Picture,
+        label: "Full-detail reflections",
+        about: "Trace reflections at full detail at every quality level. Sharper water and glass cost more GPU time.",
+        target: Target::FullReflections,
+        choices: SWITCH,
+        when: When::Reset,
+        env: Some("LARP_FULL_REFLECTIONS"),
+    },
+    Setting {
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
@@ -868,6 +899,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
         env: None,
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain fix",
+        about: "Restore missing rain in free roam. Default follows the launcher. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "perf_overlay",
+        page: Page::Picture,
+        label: "Performance overlay",
+        about: "Show the frame rate or detailed performance figures. F9 cycles through the displays.",
+        target: Target::PerfOverlay,
+        choices: &[c("off", 0.0), c("simple", 1.0), c("full", 2.0)],
+        when: When::Now,
+        env: Some("LARP_PERF_OVERLAY"),
     },
     Setting {
         key: "panel_scale",

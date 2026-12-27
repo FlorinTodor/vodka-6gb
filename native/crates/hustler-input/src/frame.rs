@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -192,7 +193,7 @@ pub(crate) fn next() -> Keys {
     let (out, (made, world)) = (crate::held_out(), crate::progress());
     FOCUSED.store(focused, Relaxed);
     THE_GAMES.store(focused && !out, Relaxed);
-    crate::touchpad::frame(focused && !out);
+    crate::touchpad::frame(focused, out);
 
     let mut reader = lock(&READER);
     let reader = reader.get_or_insert_with(|| Reader::new(None));
@@ -294,7 +295,7 @@ pub(crate) fn nothing() -> Keys {
         reader.aircraft.reset();
     }
     THE_GAMES.store(false, Relaxed);
-    crate::touchpad::frame(false);
+    crate::touchpad::frame(false, false);
     lock(&SHOWN).next(PadState::REST);
     Keys::default()
 }

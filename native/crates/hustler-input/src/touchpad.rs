@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // https://git.vodka.build/skuza/vodka/pulls/19
@@ -54,6 +55,11 @@ pub fn unavailable() -> Option<&'static str> {
     }
 }
 
+/// The legacy override only applies to a pad with full reports.
+pub fn split_requested() -> bool {
+    mode().split_click()
+}
+
 pub fn map_ready() -> bool {
     crate::mouselook::map_drag_hooked()
 }
@@ -69,6 +75,9 @@ const BLOCKED: u32 = 0;
 const MENU: u32 = 1;
 const MAP: u32 = 2;
 const PLAY: u32 = 3;
+const PANEL: u32 = 4;
+const SCREEN: u32 = 7;
+const GENERATION: u32 = SCREEN + 1;
 static CONTEXT: AtomicU32 = AtomicU32::new(BLOCKED);
 static REPORTS: AtomicBool = AtomicBool::new(false);
 
@@ -79,17 +88,20 @@ pub(super) fn context() -> u32 {
 pub(super) fn block() {
     // Always change the generation, including if focus is lost while
     // the frame thread is testing which screen owns input.
-    let _ = CONTEXT.fetch_update(Release, Acquire, |old| Some((old & !3).wrapping_add(4)));
+    let _ = CONTEXT.fetch_update(Release, Acquire, |old| Some((old & !SCREEN).wrapping_add(GENERATION)));
 }
 
-pub(super) fn frame(active: bool) {
+pub(super) fn frame(focused: bool, panel: bool) {
     if !REPORTS.load(Acquire) {
         return;
     }
     let previous = context();
     let mode = mode();
-    let screen = if !active || mode == TouchpadMode::Off {
+    let screen = if !focused || mode == TouchpadMode::Off {
         BLOCKED
+    } else if panel {
+        // F10 binds physical switches. Swipes and map motion stay blocked.
+        PANEL
     } else if crate::mouselook::map_active() {
         MAP
     } else if mode.swipes_enabled()
@@ -100,8 +112,8 @@ pub(super) fn frame(active: bool) {
     } else {
         MENU
     };
-    if previous & 3 != screen {
-        let next = (previous & !3).wrapping_add(4) | screen;
+    if previous & SCREEN != screen {
+        let next = (previous & !SCREEN).wrapping_add(GENERATION) | screen;
         let _ = CONTEXT.compare_exchange(previous, next, Release, Acquire);
     }
 }
@@ -116,7 +128,7 @@ pub(super) fn reports(available: bool) {
 }
 
 fn invalidate() {
-    CONTEXT.fetch_add(4, Release);
+    CONTEXT.fetch_add(GENERATION, Release);
 }
 
 /// Snapshot the context once per poll. Only a pad with an active
@@ -173,7 +185,7 @@ impl Reader {
     }
 
     fn read(&mut self, packets: &TouchPackets, (create, click): (bool, bool), now: Instant, current: u32, mode: TouchpadMode) -> Sample {
-        let screen = current & 3;
+        let screen = current & SCREEN;
         if self.last.context != current {
             let latched = screen != BLOCKED && self.tracker.last_clicked && click;
             let right = latched && self.tracker.locked_click_right;
@@ -187,6 +199,11 @@ impl Reader {
         self.last.context = current;
         self.last.split_create = None;
         if mode == TouchpadMode::Off || screen == BLOCKED {
+            self.last.pulse = None;
+            return self.last;
+        }
+        if screen == PANEL {
+            self.last.split_create = self.tracker.click_as_menu(mode, packets, click).then_some(create);
             self.last.pulse = None;
             return self.last;
         }
@@ -616,6 +633,31 @@ impl TouchpadTracker {
         self.update_with(mode, packets, touchpad_clicked, map_open, settings_open, now, || true)
     }
 
+    /// A physical click has the same binding during capture and gameplay.
+    /// Classify it without running any finger gestures for a panel.
+    fn click_as_menu(&mut self, mode: TouchpadMode, packets: &TouchPackets, touchpad_clicked: bool) -> bool {
+        if let Some(last) = packets.as_slice().last() {
+            self.last_frame = Some(*last);
+        }
+
+        // Latch left/right half on physical click press so lifting a finger
+        // slightly before releasing the switch never flips VIEW <-> MENU.
+        if mode.split_click() {
+            if touchpad_clicked && !self.last_clicked {
+                self.locked_click_right = self
+                    .last_frame
+                    .and_then(|f| f.first_active().map(|pt| pt.x >= f.width / 2))
+                    .unwrap_or(false);
+            } else if !touchpad_clicked {
+                self.locked_click_right = false;
+            }
+        } else {
+            self.locked_click_right = false;
+        }
+        self.last_clicked = touchpad_clicked;
+        touchpad_clicked && self.locked_click_right
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn gestures(
         &mut self,
@@ -652,26 +694,7 @@ impl TouchpadTracker {
             out.clear_pulse = true;
         }
 
-        if let Some(last) = packets.as_slice().last() {
-            self.last_frame = Some(*last);
-        }
-
-        // Latch left/right half on physical click press so lifting a finger
-        // slightly before releasing the switch never flips VIEW <-> MENU.
-        if mode.split_click() {
-            if touchpad_clicked && !self.last_clicked {
-                self.locked_click_right = self
-                    .last_frame
-                    .and_then(|f| f.first_active().map(|pt| pt.x >= f.width / 2))
-                    .unwrap_or(false);
-            } else if !touchpad_clicked {
-                self.locked_click_right = false;
-            }
-            out.click_as_menu = touchpad_clicked && self.locked_click_right;
-        } else {
-            self.locked_click_right = false;
-        }
-        self.last_clicked = touchpad_clicked;
+        out.click_as_menu = self.click_as_menu(mode, packets, touchpad_clicked);
 
         if touchpad_clicked {
             self.pan = None;
@@ -1223,16 +1246,16 @@ pub(crate) mod tests {
         let held = step(&mut pad, (400, FINGER), PLAY);
         assert_eq!(poll(held, 649, PLAY), (LEFT, 1.0));
         assert_eq!(poll(held, 650, PLAY), (LEFT, 0.25));
-        for next in [BLOCKED, MENU, MAP, PLAY + 4] {
+        for next in [BLOCKED, MENU, MAP, PLAY + GENERATION] {
             assert_eq!(poll(held, 401, next), (LEFT, 0.25));
             assert!(step(&mut pad, (410, FINGER), next).pulse.is_none());
         }
-        step(&mut pad, (420, None), PLAY + 4);
-        step(&mut pad, (430, START.1), PLAY + 4);
-        step(&mut pad, (490, FINGER), PLAY + 4);
-        let short = step(&mut pad, (510, None), PLAY + 4);
-        assert_eq!(poll(short, 589, PLAY + 4), (LEFT | RIGHT, 0.25));
-        assert_eq!(poll(short, 590, PLAY + 4), (LEFT, 0.25));
+        step(&mut pad, (420, None), PLAY + GENERATION);
+        step(&mut pad, (430, START.1), PLAY + GENERATION);
+        step(&mut pad, (490, FINGER), PLAY + GENERATION);
+        let short = step(&mut pad, (510, None), PLAY + GENERATION);
+        assert_eq!(poll(short, 589, PLAY + GENERATION), (LEFT | RIGHT, 0.25));
+        assert_eq!(poll(short, 590, PLAY + GENERATION), (LEFT, 0.25));
         let no_touch = pad.report(&TouchPackets::default(), (false, false), start);
         assert!(!no_touch.ready && no_touch.pulse.is_none());
     }
@@ -1241,7 +1264,7 @@ pub(crate) mod tests {
     fn a_focus_loss_between_input_frames_stops_a_swipe_until_lift() {
         let _guard = swipes();
         reports(true);
-        frame(true);
+        frame(true, false);
         let mut pad = Reader::default();
         let now = Instant::now();
         let read = |pad: &mut Reader, ms, at| {
@@ -1253,7 +1276,7 @@ pub(crate) mod tests {
         assert!(short.pulse.is_some());
         block();
         assert!(read(&mut pad, 61, START.1).pulse.is_none());
-        frame(true);
+        frame(true, false);
         let mut state = PadState::default();
         assert!(!short.apply(&mut state, now + Duration::from_millis(65), context()));
         assert!(read(&mut pad, 70, START.1).pulse.is_none());
@@ -1300,6 +1323,43 @@ pub(crate) mod tests {
                 assert_eq!(poll(405, &[[finger, up], end]), 0.0);
                 assert_eq!(poll(410, &[]), 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn panel_capture_keeps_physical_clicks_and_ignores_gestures() {
+        let _guard = swipes();
+        let now = Instant::now();
+        let right = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 1400, 500)), None), false);
+        let left = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 200, 500)), None), false);
+        let lift = parse_report(Sony::DualSense, &ds_usb_report(None, None), false);
+        for create in [false, true] {
+            let mut reader = Reader::default();
+            let mut poll = |packets, click, screen| {
+                let report = reader.read(packets, (create, click), now, screen, TouchpadMode::Split);
+                assert!(report.pulse.is_none());
+                let mut pad = PadState::default();
+                if create || click {
+                    pad.buttons = crate::pad::VIEW;
+                }
+                crate::playstation::apply_report_buttons(&mut pad, None, report.split_create);
+                crate::remap::held(&pad)
+            };
+            let view = 1 << 15;
+            let also = if create { view } else { 0 };
+            let menu = 1 << 14 | also;
+            assert_eq!(poll(&left, false, PANEL), also);
+            assert_eq!(poll(&right, false, PANEL), also);
+            assert_eq!(poll(&right, true, PANEL), menu);
+            // Hold through a slide and while leaving F10.
+            assert_eq!(poll(&left, true, PANEL), menu);
+            assert_eq!(poll(&lift, true, PLAY), menu);
+            assert_eq!(poll(&lift, false, PLAY), also);
+            assert_eq!(poll(&left, true, PLAY), view);
+            assert_eq!(poll(&right, true, PANEL), view);
+            assert_eq!(poll(&lift, false, PANEL), also);
+            assert_eq!(poll(&lift, true, PANEL), view);
+            assert_eq!(poll(&right, true, BLOCKED), view);
         }
     }
 

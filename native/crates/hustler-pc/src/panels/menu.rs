@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -23,7 +24,7 @@ pub(super) enum Is {
     One { of: Vec<String>, at: usize },
     /// A key, or a button of the mouse.
     Key(String),
-    Pad { seat: Option<usize>, button: usize, value: String },
+    Pad { seat: Option<usize>, button: usize, value: String, hint: &'static str },
     /// It does something when it is told to.
     Does,
     /// An environment variable says it.
@@ -382,7 +383,11 @@ impl Menu {
         p.more(0.35);
         let y = p.more(2.9);
         let item = items.get(at);
-        p.words([MARGIN, y], [INSIDE, 2.9], item.map_or("", |i| &i.about), How::of(TEXT).wrap());
+        let about = match item {
+            Some(Item { is: Is::Pad { hint, .. }, .. }) if self.capturing() => *hint,
+            _ => item.map_or("", |i| i.about.as_str()),
+        };
+        p.words([MARGIN, y], [INSIDE, 2.9], about, How::of(TEXT).wrap());
         let y = p.more(1.5);
         let when = || item.and_then(|i| i.when).map(|when| (when.to_owned(), QUIET));
         let wrong = matches!(self.said, Some((_, Notice::Warning | Notice::Failed(_))));
@@ -541,17 +546,20 @@ mod tests {
 
     #[test]
     fn pad_capture_waits_for_confirm_and_ignores_holds_then_accepts_cancel_button() {
-        let row = item("Jump", Is::Pad { seat: Some(0), button: 2, value: "Square".into() });
+        let row = item("Jump", Is::Pad { seat: Some(0), button: 2, value: "Square".into(), hint: "Capture help" });
         let mut m = Menu::new(vec![Leaf { name: "Controller", items: vec![row] }]);
         let t = Instant::now();
         let bind = |at| Act::Pad { key: "Jump", seat: Some(0), button: 2, at };
         assert_eq!(m.resetting(), Some(bind(2)));
         assert!(m.act(Do::Enter, t).is_empty());
+        let hint = "Capture help";
+        assert!(m.page().text().contains(&hint));
         for held in [1, 5, 4, 4] {
             assert_eq!(m.capture(held, false, t), None);
             assert!(m.capturing());
         }
         assert_eq!(m.capture(6, false, t), Some(bind(1)));
+        assert!(!m.page().text().contains(&hint));
         assert!(!m.capturing());
         for (cancel, time) in [(true, t), (false, t + Duration::from_secs(5))] {
             m.act(Do::Enter, t);

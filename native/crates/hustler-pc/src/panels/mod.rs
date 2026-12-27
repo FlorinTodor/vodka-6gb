@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -295,9 +296,11 @@ fn leaves() -> Vec<Leaf> {
     use larp_game::settings::Page;
     let all = settings::shown();
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
-    let mut controls = controller::leaf();
     let status = hustler_input::edge::unavailable();
     let touch = hustler_input::touchpad::unavailable();
+    // Build the labels and capture help from the same live report status
+    // as the touch rows. The last frame can predate a reconnect.
+    let mut controls = controller::leaf(touch.is_none() && hustler_input::touchpad::split_requested());
     for option in all.iter().filter(|o| o.def.page == Page::Controller) {
         let mut row = item(option);
         use larp_game::settings::{Target, TouchOption};

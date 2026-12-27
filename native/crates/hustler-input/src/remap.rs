@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // https://git.vodka.build/skuza/vodka/pulls/19
@@ -30,14 +31,27 @@ pub(super) const BUTTONS: [(u32, bool, bool); 16] = [
 const COUNT: usize = BUTTONS.len();
 const NAMES: [&str; COUNT] = [
     "Cross / A", "Circle / B", "Square / X", "Triangle / Y", "L1 / LB", "R1 / RB", "L2 / LT", "R2 / RT", "L3 / LS",
-    "R3 / RS", "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right", "Options / Menu", "Touchpad / View",
+    "R3 / RS", "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right", "Options / Menu", "Create / Share / Touchpad / View",
 ];
 const L2: usize = 6;
 const R2: usize = 7;
 
 /// What button `at` (in the order of [`BUTTONS`]) is called.
-pub fn name(at: usize) -> &'static str {
-    NAMES.get(at).copied().unwrap_or_default()
+pub fn name(at: usize, split: bool) -> &'static str {
+    match (at, split) {
+        (14, true) => "Options / Right click / Menu",
+        (15, true) => "Create / Share / Left click / View",
+        _ => NAMES.get(at).copied().unwrap_or_default(),
+    }
+}
+
+/// Which physical clicks the controller capture will accept right now.
+pub fn capture_help(split: bool) -> &'static str {
+    if split {
+        "Create, Share or a left touchpad click binds View. A right touchpad click binds Menu."
+    } else {
+        "Create on DualSense, Share on DualShock 4 and a touchpad click all bind View."
+    }
 }
 
 /// A trigger below this is let go.
@@ -254,6 +268,18 @@ impl Remap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shared_binding_names_follow_both_halves_of_the_pad() {
+        assert_eq!(name(15, false), "Create / Share / Touchpad / View");
+        assert_eq!(name(14, false), "Options / Menu");
+        assert_eq!(name(15, true), "Create / Share / Left click / View");
+        assert_eq!(name(14, true), "Options / Right click / Menu");
+        for at in 0..14 {
+            assert_eq!(name(at, true), name(at, false));
+        }
+        assert_eq!(name(16, true), "");
+    }
 
     #[test]
     fn hold_keeps_its_action_and_a_panel_press_waits_for_release() {

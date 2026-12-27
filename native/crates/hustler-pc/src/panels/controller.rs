@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -69,13 +70,13 @@ fn target(a: &Action, (yaw, fire): (bool, bool)) -> usize {
     }
 }
 
-fn display(layout: &remap::Layout, seat: Option<usize>, button: usize) -> String {
+fn display(layout: &remap::Layout, seat: Option<usize>, button: usize, split: bool) -> String {
     let sources = |set| remap::presses(layout, set).map(|to| to == button);
     let selected = sources(seat.unwrap_or_default());
     if seat.is_none() && (1..layout.len()).any(|s| sources(s) != selected) {
         return "Varies by seat".into();
     }
-    let mut names = selected.iter().enumerate().filter(|&(_, &on)| on).map(|(i, _)| remap::name(i));
+    let mut names = selected.iter().enumerate().filter(|&(_, &on)| on).map(|(i, _)| remap::name(i, split));
     let Some(first) = names.next() else { return "Unbound".into() };
     match names.count() {
         0 => first.into(),
@@ -83,19 +84,20 @@ fn display(layout: &remap::Layout, seat: Option<usize>, button: usize) -> String
     }
 }
 
-pub(super) fn leaf() -> Leaf {
+pub(super) fn leaf(split: bool) -> Leaf {
+    let hint = remap::capture_help(split);
     let layout = controller::layout();
     let flight = mnk::aircraft_pad_layout();
     let mut items: Vec<_> = ACTIONS.iter().map(|a| {
         let button = target(a, flight);
-        let value = display(&layout, a.seat, button);
+        let value = display(&layout, a.seat, button, split);
         let unavailable = a.seat == Some(3) && a.button == 5 && flight == (true, false);
         Item {
             key: a.label,
             label: a.label,
             about: if unavailable { "Aircraft fire is unavailable with bumper yaw on this build. Turn bumper yaw off for the original controls.".into() } else { a.about.into() },
             when: Some("Gameplay only. The game's button icons stay the same."),
-            is: if unavailable { Is::Unavailable("Unavailable") } else { Is::Pad { seat: a.seat, button, value } },
+            is: if unavailable { Is::Unavailable("Unavailable") } else { Is::Pad { seat: a.seat, button, value, hint } },
         }
     }).collect();
     for (key, label, about) in [
@@ -115,6 +117,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reconnect_refreshes_both_the_button_and_its_capture_hint() {
+        let layout = [[0; 16]; 5];
+        for split in [false, true, false] {
+            assert_eq!(display(&layout, None, 14, split).contains("Right click"), split);
+            assert_eq!(display(&layout, None, 15, split).contains("Left click"), split);
+            assert_eq!(remap::capture_help(split).contains("Menu"), split);
+        }
+    }
+
+    #[test]
     fn all_actions_have_distinct_keys_and_flight_follows_the_available_routes() {
         assert_eq!(ACTIONS.len(), 42);
         for (i, action) in ACTIONS.iter().enumerate() {
@@ -127,7 +139,7 @@ mod tests {
         assert_eq!(flight((true, true)), [7, 4, 5, 0, 8, 3]);
         let mut layout = [[0; 16]; 5];
         layout[3][14] = 16;
-        assert_eq!(display(&layout, None, 14), "Varies by seat");
-        assert_eq!(display(&layout, Some(3), 14), "Unbound");
+        assert_eq!(display(&layout, None, 14, false), "Varies by seat");
+        assert_eq!(display(&layout, Some(3), 14, false), "Unbound");
     }
 }

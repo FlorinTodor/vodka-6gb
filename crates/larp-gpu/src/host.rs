@@ -4140,17 +4140,18 @@ pub(crate) fn apply_background_mode(host: &Host) {
 }
 
 /// `LARP_D3D12_BG_MODE=commit|discard`, both allowed without Developer Mode;
-/// `commit` unless told otherwise on NVIDIA cards. Their driver (621.47 and
-/// others) can fail inside its background shader compiler while DLSS frame
-/// generation presents (`nvwgf2umx.dll+0xb1722c`, `+0xfd8ab9`): with `commit`
-/// a player whose game had ended within minutes played 46 (#132, #345).
+/// nothing unless asked for. NVIDIA's 621 drivers can fail inside their
+/// background shader compiler while DLSS frame generation presents
+/// (`nvwgf2umx.dll+0xb1722c`, `+0xfd8ab9`). `commit` was the default for that
+/// in 1.1.2 Beta 3 and changed nothing: 50 % of the crash reports with frame
+/// generation were such ones, 46 % in Beta 2.
 /// `commit` tells the driver that it has measured enough and may finish its
 /// shader work, `discard` that what it measured so far no longer counts. Made
 /// in the world, at most every 10 s; the driver may measure again in between.
 pub(crate) fn background_action() {
     use std::sync::atomic::{AtomicU64, Ordering};
     static ACTION: OnceLock<Option<D3D12_MEASUREMENTS_ACTION>> = OnceLock::new();
-    let asked = || parse_bg_action(&std::env::var("LARP_D3D12_BG_MODE").unwrap_or_default(), crate::vendor::nvidia());
+    let asked = || parse_bg_action(&std::env::var("LARP_D3D12_BG_MODE").unwrap_or_default());
     let Some(action) = *ACTION.get_or_init(asked) else { return };
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     static NEXT_MS: AtomicU64 = AtomicU64::new(0);
@@ -4173,9 +4174,8 @@ pub(crate) fn background_action() {
     }
 }
 
-fn parse_bg_action(value: &str, nvidia: bool) -> Option<D3D12_MEASUREMENTS_ACTION> {
+fn parse_bg_action(value: &str) -> Option<D3D12_MEASUREMENTS_ACTION> {
     match value.trim() {
-        "" if nvidia => Some(D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS),
         "commit" => Some(D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS),
         "discard" => Some(D3D12_MEASUREMENTS_ACTION_DISCARD_PREVIOUS),
         _ => None,
@@ -4186,14 +4186,13 @@ fn parse_bg_action(value: &str, nvidia: bool) -> Option<D3D12_MEASUREMENTS_ACTIO
 fn bg_mode_only_overrides_the_driver_for_explicit_modes() {
     for value in ["", "default", "invalid"] {
         assert_eq!(parse_bg_mode(value), None);
-        assert_eq!(parse_bg_action(value, false), None);
+        assert_eq!(parse_bg_action(value), None);
     }
-    assert_eq!(parse_bg_action("", true), Some(D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS));
-    for value in ["default", "allowed", "no-work", "invalid"] {
-        assert_eq!(parse_bg_action(value, true), None);
+    for value in ["allowed", "no-work"] {
+        assert_eq!(parse_bg_action(value), None);
     }
     for (value, action) in [("commit", D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS), (" discard ", D3D12_MEASUREMENTS_ACTION_DISCARD_PREVIOUS)] {
-        assert_eq!((parse_bg_mode(value), parse_bg_action(value, false)), (None, Some(action)));
+        assert_eq!((parse_bg_mode(value), parse_bg_action(value)), (None, Some(action)));
     }
     assert_eq!(parse_bg_mode("allowed"), Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED));
     assert_eq!(parse_bg_mode("no-work"), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK));

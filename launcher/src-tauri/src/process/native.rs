@@ -19,6 +19,16 @@ pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind
     Ok(command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia))
 }
 
+/// Why this PC cannot run it, as far as the launcher knows (`nativeBlocked` in `controls.ts` says the same).
+/// The renderer itself checks the card before it prepares anything.
+pub(super) fn refused(arch: &str, os: &str) -> Option<&'static str> {
+    if arch == "rdna2" {
+        return Some("Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.");
+    }
+    let build: u32 = os.split("10.0.").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    (build < 26100).then_some("Native needs Windows 11 24H2 or newer.")
+}
+
 /// Fetches the native renderer if an update by an older launcher left it out.
 pub(super) fn ensure_there(root: &Path, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
     if root.join(FOLDER).join(EXE).is_file() {
@@ -103,6 +113,20 @@ mod tests {
             assert_eq!(Path::new(&has("LARP_DATA_DIR")), config.paths.data_dir);
             assert_eq!(Path::new(&has("VODKA_NATIVE_ROOT")), config.paths.cache_dir.join("native"));
         }
+    }
+
+    #[test]
+    fn cards_and_windows_versions_it_does_not_run_on_are_refused() {
+        let new = "Windows 11 · 10.0.26300";
+        for arch in ["turing", "ampere", "ada", "blackwell", "rdna3", "rdna4", "unknown"] {
+            assert_eq!(refused(arch, new), None, "{arch}");
+        }
+        assert!(refused("rdna2", new).unwrap().contains("RX 6000"));
+        for old in ["Windows 11 · 10.0.22631", "Windows 10 · 10.0.19045"] {
+            assert!(refused("ada", old).unwrap().contains("24H2"), "{old}");
+        }
+        assert_eq!(refused("ada", "Windows 11 · 10.0.26100"), None);
+        assert_eq!(refused("ada", "Windows 11"), None);
     }
 
     #[test]

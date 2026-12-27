@@ -232,6 +232,12 @@ impl Runner {
         let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
+        #[cfg(windows)]
+        if native::chosen(&config, kind)
+            && let Some(why) = native::refused(&hardware.arch, &hardware.os)
+        {
+            anyhow::bail!(why);
+        }
         let mut first = planned(&ctx, &config, &root, kind, false)?;
         self.check_cancelled()?;
         #[cfg(windows)]
@@ -394,6 +400,12 @@ impl Runner {
                                 )
                             {
                                 crash.details_follow();
+                            }
+                            #[cfg(windows)]
+                            if let Some(crash) = &mut crash
+                                && native::chosen(&config, kind)
+                            {
+                                crash.step_before_report(crash::NATIVE_STEP);
                             }
                             output.status.startup_error = startup_error;
                             output.status.crash = crash;

@@ -1204,6 +1204,19 @@ export function outputSize(profile: string, resolution: string, display?: Displa
   return largest ?? '1280x720'
 }
 
+/** Why this PC cannot use the native renderer, as far as the launcher knows. The renderer itself checks the card before it prepares anything. */
+export function nativeBlocked(hw?: { arch: string; os: string } | null): string {
+  if (hw?.arch === 'rdna2') return 'Native does not work on Radeon RX 6000 cards yet. The game crashes right after it starts.'
+  const build = Number(/\b10\.0\.(\d+)/.exec(hw?.os ?? '')?.[1])
+  return build && build < 26100 ? 'Native needs Windows 11 24H2 or newer.' : ''
+}
+
+/** 621.47 for 32.0.16.2147, or 0. */
+export function nvidiaDriver(version?: string): number {
+  const digits = /^\d+\.\d+\.(\d+)\.(\d+)$/.exec(version ?? '')
+  return digits ? Number((digits[1] + digits[2].padStart(4, '0')).slice(-5)) / 100 : 0
+}
+
 export function fitBadges(key: string, launch: LaunchOptions, display?: Display): string[] {
   switch (key) {
     case 'ray_reconstruction':

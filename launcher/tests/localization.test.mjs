@@ -50,8 +50,8 @@ test('Card wait, timeout and NVIDIA driver notices use the translated Play card 
     ['At one point the game waited 20 seconds or longer for the graphics card.', 'Review the PC checks in System.', 'Try one session with the Series S profile.'],
     ['The game may have timed out waiting for a frame or shader compilation.', 'Try Play again to reuse completed shaders.', 'Close memory-intensive apps.'],
     [
-      'The game crashed inside the NVIDIA driver. This address matches a fault in the background shader compiler in driver 621.47.',
-      'Try another NVIDIA driver version.',
+      'The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.',
+      'Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.',
       'Turning off frame generation may make this crash less likely.',
     ],
   ]

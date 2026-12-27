@@ -4,6 +4,7 @@
 //! disk and what the gamepads do has to stop; then the process goes at once, with all of its threads as they are: nothing of theirs is
 //! taken down, for they run until the last moment.
 use std::ffi::{c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -75,7 +76,7 @@ pub(super) fn stops(stop: fn()) {
     let _ = STOPS.set(stop);
 }
 
-// ---- The engine's side -------------------------------------------------------------------------------------------------------------------
+// The engine's side
 
 /// The engine's routine for the console's notice that a game is put aside (1) or goes on (0).
 type Routine = extern "system" fn(aside: u8, context: usize);
@@ -105,7 +106,7 @@ extern "system" fn no_longer(number: u64) {
     lock(&ROUTINES).retain(|routine| routine.0 != number);
 }
 
-// ---- The end -----------------------------------------------------------------------------------------------------------------------------
+// The end
 
 /// Ends the game: it is told, its saves go to disk, and the process ends. Returns at once; a second wish changes nothing.
 pub fn end(why: &str) {
@@ -212,7 +213,19 @@ extern "system" fn said(line: *const c_char) {
     }
 }
 
-// ---- Anew --------------------------------------------------------------------------------------------------------------------------------
+// Anew
+
+// Adapted from TrustNo1/Darner 331b94dd (GPL-3.0-or-later).
+/// Each process truncates its log at startup, so a helper needs its own file beside the game's log.
+pub(crate) fn log_beside(what: &str) -> Option<PathBuf> {
+    free_name(Path::new(&std::env::var_os("LARP_LOG_FILE")?), what)
+}
+
+fn free_name(log: &Path, what: &str) -> Option<PathBuf> {
+    let stem = log.file_stem()?.to_str()?;
+    let name = |n: u32| if n == 1 { format!("{stem}-{what}.log") } else { format!("{stem}-{what}{n}.log") };
+    (1..100).map(|n| log.with_file_name(name(n))).find(|free| !free.exists())
+}
 
 /// For the new process: a handle of the one before it, which has to be gone first.
 const AFTER: &str = "HUSTLER_AFTER";
@@ -269,6 +282,20 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5) && !*mine);
         drop(mine);
         assert!(within(Duration::from_secs(20), || ()));
+    }
+
+    #[test]
+    fn a_process_beside_this_one_has_a_log_of_its_own() {
+        let folder = std::env::temp_dir().join(format!("larp-log-beside-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let log = folder.join("play-native.log");
+        for name in ["play-native-pipelines.log", "play-native-pipelines2.log", "play-native-pipelines3.log"] {
+            let free = free_name(&log, "pipelines").unwrap();
+            assert_eq!(free, folder.join(name));
+            std::fs::write(free, "said").unwrap();
+        }
+        assert_eq!(free_name(Path::new(""), "pipelines"), None);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

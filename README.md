@@ -10,6 +10,8 @@
 >
 > **There will never be another one.** Any other website that says it is official is fake, whatever its name.
 >
+> Our community is on Fluxer: <https://fluxer.gg/cNBpxP3K>. Download the files only from the two websites above.
+>
 > The source code is also on Radicle, a network without a website of its own: `rad:z3jnQhPdrqGfy1WTBNJPwV5q1KvCt`.
 >
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
@@ -19,7 +21,7 @@ The original VODKA project has shut down. Vodka Continued goes on from its last 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
 
-**[Download](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases)** · **[Report a problem](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues)** · **[Guide to settings, HDR, mods and Linux](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/docs/vodka-guide.md)**
+**[Download](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases)** · **[Report a problem](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues)** · **[Community on Fluxer](https://fluxer.gg/cNBpxP3K)** · **[Guide to settings, HDR, mods and Linux](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/docs/vodka-guide.md)**
 
 ## Benchmark
 

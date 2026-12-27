@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Let desktop Stop cancel the first-run prompt.
 //! The first start (`docs/PC_RENDER.md`, "The first start").
 //!
 //! What is compiled before play comes from a list of what the engine creates ([`super::met`]), and nobody has one but the engine itself: it names three
@@ -71,10 +72,10 @@ pub fn before_all(places: &Places) -> Result<Then, String> {
     }
     tracing::info!("PC renderer: nobody knows yet what the engine creates here: the game opens once to say so, and is prepared behind that");
     if waiting::open_first() {
-        while waiting::wish() == Wish::Wait {
+        while waiting::wish() == Wish::Wait && !crate::start::desktop::stopped() {
             std::thread::sleep(Duration::from_millis(50));
         }
-        if waiting::wish() == Wish::End {
+        if waiting::wish() == Wish::End || crate::start::desktop::stopped() {
             waiting::over();
             return Ok(Then::Ends);
         }

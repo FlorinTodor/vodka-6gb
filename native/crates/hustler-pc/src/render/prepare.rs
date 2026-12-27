@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Forward desktop Stop to the early preparation wait.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
@@ -369,6 +370,12 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
     let (mut tried, mut shown, mut said, mut last, mut part) = (now, now && waiting::open(), false, Far::default(), 0.0_f32);
     let mut look = |far: Far| {
         last = far;
+        if early && crate::start::desktop::stopped() {
+            if shown {
+                waiting::over();
+            }
+            return false;
+        }
         if !tried && (far.work >= SEEN || began.elapsed() >= LONG) {
             tried = true;
             shown = waiting::open();
@@ -419,7 +426,7 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
         }
         Err(why) => tracing::warn!(why, "PC renderer: pipelines are not compiled before play"),
     }
-    if shown && waiting::wish() == Wish::End {
+    if (shown && waiting::wish() == Wish::End) || (early && crate::start::desktop::stopped()) {
         tracing::info!("the player closed the window before the game had begun");
         gone(0);
     }

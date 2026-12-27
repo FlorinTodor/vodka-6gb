@@ -35,6 +35,7 @@ function actionbar(): string {
       <button type="button" class="btn primary" id="launch-more" popovertarget="launch-menu" aria-label="${tx('More launch options')}" title="${tx('More launch options')}">${icons.chevron}</button>
       <div class="action-menu" popover id="launch-menu" role="group" aria-label="${tx('More launch options')}">
         <button type="button" data-process="play">${icons.play}<span id="launch-now">${tx('Play now (may stutter)')}</span></button>
+        ${state.boot?.nativePlay ? `<button type="button" data-action="native-play" id="native-play">${icons.play}${tx('Play native (Series X)')}</button>` : ''}
         <button type="button" data-action="prepare-play" id="prepare-play">${icons.shaders}${tx('Prepare & play')}</button>
         <button type="button" data-process="shaders">${icons.shaders}${tx('Prepare shaders only')}</button>
         <button type="button" data-jump-settings="game">${icons.settings}${tx('Launch options')}</button>
@@ -111,6 +112,7 @@ function statusText(): [string, string] {
 function activityText(): string {
   if (state.stopping) return t('Stopping…')
   if (state.process?.active) {
+    if (state.process.native) return t('Native game running')
     if (state.process.kind === 'profile') return t('NV Profile…')
     if (state.process.kind === 'shaders') return t('Preparing shaders')
     const start = state.telemetry.startedAt
@@ -182,6 +184,9 @@ function updateActionbar(): void {
   if (active) el('launch-menu')?.hidePopover()
   const now = el('launch-now')
   if (now) now.textContent = joining ? t('Play now') : shadersReady() ? t('Play') : t('Play now (may stutter)')
+  const native = el<HTMLButtonElement>('native-play')
+  if (native) native.disabled = !state.boot?.nativePlay || !!state.boot.platform?.importPath || blocked || active || state.modsBusy ||
+    (state.firstRunPending && state.boot.firstRun) || !!state.runtimeAuto?.active || state.pathStates.gameDir.state !== 'ok'
   el<HTMLButtonElement>('prepare-play')!.disabled = !!state.runtimeBusy || !!state.runtimeAuto?.active || blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
   el('shader-progress')!.hidden = !preparing
   el('play-after-label')!.hidden = !preparing

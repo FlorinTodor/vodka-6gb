@@ -2540,4 +2540,9 @@ export default {
   "Smooth lamp shadows": "부드러운 조명 그림자",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "레이 트레이싱 조명 그림자의 거친 가장자리를 부드럽게 합니다. FPS가 약간 줄어듭니다.",
   "Needs {0} on {1} or higher.": "{0} 설정이 {1} 이상이어야 합니다.",
+  "Play native (Series X)": "네이티브로 플레이 (Series X)",
+  "Native game running": "네이티브 게임 실행 중",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "준비된 Series X 패키지가 필요합니다. 네이티브 저장 데이터는 별도로 관리됩니다. 해상도, 메모리 할당량, 텍스처 캐시 및 수동으로 켠 GPU 진단만 적용됩니다.",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "네이티브에서 지원하지 않는 해상도입니다. 기본값 또는 1920x1080을 선택하고 다시 시도하세요.",
+  "Native play failed. Check the native play log, package and preparation.": "네이티브 실행에 실패했습니다. 네이티브 플레이 로그, 패키지 및 준비 상태를 확인하세요.",
 } satisfies Record<string, string>

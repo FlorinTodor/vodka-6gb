@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Use normal game shutdown for desktop Stop.
 // VODKA Continued, 2026-12-27. Keep the optional texture cache from blocking startup.
 // VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
@@ -10,6 +11,8 @@
 //!
 //! The order counts. What aims the engine's instructions elsewhere comes before what copies some of them; the settings before whom they concern;
 //! the card before the renderer; and last the system, which fills in what the program asks others for.
+pub(crate) mod desktop;
+
 use std::path::PathBuf;
 
 use larp_core::Config;
@@ -26,7 +29,12 @@ pub fn begin() -> usize {
     larp_core::logging::init();
     tracing::info!("the game's PC version, build {}", option_env!("HUSTLER_BUILD_ID").unwrap_or("dev"));
     let why = match std::panic::catch_unwind(set_up) {
-        Ok(Ok(Some(entry))) => return entry,
+        Ok(Ok(Some(entry))) => {
+            // Includes the interactive first-run collector. Offline compilation
+            // and package validation never return a game entry point.
+            desktop::watch();
+            return entry;
+        }
         // (It was started to do something for the game, and that is done.)
         Ok(Ok(None)) => system::gone(0),
         Ok(Err(why)) => why,
@@ -187,7 +195,11 @@ fn set_up() -> Result<Option<usize>, String> {
         tracing::warn!("the game runs already, with what is in {}: it is in front now", at.data.display());
         return Ok(None);
     }
-    if !render::only_collects() && render::before_all(&places)? == render::Then::Ends {
+    if desktop::stopped() {
+        return Ok(None);
+    }
+    // A Stop in the interactive collector must also cancel its waiting parent.
+    if !render::only_collects() && (render::before_all(&places)? == render::Then::Ends || desktop::stopped()) {
         tracing::info!("the player closed the game before it was prepared");
         return Ok(None);
     }

@@ -126,6 +126,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
+    native_play: bool,
     platform: platform::Capabilities,
     first_run: bool,
     app_version: String,
@@ -171,6 +172,8 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
     Ok(Bootstrap {
+        native_play: cfg!(windows) && std::env::current_exe().ok()
+            .and_then(|exe| native_helper(&exe)).is_some(),
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
         app_version: updater::CURRENT_VERSION.to_owned(),
@@ -479,6 +482,29 @@ fn reset_bindings(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
         |path| bindings::edit(path, &expected, None),
     ))
+}
+
+fn native_helper(launcher: &Path) -> Option<PathBuf> {
+    let helper = launcher.parent()?.join("native").join("vodka-native.exe");
+    helper.is_file().then_some(helper)
+}
+
+#[tauri::command]
+async fn play_native(app: AppHandle, state: State<'_, Launcher>, config: Config) -> Reply<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, config);
+        Err("Native play requires Windows".into())
+    }
+    #[cfg(windows)]
+    {
+        let state = state.inner().clone();
+        async_runtime::spawn_blocking(move || {
+            guarded_start(&state, Some(config), |config| {
+                reply(state.runner.start_native(app, &state.base, config))
+            })
+        }).await.map_err(|e| e.to_string())?
+    }
 }
 
 #[tauri::command]
@@ -1108,6 +1134,7 @@ fn main() {
             save_bindings,
             reset_bindings,
             start_process,
+            play_native,
             stop_process,
             benchmark_history,
             open_benchmark_run,

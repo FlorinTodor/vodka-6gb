@@ -2340,4 +2340,9 @@ export default {
   "Smooth lamp shadows": "Yumuşak lamba gölgeleri",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "Işın izlemeli lamba gölgelerinin grenli kenarlarını yumuşatır. Birkaç FPS düşürür.",
   "Needs {0} on {1} or higher.": "{0} ayarının {1} veya üzeri olması gerekir.",
+  "Play native (Series X)": "Yerel modda oyna (Series X)",
+  "Native game running": "Oyun yerel modda çalışıyor",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "Hazırlanmış bir Series X paketi gerekir. Yerel modun kayıtları ayrıdır. Yalnızca çözünürlük, bellek sınırları, doku önbelleği ve elle etkinleştirilen GPU tanılaması aktarılır.",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Yerel mod bu çözünürlüğü desteklemiyor. Varsayılan veya 1920x1080 seçip yeniden deneyin.",
+  "Native play failed. Check the native play log, package and preparation.": "Yerel mod başarısız oldu. Yerel oyun günlüğünü, paketi ve hazırlığı kontrol edin.",
 } satisfies Record<string, string>

@@ -2565,4 +2565,9 @@ export default {
   "Smooth lamp shadows": "平滑燈光陰影",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "柔化光線追蹤燈光陰影的顆粒狀邊緣。會損失少量 FPS。",
   "Needs {0} on {1} or higher.": "需要將「{0}」設為「{1}」或更高。",
+  "Play native (Series X)": "以原生模式遊玩 (Series X)",
+  "Native game running": "原生遊戲執行中",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "需要已準備好的 Series X 套件。原生模式會分開存檔。僅沿用解析度、記憶體預算、材質快取和手動啟用的 GPU 診斷設定。",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "原生模式不支援此解析度。請選擇預設值或 1920x1080 後再試。",
+  "Native play failed. Check the native play log, package and preparation.": "原生模式執行失敗。請檢查原生遊戲記錄、套件和準備狀態。",
 } satisfies Record<string, string>

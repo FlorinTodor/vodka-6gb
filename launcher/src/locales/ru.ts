@@ -2573,4 +2573,9 @@ export default {
   "Smooth lamp shadows": "Мягкие тени от ламп",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "Смягчает зернистые края теней от ламп с трассировкой лучей. Снижает FPS на несколько кадров.",
   "Needs {0} on {1} or higher.": "Требуется: {0} — {1} или выше.",
+  "Play native (Series X)": "Играть в нативном режиме (Series X)",
+  "Native game running": "Игра запущена в нативном режиме",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "Нужен подготовленный пакет Series X. Сохранения нативного режима хранятся отдельно. Переносятся только разрешение, лимиты памяти, кэш текстур и включённая вручную диагностика GPU.",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Разрешение не поддерживается в нативном режиме. Выберите значение по умолчанию или 1920x1080 и повторите попытку.",
+  "Native play failed. Check the native play log, package and preparation.": "Ошибка нативного режима. Проверьте журнал нативной игры, пакет и его подготовку.",
 } satisfies Record<string, string>

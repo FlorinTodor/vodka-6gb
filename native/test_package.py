@@ -108,6 +108,7 @@ assert "LARP_PC_RENDER_SWAP" not in os.environ
 assert "LARP_CONSOLE" not in os.environ
 assert "HUSTLER_AFTER" not in os.environ
 playing = action == "-skipToIIS" and "VODKA_NATIVE_VALIDATE" not in os.environ
+assert os.environ.get("VODKA_NATIVE_DESKTOP_STOP") == (os.environ.get("EXPECT_STOP") if playing else None)
 assert os.environ.get("LARP_D3D12_DRED") == (os.environ.get("EXPECT_DRED") if playing else None)
 cache = os.environ.get("EXPECT_CACHE_GB", "15") if playing else "15"
 assert os.environ.get("LARP_DSTORAGE_CACHE_GB") == (cache if action == "-skipToIIS" else None)
@@ -186,7 +187,7 @@ class Launch(unittest.TestCase):
                     env=dict(os.environ, LOCALAPPDATA=str(base), LARP_PC_RENDER_SWAP="leak",
                              HUSTLER_AFTER="leak", LARP_D3D12_DRED="leak", LARP_PC_DLSS="1", LARP_PC_STREAMLINE="1",
                              LARP_DSTORAGE_CACHE_GB="9999", LARP_CARD_BUDGET_MB="9999", LARP_STREAM_BUDGET_MB="9999",
-                             VODKA_NATIVE_ALLOW_PROFILE="1", **env),
+                             VODKA_NATIVE_ALLOW_PROFILE="1", VODKA_NATIVE_DESKTOP_STOP="leak", **env),
                     capture_output=True, text=True, timeout=20,
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
@@ -263,7 +264,8 @@ class Launch(unittest.TestCase):
                     self.assertEqual(preview.count("Native Series X resolution: 2560x1440"), 1)
                     self.assertIn("texture disk cache: off", preview)
                     self.assertIn(f"{details}: full", preview)
-                    run("play", *profile, EXPECT_DRED="1", EXPECT_CACHE_GB="0",
+                    stop = "0123456789abcdef" * 2
+                    run("play", *profile, "--desktop-stop", stop, EXPECT_STOP=stop, EXPECT_DRED="1", EXPECT_CACHE_GB="0",
                         EXPECT_CARD_MB="4096", EXPECT_STREAM_MB="1536")
                     run("play", "--resolution", "auto", *profile, "--dred", "off",
                         EXPECT_CACHE_GB="0", EXPECT_CARD_MB="4096", EXPECT_STREAM_MB="1536")

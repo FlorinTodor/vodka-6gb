@@ -2565,4 +2565,9 @@ export default {
   "Smooth lamp shadows": "Ombres de lampes adoucies",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "Adoucit les bords granuleux des ombres de lampes en ray tracing. Coûte quelques FPS.",
   "Needs {0} on {1} or higher.": "Nécessite {0} sur {1} ou plus.",
+  "Play native (Series X)": "Jouer en mode natif (Series X)",
+  "Native game running": "Jeu en mode natif",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "Nécessite un paquet Series X préparé. Les sauvegardes natives sont séparées. Seuls la résolution, les budgets mémoire, le cache des textures et le diagnostic GPU manuel sont repris.",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "Résolution incompatible avec le mode natif. Choisissez Par défaut ou 1920x1080 et réessayez.",
+  "Native play failed. Check the native play log, package and preparation.": "Échec du mode natif. Vérifiez le journal du jeu natif, le paquet et sa préparation.",
 } satisfies Record<string, string>

@@ -578,6 +578,22 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
   if (wasActive !== state.process.active) renderPane('Mods')
+  if (payload.native) {
+    // Native owns its saves, telemetry and logs. Leave the regular run history alone.
+    if (wasActive !== payload.active) {
+      renderPane('Benchmark')
+      if (state.firstRunPending) renderPane('Play')
+    }
+    if (!payload.active) {
+      state.stopping = false
+      state.runtimeAuto?.settled()
+      if (payload.failed) setNotice(payload.message === 'resolution'
+        ? t('Unsupported native resolution. Select Default or 1920x1080 and retry.')
+        : t('Native play failed. Check the native play log, package and preparation.'), true)
+    }
+    updateChrome()
+    return
+  }
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
     if (state.process.kind === 'shaders') beginPreparation()

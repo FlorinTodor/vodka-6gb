@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Pass the desktop stop event to native play alone.
 // VODKA Continued, 2026-12-27. Keep the play lock through native restarts.
 // VODKA Continued, 2026-12-27. Read selected launch values from an explicit desktop configuration.
 // VODKA Continued, 2026-12-27. Accept the DirectStorage texture cache limit for native play.
@@ -49,6 +50,7 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    desktop_stop: Option<String>,
     dred: Option<&'static str>,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
@@ -300,6 +302,7 @@ impl Session {
         let mut profile = false;
         let mut skip_nvidia = false;
         let mut warmup = false;
+        let mut desktop_stop = None;
         let mut dred = None;
         let mut card_budget = None;
         let mut stream_budget = None;
@@ -308,6 +311,13 @@ impl Session {
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
+                "--desktop-stop" if action == Action::Play && desktop_stop.is_none() => {
+                    let id = args.next().ok_or(USAGE)?;
+                    if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(USAGE.into());
+                    }
+                    desktop_stop = Some(id.to_owned());
+                }
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--launcher-config" if config.is_none() && action != Action::Prepare => {
@@ -386,6 +396,7 @@ impl Session {
             skip_nvidia,
             profile,
             warmup,
+            desktop_stop,
             dred,
             card_budget,
             stream_budget,
@@ -426,6 +437,9 @@ impl Session {
             .arg("-skipToIIS");
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+        }
+        if let Some(id) = self.desktop_stop.as_ref().filter(|_| !check) {
+            cmd.env("VODKA_NATIVE_DESKTOP_STOP", id);
         }
         if self.warmup && !check {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");

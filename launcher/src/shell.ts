@@ -9,6 +9,7 @@ import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, menuOpener, 
 import { icons, pathsReady } from './controls'
 import { refreshDisplays } from './displays'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
+import { confirmAction } from './confirm'
 import { openReport } from './reports'
 import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
@@ -155,7 +156,7 @@ function getTopbarSubtitle(tab: Tab = 'Settings'): string {
     case 'Settings':
       // Launcher writes load at startup; only the in-game F10 menu applies changes live.
       if (state.process?.active && state.process.kind === 'play') {
-        return t('Changes here apply the next time you start the game. Press F10 in game to change settings now.').replace('F10', (state.values?.menu_key ?? 'f10').toUpperCase())
+        return playHeading()[1]
       }
       return state.settingsTab === 'advanced' && !state.search && !state.changedOnly
         ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
@@ -221,7 +222,7 @@ function updateChrome(): void {
   updateSystemBadge()
   markPlace()
   const nextLaunch = el('next-launch')
-  if (nextLaunch) nextLaunch.hidden = !state.process?.active || state.process.kind !== 'play'
+  if (nextLaunch) nextLaunch.hidden = !state.process?.active || state.process.kind !== 'play' || !!state.process.native
   updateShaderDrawer()
 
   const consoleDot = el('nav-dot-console')
@@ -766,6 +767,39 @@ async function closeAfterSaving(): Promise<void> {
   }
 }
 
+async function launchNative(): Promise<void> {
+  const revision = state.updateRevision
+  const profile = state.config.activeProfile
+  const game = state.config.paths.gameDir
+  // A saved installation can be back in setup solely to repair the regular core.
+  const available = () => state.boot?.nativePlay && !state.boot.platform?.importPath &&
+    !(state.firstRunPending && state.boot.firstRun) && !state.pendingPaths?.size &&
+    !state.runtimeAuto?.active && !state.runtimeBusy && !state.setupBusy && !state.modsBusy &&
+    !state.process?.active && !state.benchmarkActive && !state.stopping && !state.editingProfile &&
+    !state.updateInstalling && revision === state.updateRevision && state.pathStates.gameDir.state === 'ok' &&
+    profile === state.config.activeProfile && game === state.config.paths.gameDir
+  // Blur checks the new game folder before it enters the config queue.
+  if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return
+  if (!available() || profileEditBlocked()) return
+  const detail = t('Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.')
+  if (!await confirmAction(t('Play native (Series X)'), `<p><bdi>${esc(profile)}</bdi></p><p>${esc(detail)}</p>`, t('Play'))) return
+  if (!available() || profileEditBlocked()) return
+  state.starting = true
+  updateChrome()
+  try {
+    await flushPendingWrites()
+    if (!available()) return
+    setNotice()
+    await invoke<void>('play_native', { config: state.config })
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    state.starting = false
+    updateChrome()
+    state.runtimeAuto?.settled()
+  }
+}
+
 async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   if (name === 'manage-profiles') {
     selectTab('Settings')
@@ -819,6 +853,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'notice-open-graphics':
       selectSettingsSection('graphics', selectTab)
+      break
+    case 'native-play':
+      await launchNative()
       break
     case 'prepare-play':
       if (!state.ready || isBusyProcess()) return

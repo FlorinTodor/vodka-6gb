@@ -40,6 +40,37 @@ impl Drop for Folder {
 }
 
 #[test]
+fn desktop_stop_is_one_play_only() {
+    let dir = Folder::new("desktop");
+    let flag = "--desktop-stop";
+    let id = "0123456789abcdef0123456789abcdef";
+    for action in ["plan", "prepare"] {
+        assert!(dir.session(action, &[flag, id]).is_err());
+    }
+    for options in [
+        &[flag][..],
+        &[flag, "bad"],
+        &[flag, "z123456789abcdef0123456789abcdef"],
+        &[flag, id, flag, id],
+    ] {
+        assert!(dir.session("play", options).is_err());
+    }
+    let key = OsStr::new("VODKA_NATIVE_DESKTOP_STOP");
+    let event = |args: &[&str], check| {
+        dir.session("play", args)
+            .unwrap()
+            .runtime(&dir.0, check)
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    assert!(isolated(key));
+    assert_eq!(event(&[], false), None);
+    assert_eq!(event(&[flag, id], true), None);
+    assert_eq!(event(&[flag, id], false), Some(id.into()));
+}
+
+#[test]
 fn no_implicit_download_or_launch() {
     let dir = Folder::new("flags");
     assert!(dir.session("default", &[]).is_err());

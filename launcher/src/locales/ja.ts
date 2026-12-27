@@ -2488,4 +2488,9 @@ export default {
   "Smooth lamp shadows": "ランプの影を滑らかに",
   "Softens the grainy edges of ray-traced lamp shadows. Costs some FPS.": "レイトレーシングによるランプの影のざらついた縁を滑らかにします。FPS が少し下がります。",
   "Needs {0} on {1} or higher.": "{0}を「{1}」以上にする必要があります。",
+  "Play native (Series X)": "ネイティブでプレイ (Series X)",
+  "Native game running": "ネイティブで実行中",
+  "Requires a prepared Series X package. Native saves are separate. Only resolution, memory budgets, texture cache and manual GPU diagnostics carry over.": "準備済みの Series X パッケージが必要です。セーブデータは別に保存されます。引き継ぐのは解像度、メモリ割り当て、テクスチャキャッシュ、手動で有効にした GPU 診断のみです。",
+  "Unsupported native resolution. Select Default or 1920x1080 and retry.": "ネイティブで未対応の解像度です。デフォルトまたは 1920x1080 を選んで再試行してください。",
+  "Native play failed. Check the native play log, package and preparation.": "ネイティブでの実行に失敗しました。プレイログ、パッケージ、準備状況を確認してください。",
 } satisfies Record<string, string>

@@ -88,6 +88,8 @@ pub struct Line {
 
 #[derive(Default)]
 struct Active {
+    #[cfg(windows)]
+    native_stop: Option<std::os::windows::io::OwnedHandle>,
     kind: Option<Kind>,
     cancelled: bool,
 }

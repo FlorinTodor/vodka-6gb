@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(windows)]
+mod native;
+
 // umu probes our Wine Z: argument as a Unix path. Keep passing that argument
 // for GE's stdout and exit status. Only clarify the exact probe for the
 // verified core, without claiming that the guest has actually started.
@@ -151,6 +154,8 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         *active = Active {
+            #[cfg(windows)]
+            native_stop: None,
             kind: Some(kind),
             cancelled: false,
         };
@@ -169,6 +174,10 @@ impl Runner {
     pub fn stop(&self) -> Result<()> {
         let mut active = self.active.lock().unwrap();
         if active.kind.is_some() {
+            #[cfg(windows)]
+            if let Some(event) = &active.native_stop {
+                native::signal(event)?;
+            }
             active.cancelled = true;
         }
         Ok(())

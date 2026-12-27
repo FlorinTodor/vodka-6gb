@@ -446,6 +446,67 @@ pub struct CopyBack {
 /// A direct call in title code: where it is and its five bytes.
 pub use crate::mips::CallSite;
 
+/// GPU slab size globals, frame layout inputs and the shared GPU pool count lookup.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordPools {
+    pub gpu_slabs_init: Function,
+    pub r3_slab_size: usize,
+    pub r4_slab_size: usize,
+    pub frameheap_layout_init: Function,
+    pub record48_count_offset: usize,
+    pub material_kib_offset: usize,
+    pub r3_frame_kib_offset: usize,
+    pub r3_slice_base: usize,
+    pub r3_slice_capacity: usize,
+    pub gpu_heap_base: usize,
+    pub gpupool_count_lookup: Function,
+    /// The 32-byte GPU records (hash 0x037D22C8).
+    pub record32_pool_index: u32,
+}
+
+/// The element allocator, its empty return and the header behind the pool global.
+#[derive(Debug, Clone, Copy)]
+pub struct PoolFull {
+    pub take: Function,
+    pub trap: Load,
+    pub pool: usize,
+    pub storage_at: usize,
+    pub count_at: usize,
+    pub in_use_at: usize,
+    pub head_at: usize,
+    pub empty: u32,
+}
+
+/// The room of the record pool ([`RecordPool`]): where the title keeps its
+/// extent, laid out once behind the frame heaps of one memory region.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordRoom {
+    /// The call of the function that lays the frame heaps out; the pool is
+    /// made from the extent after it returns.
+    pub laid_out: CallSite,
+    /// Offsets in the image: the records' address (u64) and their size in
+    /// bytes (u32).
+    pub records: usize,
+    pub bytes: usize,
+    /// The region's address and its size in bytes (u64 each). The records
+    /// are the last thing the title puts in it.
+    pub region: usize,
+    pub region_size: usize,
+    /// A record's size, and the most records the title's code is safe with:
+    /// the list of those given back in a frame (image+0x8F71F50, filled by
+    /// title+0xB4480) has this many places and no check. The pool itself
+    /// could have 131,071.
+    pub record: usize,
+    pub most: usize,
+    /// In the pool's allocator, behind its lock: `mov [rsi],eax` (the
+    /// record's index, to the caller) and `mov rax,rdi` (its address). With
+    /// no record left rdi is null here, and the record is written next.
+    pub taken: Function,
+    /// The index (u32) of the record that stands for none: made first, what
+    /// a set is created with, never given back.
+    pub none: usize,
+}
+
 /// The rain collision volume's height range, read by the height map's
 /// build after the next tick may have rewritten it
 /// (`larp_hle::rainrange`): where the layer copies it and the two reads
@@ -1304,6 +1365,9 @@ pub struct Hooks {
     pub mip_counts: Option<MipCounts>,
     pub video_planes: Option<VideoPlanes>,
     pub heap_events: Option<HeapEvents>,
+    pub record_pools: Option<RecordPools>,
+    pub pool_full: Option<PoolFull>,
+    pub record_room: Option<RecordRoom>,
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
@@ -2068,6 +2132,61 @@ const HOOKS: &[Hooks] = &[Hooks {
         draw_record_at: 0x60,
         draw_record: 92,
     }),
+    record_pools: Some(RecordPools {
+        gpu_slabs_init: Function {
+            rva: 0x5C5_FF00,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40],
+            rip_relative: &[],
+        },
+        r3_slab_size: 0xA94_3918,
+        r4_slab_size: 0xA94_3920,
+        frameheap_layout_init: Function {
+            rva: 0x0CC_8170,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        record48_count_offset: 0x18,
+        material_kib_offset: 0x1C,
+        r3_frame_kib_offset: 0x10,
+        r3_slice_base: 0x77A_EB08,
+        r3_slice_capacity: 0x77A_EB18,
+        gpu_heap_base: 0x75D_F140,
+        gpupool_count_lookup: Function {
+            rva: 0x50C_EF10,
+            entry: &[0x48, 0x8B, 0x05, 0xD9, 0xFF, 0xAE, 0x05],
+            rip_relative: &[3],
+        },
+        record32_pool_index: 9,
+    }),
+    pool_full: Some(PoolFull {
+        take: Function {
+            rva: 0xC3_2580,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        trap: Load {
+            rva: 0xC3_263B,
+            old: &[0x31, 0xFF, 0xE9, 0xA6, 0x00, 0x00, 0x00, 0xCC, 0x31, 0xFF],
+            new: &[0x31, 0xFF, 0xE9, 0xA6, 0x00, 0x00, 0x00, 0xEB, 0xF7, 0xCC],
+        },
+        pool: 0xA9E_C960,
+        storage_at: 0x0,
+        count_at: 0xC,
+        in_use_at: 0x10,
+        head_at: 0x20,
+        empty: 0x1_FFFE,
+    }),
+    record_room: Some(RecordRoom {
+        laid_out: CallSite { rva: 0xCB_A720, bytes: [0xE8, 0x4B, 0xDA, 0x00, 0x00] },
+        records: 0x77A_E2F8,
+        bytes: 0x77A_E300,
+        region: 0x77A_EB08,
+        region_size: 0x77A_EB18,
+        record: 48,
+        most: 40_000,
+        taken: Function { rva: 0x4F3_FC06, entry: &[0x89, 0x06, 0x48, 0x89, 0xF8], rip_relative: &[] },
+        none: 0x6BA_7C30,
+    }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
         prepare: Function { rva: 0x200_E050, entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38], rip_relative: &[] },
@@ -2426,6 +2545,43 @@ pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_hooks_match_the_record_region_and_empty_return() {
+        let h = retail();
+        assert!(hooks(&h.blake3[..63]).is_none());
+        let room = h.record_room.unwrap();
+        let r = h.record_pools.unwrap();
+        assert_eq!((r.r3_slice_base, r.r3_slice_capacity), (room.region, room.region_size));
+        assert_eq!(r.r4_slab_size, r.r3_slab_size + 8);
+        assert_eq!(r.frameheap_layout_init.rva, 0xCC_8170);
+        assert_eq!(r.record32_pool_index, 9);
+        assert_eq!(r.gpupool_count_lookup.rip_relative, &[3]);
+        assert_eq!(r.gpupool_count_lookup.entry.len(), 7);
+        let trap = h.pool_full.unwrap().trap;
+        assert_eq!(trap.rva + 7, 0xC3_2642);
+        assert_eq!(trap.old[7], 0xCC);
+        assert_eq!(trap.old[..7], trap.new[..7]);
+        assert_eq!(&trap.new[7..], &[0xEB, 0xF7, 0xCC]); // jmp back nine bytes to xor edi,edi
+    }
+
+    #[test]
+    fn record_room_names_the_frame_heaps_layout() {
+        let hash = retail().blake3;
+        assert!(hooks(&hash[..63]).and_then(|h| h.record_room).is_none());
+        let table = hooks(hash).unwrap();
+        let room = table.record_room.unwrap();
+        let events = table.heap_events.unwrap();
+        assert_eq!(room.record, events.record_pool.record);
+        assert!(events.record_rebuild.rva + events.record_rebuild.entry.len() <= room.taken.rva);
+        let [op, rel @ ..] = room.laid_out.bytes;
+        assert_eq!(op, 0xE8);
+        assert_eq!((room.laid_out.rva + 5).checked_add_signed(i32::from_le_bytes(rel) as isize), Some(0xCC_8170));
+        // All records given back in one frame fit their list: a count and 40,000 places (0x27108 bytes a frame).
+        assert_eq!(8 + room.most * 4, 0x2_7108);
+        // And an index has 17 bits, all of them set is the end of the free list.
+        assert!(room.most < 0x1_FFFF);
+    }
 
     #[test]
     fn weather_hook_table_is_consistent() {

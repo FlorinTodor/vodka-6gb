@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. The shader that stays is adapted from Darner aa6a3bd0 by TrustNo1 (GPL-3.0-or-later).
 //! The small changes: one function, one jump, one number each.
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
@@ -94,6 +95,28 @@ mod probes {
     pub(super) const GETS: [u8; 7] = [0x41, 0xBF, 32, 0, 0, 0, 0x90];
 }
 
+/// When a setting changes that its pictures depend on, the engine makes what it draws with anew. One of its shaders (the pointer at +0x84dca20) it frees
+/// at once and makes another. But every frame takes that pointer along when it is put together (+0x7b50da), and other threads record it later: a frame on
+/// its way at that moment draws with memory that belongs to somebody else by then, a crash at +0x5387667. So the old one stays: some kilobytes for every
+/// such change, and nothing in play.
+mod shared_shader {
+    /// The call that empties it, and the one that gives its 64 bytes back.
+    pub(super) const FREED: usize = 0x0328_F9A1;
+    pub(super) const HAS: [u8; 21] = [
+        0x48, 0x89, 0xF1, // mov rcx, rsi
+        0xE8, 0x87, 0x06, 0xD2, 0x01, // call +0x4fb0030
+        0xBA, 0x40, 0, 0, 0, // mov edx, 40h
+        0x48, 0x89, 0xF1, // mov rcx, rsi
+        0xE8, 0x7A, 0xC7, 0xB0, 0x01, // call +0x4d9c130
+    ];
+    /// Past both calls, to where the pointer is set to nothing.
+    pub(super) const GETS: [u8; 21] = {
+        let mut to = HAS;
+        (to[0], to[1], to[2]) = (0xEB, HAS.len() as u8 - 2, 0x90);
+        to
+    };
+}
+
 /// # Safety
 /// See [`super::install`].
 pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), String> {
@@ -118,6 +141,7 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
         super::change(base, turn.rva, turn.old, turn.new, "the camera's turn")?;
         reflections(base)?;
         super::change(base, probes::LIMIT_READ, &probes::HAS, &probes::GETS, "how far apart the light's probes are")?;
+        super::change(base, shared_shader::FREED, &shared_shader::HAS, &shared_shader::GETS, "a shader that is drawn with")?;
     }
     if !crate::settings::screen_effect_kept(ScreenEffect::AimVignette) {
         // The dark edges when the player aims or moves fast: both jumps around them are always taken. (Found by TrustNo1 and ZiZc3: Darner, GPL-3.0.)
@@ -173,6 +197,13 @@ mod tests {
         image[row(3, 0x90)] ^= 1;
         // SAFETY: as above.
         assert!(unsafe { reflections(base) }.is_err());
+    }
+
+    #[test]
+    fn a_shader_frames_still_draw_with_is_not_freed() {
+        use shared_shader::{GETS, HAS};
+        assert_eq!((GETS[0], 2 + usize::from(GETS[1])), (0xEB, HAS.len()), "the jump ends behind both calls");
+        assert_eq!(GETS[3..], HAS[3..]);
     }
 
     #[test]

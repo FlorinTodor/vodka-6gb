@@ -36,6 +36,7 @@ pub enum Target {
     /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
+    FrameWarpReach,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -111,6 +112,7 @@ impl Target {
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
+            Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -134,6 +136,7 @@ impl Target {
             Target::UpscalerScale
             | Target::Reflex
             | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
@@ -341,7 +344,7 @@ pub struct Setting {
 impl Setting {
     /// Parsed and preserved in settings.ini, never listed by either settings UI.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp)
+        matches!(self.target, Target::FrameWarp | Target::FrameWarpReach)
     }
 
 
@@ -650,11 +653,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp (Experimental)",
-        about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/ or streamline/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
+        about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
         target: Target::FrameWarp,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
+        when: When::Start("the input and renderer hooks are installed at startup"),
         env: None,
+    },
+    Setting {
+        key: "frame_warp_reach",
+        page: Page::Picture,
+        label: "Frame Warp reach",
+        about: "Degrees Frame Warp may turn a frame (less in 3rd person, vehicles, low FPS). Above 1.9 leaves NGX's cleanest kernel: more edge smear.",
+        target: Target::FrameWarpReach,
+        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP_MAX_DEG"),
     },
     Setting {
         key: "texture_detail",

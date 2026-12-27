@@ -1,16 +1,16 @@
 //! What frame generation ([`super::streamline`]) has to know of each of the engine's frames, from its upscaler's call to its present.
 //!
 //! The call comes on a thread that records, the present on the one that feeds the queues, and the next frame is recorded meanwhile. So copies of
-//! depth and motion are made where the upscaler is called ([`copies`]), they wait with the number of the list they are made in ([`recorded`])
+//! depth and motion are made where the upscaler is called ([`copies`]), they travel with the list that recorded them ([`recorded`])
 //! until that goes to the card ([`went`]), and the present takes them ([`present`]). (As in larp-dilih 1.2.2, whose code much of this is: GPL-3.0.)
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 
-use super::streamline;
+use super::{streamline, framewarp};
 use crate::d3d::err;
 
 const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -52,7 +52,7 @@ pub(super) unsafe fn turn(list: &ID3D12GraphicsCommandList7, texture: &ID3D12Res
     unsafe { list.ResourceBarrier(&[barrier]) };
 }
 
-fn texture(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource, String> {
+pub(super) fn texture(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource, String> {
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: a plain creation.
@@ -65,13 +65,12 @@ pub(super) struct Copies {
     depth: ID3D12Resource,
     motion: ID3D12Resource,
     of: [(u64, u32, i32); 2],
+    pub(super) resolve: std::sync::OnceLock<super::dlss::resolve::Pass>,
 }
 
-struct Sets {
-    all: Vec<Arc<Copies>>,
-    next: usize,
-}
-static SETS_MADE: Mutex<Sets> = Mutex::new(Sets { all: Vec::new(), next: 0 });
+// Only the pool's reference remains once both the producer and presentation
+// fences have passed. A recorded but unsubmitted list owns its lease too.
+static SETS_MADE: Mutex<Vec<Arc<Copies>>> = Mutex::new(Vec::new());
 
 /// What the upscaler's call says of a frame.
 #[derive(Clone, Copy)]
@@ -90,18 +89,50 @@ pub(super) struct Said {
 
 /// A frame, from its upscaler's call to its present.
 pub(super) struct Inputs {
-    copies: Arc<Copies>,
+    pub(super) copies: Arc<Copies>,
     said: Said,
-    camera: Option<Camera>,
+    view: Option<View>,
+    consumed: framewarp::ConsumedInput,
 }
 
-static PENDING: Mutex<Vec<(u64, Inputs)>> = Mutex::new(Vec::new());
-static ANY: AtomicBool = AtomicBool::new(false);
+impl Inputs {
+    pub(super) fn warp(&self) -> Option<framewarp::WarpFrameInputs> {
+        let s = self.said;
+        let (width, height, _) = self.copies.of[0];
+        if s.render.contains(&0) || u64::from(s.render[0]) > width || s.render[1] > height {
+            return None;
+        }
+        Some(framewarp::WarpFrameInputs {
+            view: self.view?,
+            consumed: self.consumed,
+            depth: self.copies.depth.clone(),
+            depth_size: s.render,
+            depth_inverted: s.depth_inverted,
+            reset: s.reset,
+            scale: [0, 1].map(|i| if s.motion_scale[i] == 0.0 { 1.0 } else { s.motion_scale[i] / s.motion_size[i].max(1) as f32 }),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(super) fn synthetic(depth: &ID3D12Resource, size: [u32; 2], view: View, consumed: framewarp::ConsumedInput) -> Inputs {
+    // No generation in the hidden-window test. Only the depth is sampled.
+    let copies = Arc::new(Copies {
+        depth: depth.clone(), motion: depth.clone(), resolve: Default::default(),
+        of: [(size[0].into(), size[1], 41); 2],
+    });
+    let said = Said {
+        render: size, motion_size: size, motion_scale: [1.0; 2], jitter: [0.0; 2], reset: false,
+        planes: [view.near, view.far], fov: view.fov, depth_inverted: true, motion_jittered: false,
+    };
+    Inputs { copies, said, view: Some(view), consumed }
+}
+
 static WENT: Mutex<Option<Inputs>> = Mutex::new(None);
-/// Frames with nothing of this at their present; with it but without a camera; lists that never went.
+/// Frames with nothing of this at their present; with it but without a camera.
 static WITHOUT: AtomicU64 = AtomicU64::new(0);
 static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
-static LOST: AtomicU64 = AtomicU64::new(0);
+
 
 /// Records copies of depth and motion.
 ///
@@ -114,11 +145,10 @@ pub(super) unsafe fn copies(list: &ID3D12GraphicsCommandList7, depth: &ID3D12Res
     let of = descs.each_ref().map(|d| (d.Width, d.Height, d.Format.0));
     let set = {
         let mut sets = held(&SETS_MADE);
-        if sets.all.first().is_some_and(|c| c.of != of) {
-            // (Who still has one keeps it.)
-            (sets.all, sets.next) = (Vec::new(), 0);
-        }
-        if sets.all.len() < SETS {
+        sets.retain(|c| c.of == of);
+        if let Some(idle) = sets.iter().find(|c| Arc::strong_count(c) == 1) {
+            idle.clone()
+        } else {
             let like = |mut desc: D3D12_RESOURCE_DESC| {
                 desc.Alignment = 0;
                 desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -126,13 +156,11 @@ pub(super) unsafe fn copies(list: &ID3D12GraphicsCommandList7, depth: &ID3D12Res
                 desc
             };
             let [d, m] = descs.map(like);
-            sets.all.push(Arc::new(Copies { depth: texture(device, &d, REST)?, motion: texture(device, &m, REST)?, of }));
-            sets.next = 0;
-            sets.all.last().cloned().ok_or("just made")?
-        } else {
-            let at = sets.next % SETS;
-            sets.next = at + 1;
-            sets.all[at].clone()
+            let made = Arc::new(Copies {
+                depth: texture(device, &d, REST)?, motion: texture(device, &m, REST)?, of, resolve: Default::default(),
+            });
+            sets.push(made.clone());
+            made
         }
     };
     // SAFETY: the caller's; ours are at rest between lists.
@@ -146,32 +174,26 @@ pub(super) unsafe fn copies(list: &ID3D12GraphicsCommandList7, depth: &ID3D12Res
     Ok(set)
 }
 
-/// They were recorded into the list of this number, on the thread that draws the frame.
-pub(super) fn recorded(list: u64, copies: Arc<Copies>, said: Said) {
-    let inputs = Inputs { copies, said, camera: camera() };
-    let mut pending = held(&PENDING);
-    if pending.len() >= 8 {
-        pending.remove(0);
-        LOST.fetch_add(1, Relaxed);
+/// Latch camera and consumed look together on the recording thread.
+pub(super) fn recorded(copies: Arc<Copies>, said: Said) -> Box<Inputs> {
+    let consumed = framewarp::snapshot_consumed();
+    let view = camera().and_then(|c| View::of(&c, said.planes, said.fov, said.depth_inverted));
+    // The recording thread can already be a frame ahead. Only a validated
+    // camera with a newer compatible watermark can supply a residual.
+    if framewarp::wants_inputs() {
+        framewarp::publish_view(view.filter(|_| !said.reset), consumed);
     }
-    pending.push((list, inputs));
-    ANY.store(true, Relaxed);
+    Box::new(Inputs { copies, said, view, consumed })
 }
 
-/// The list of this number goes to the card, on the thread that presents.
-pub(super) fn went(list: u64) {
-    if !ANY.load(Relaxed) {
-        return;
-    }
-    let mut pending = held(&PENDING);
-    if let Some(i) = pending.iter().position(|(n, _)| *n == list) {
-        let (_, mut inputs) = pending.remove(i);
-        let mut went = held(&WENT);
-        // (A frame that was never shown: that it began anew still counts.)
-        inputs.said.reset |= went.as_ref().is_some_and(|before| before.said.reset);
-        *went = Some(inputs);
-        ANY.store(!pending.is_empty(), Relaxed);
-    }
+/// Only submitted lists supply presentation inputs. Keep a producer lease until the
+/// submission fence passes even if a later list replaces this before present.
+pub(super) fn went(mut inputs: Inputs) -> Arc<Copies> {
+    let mut went = held(&WENT);
+    inputs.said.reset |= went.as_ref().is_some_and(|before| before.said.reset);
+    let lease = inputs.copies.clone();
+    *went = Some(inputs);
+    lease
 }
 
 /// The frame that is about to be shown.
@@ -240,17 +262,22 @@ impl Bare {
     }
 }
 
-type Given = Option<(Arc<Copies>, Option<ID3D12Resource>)>;
+type Given = Option<(Arc<Copies>, Option<ID3D12Resource>, Option<(ID3D12Resource, [u32; 2])>)>;
 static GIVEN: Mutex<VecDeque<Given>> = Mutex::new(VecDeque::new());
 static EARLIER: Mutex<Option<View>> = Mutex::new(None);
 
 /// Right before the present of the frame `number`: Streamline is given what there is of it. `bare`: its picture without the interface.
-pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, size: [u32; 2], buffers: u32) {
+pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Resource>, field: Option<(ID3D12Resource, [u32; 2])>, size: [u32; 2], buffers: u32) {
     if !on() {
+        // A runtime toggle must turn generation off at the proxy as well.
+        if streamline::ready() && streamline::generating() != 0 {
+            streamline::present(number, None, size, buffers, 0);
+            *held(&EARLIER) = None;
+        }
         return;
     }
     let mut earlier = held(&EARLIER);
-    let view = inputs.as_ref().and_then(|i| View::of(i.camera.as_ref()?, i.said.planes, i.said.fov, i.said.depth_inverted));
+    let view = inputs.as_ref().and_then(|i| i.view);
     let camera = view.as_ref().map(|view| for_streamline(view, earlier.as_ref().unwrap_or(view)));
     match &inputs {
         None => WITHOUT.fetch_add(1, Relaxed),
@@ -270,12 +297,13 @@ pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Re
         depth_inverted: i.said.depth_inverted,
         vectors_jittered: i.said.motion_jittered,
         camera,
+        distortion: field.as_ref().map(|(resource, size)| (resource, *size)),
         hudless: bare.as_ref().map(|t| (t, BARE_REST.0 as u32)),
     });
     let generated = streamline::present(number, frame.as_ref(), size, buffers, streamline::count());
     *earlier = if generated { view } else { None };
     let mut given = held(&GIVEN);
-    given.push_back(inputs.map(|i| (i.copies, bare)));
+    given.push_back(inputs.map(|i| (i.copies, bare, field)));
     while given.len() > KEPT {
         given.pop_front();
     }
@@ -284,8 +312,8 @@ pub(super) fn present(number: u64, inputs: Option<Inputs>, bare: Option<ID3D12Re
 /// What the log says of it now and then.
 pub(super) fn line() -> Option<String> {
     let said = streamline::line()?;
-    let [without, blind, lost] = [&WITHOUT, &NO_CAMERA, &LOST].map(|n| n.load(Relaxed));
-    Some(format!("{said}; {without} frames had no depth and motion, {blind} no camera, {lost} lists never went"))
+    let [without, blind] = [&WITHOUT, &NO_CAMERA].map(|n| n.load(Relaxed));
+    Some(format!("{said}; {without} frames had no depth and motion, {blind} no camera"))
 }
 
 /// The engine's camera: its place in the world (rows: right, up, back, position), and how it sees.
@@ -357,18 +385,18 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(super) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(super) to_world: M4,
+    pub(super) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(super) to_clip: M4,
+    pub(super) from_clip: M4,
+    pub(super) near: f32,
+    pub(super) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(super) fov: f32,
+    pub(super) aspect: f32,
 }
 
 impl View {
@@ -433,7 +461,7 @@ impl View {
     /// to view matrix) does; its place in that is not read, so the step
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(super) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 

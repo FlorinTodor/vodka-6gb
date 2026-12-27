@@ -57,6 +57,7 @@ fn a_plain_picture_comes_out_plain_and_larger() {
                 let mut result = Err("nothing was recorded".to_owned());
                 rec.upscale([base, base + 0x10, base + 0x20, 0, base + 0x30], |list, given| {
                     result = dlss::tests::picture(context, list, given, [render, output]);
+                    None
                 })
                 .unwrap();
                 result.unwrap();

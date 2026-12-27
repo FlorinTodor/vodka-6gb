@@ -27,6 +27,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    // The INI accepts any finite reach, including values between the listed choices.
+    degrees: Option<f64>,
     /// What an environment variable says.
     env: Option<f64>,
     /// The engine's own value, as its first settings have it.
@@ -35,7 +37,7 @@ struct Opt {
 
 impl Opt {
     fn value(&self) -> Option<f64> {
-        self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
+        self.env.or(self.degrees).or_else(|| self.pick.map(|i| self.def.choices[i].value))
     }
 
     /// The rate of frames is to be the screen's.
@@ -107,6 +109,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
+        Target::FrameWarpReach => crate::render::framewarp::parse_reach_env(text).map(f64::from),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::OutputSize { .. } if word == "auto" => crate::system::window::first_screen().map(|(w, h)| listed(w, h)).map(|(w, h)| size(w, h)),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
@@ -136,7 +139,7 @@ fn environment(of: &Setting) -> Option<f64> {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, degrees: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
@@ -155,7 +158,14 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                     tracing::warn!("settings: {at}: {} is given by {}, not here", e.key, o.def.env.unwrap_or_default());
                 }
             }
-            Some(pick) => o.pick = pick,
+            Some(pick) => {
+                o.pick = pick;
+                o.degrees = None;
+            }
+            None if o.def.target == Target::FrameWarpReach && meant(o.def, e.value).is_some() => {
+                o.pick = None;
+                o.degrees = meant(o.def, e.value);
+            }
             None => tracing::warn!("settings: {at}: {} is one of {}, not `{}`", e.key, file::values(o.def), e.value),
         }
     }
@@ -285,6 +295,8 @@ fn tell(o: &Opt) {
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value.map_or(effect.by_default(), |v| v != 0.0)),
+        Target::FrameWarp => crate::render::framewarp::enable(value == Some(1.0)),
+        Target::FrameWarpReach => crate::render::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => streamline::generate(value),
         Target::Upscaler => dlss::choose(value),
         Target::UpscalerScale => dlss::choose_scale(value),
@@ -376,7 +388,7 @@ fn idle(of: &Setting) -> bool {
         Upscaler | UpscalerScale => return !dlss::there(),
         _ => {}
     }
-    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
+    let later = [Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
     later.contains(&of.target) || matches!(of.target, FrameGenerator | Hdr) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
@@ -411,6 +423,7 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         return Err("it has no such choice".into());
     }
     o.pick = pick;
+    o.degrees = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
@@ -711,6 +724,23 @@ mod tests {
         // (Whoever runs the tests may have some of the variables.)
         all.iter_mut().for_each(|o| o.env = None);
         all
+    }
+
+    #[test]
+    fn shared_warp_settings_are_active_and_ini_only() {
+        let file = file::File::parse("[picture]\nframe_warp = on\nframe_warp_reach = 3.75\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        for (key, value) in [("frame_warp", 1.0), ("frame_warp_reach", 3.75)] {
+            let o = opt(&mut opts, key);
+            o.env = None;
+            assert_eq!(o.value(), Some(value));
+            assert!(o.def.ini_only() && !idle(o.def));
+        }
+        let reach = opt(&mut opts, "frame_warp_reach");
+        assert_eq!(meant(reach.def, "0.1"), Some(0.5));
+        assert_eq!(meant(reach.def, "20"), Some(15.0));
+        assert_eq!(meant(reach.def, "NaN"), None);
+        assert!(not_yet(&file).is_empty());
     }
 
     fn opt<'a>(all: &'a mut [Opt], key: &str) -> &'a mut Opt {

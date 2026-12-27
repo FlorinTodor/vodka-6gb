@@ -45,8 +45,8 @@ fn texture(gpu: &Gpu, all: &Textures, object: usize, [width, height]: [u32; 2], 
 }
 
 fn fill(gpu: &Gpu, into: &ID3D12Resource, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) {
-    const PITCH: u32 = 256;
-    let from = committed(&gpu.device, D3D12_HEAP_TYPE_UPLOAD, u64::from(PITCH * height), D3D12_RESOURCE_FLAG_NONE);
+    let pitch = (width * 4).next_multiple_of(256);
+    let from = committed(&gpu.device, D3D12_HEAP_TYPE_UPLOAD, u64::from(pitch * height), D3D12_RESOURCE_FLAG_NONE);
     let place = |r: &ID3D12Resource, kind, what| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer nobody releases.
         pResource: unsafe { std::mem::transmute_copy(r) },
@@ -59,12 +59,12 @@ fn fill(gpu: &Gpu, into: &ID3D12Resource, [width, height]: [u32; 2], format: u32
         from.Map(0, None, Some(&mut p)).unwrap();
         for y in 0..height {
             for x in 0..width {
-                p.cast::<u8>().add((PITCH * y + 4 * x) as usize).cast::<u32>().write(texel(x, y));
+                p.cast::<u8>().add((pitch * y + 4 * x) as usize).cast::<u32>().write(texel(x, y));
             }
         }
         let rows = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
             Offset: 0,
-            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT(format as i32), Width: width, Height: height, Depth: 1, RowPitch: PITCH },
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT(format as i32), Width: width, Height: height, Depth: 1, RowPitch: pitch },
         };
         let to = place(into, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 });
         let of = place(&from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: rows });
@@ -373,3 +373,38 @@ fn a_picture_that_waits_for_the_screen_never_goes_past_it() {
 
 #[path = "framegen_tests.rs"]
 mod framegen;
+
+/// Run inside the isolated NGX hardware test, with a real swap chain and
+/// deterministic late input. The one-pixel HUD and panel must not shift.
+pub(in crate::render) fn check_warp(gpu: &Gpu, size: [u32; 2], mut sample: impl FnMut()) {
+    let textures = Arc::new(Textures::new(&gpu.device).unwrap());
+    let every = Every::default();
+    let pane = |_: [u32; 2]| vec![Arc::new(Pane { at: [300, 100], size: [1, 1], texels: vec![0xffff_ffff] })];
+    let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(every.clone()), hidden, pane).unwrap();
+    let (scene, ui) = (0x100usize, 0x200usize);
+    let _under = texture(gpu, &textures, scene, size, 28, |x, _| if x < size[0] / 2 { 0xff10_1010 } else { 0xfff0_f0f0 });
+    let _over = texture(gpu, &textures, ui, size, 28, |x, _| if x == 400 { 0xff00_ff00 } else { 0 });
+    let planes = [plane(&scene, 0), plane(&ui, 0)];
+    for n in [2, 1] {
+        sample();
+        // SAFETY: live test textures and the indicated number of planes.
+        unsafe { screen.show(n, planes.as_ptr()) };
+    }
+    let shots = lock(&every.0);
+    assert_eq!(shots.len(), 2, "{}", screen.line());
+    let edge = |s: &Shot| (500..size[0]).find(|&x| at(s, x, 200) & 255 > 128).unwrap();
+    let (warped, single) = (edge(&shots[0]), edge(&shots[1]));
+    println!("Screen: warped x={warped}, single plane x={single}");
+    assert_eq!(single, size[0] / 2);
+    assert!((3..=20).contains(&(single as i32 - warped as i32)));
+    assert_eq!(eight(at(&shots[0], 400, 200)), [0, 255, 0]);
+    for x in [399, 401] {
+        assert_eq!(eight(at(&shots[0], x, 200)), [16; 3]);
+    }
+    for shot in shots.iter() {
+        assert_eq!(eight(at(shot, 300, 100)), [255; 3]);
+        assert_eq!(eight(at(shot, 299, 100)), [16; 3]);
+        assert_eq!(eight(at(shot, 301, 100)), [16; 3]);
+    }
+    assert_eq!(framewarp::status().as_deref(), Some("no UI plane"));
+}

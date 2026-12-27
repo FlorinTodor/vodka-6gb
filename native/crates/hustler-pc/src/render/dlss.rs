@@ -18,6 +18,10 @@ use windows::core::Interface;
 /// Both sides of the size the engine draws at are multiples of this: it makes targets of a sixteenth of them.
 const GRID: i32 = 16;
 
+pub(super) mod latewarp;
+pub(super) mod resolve;
+use super::framewarp;
+
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
 const FFX_OK: u32 = 0;
 const FFX_ERROR: u32 = 1;
@@ -420,8 +424,14 @@ pub(crate) fn choose_scale(scale: Option<f64>) {
     SCALE.store(scale.map(|s| s as f32).filter(|s| LEAST.contains(s)).map_or(0, f32::to_bits), Relaxed);
 }
 
+// Distinct from both the title's own path (0) and DLSS (upper word set).
+const NATIVE_CAPTURE: u64 = 1;
+
 fn choice() -> u64 {
-    if OFF.load(Relaxed) {
+    if OFF.load(Relaxed) || NOT_THERE.load(Relaxed) {
+        if framewarp::wants_inputs() {
+            return NATIVE_CAPTURE;
+        }
         // (The size is no matter then: a change of it is none.)
         return 0;
     }
@@ -445,7 +455,7 @@ fn used(taken: u64) -> Option<f64> {
 }
 
 fn scale() -> f64 {
-    used(taken()).unwrap_or(2.0 / 3.0)
+    used(taken()).unwrap_or_else(|| if taken() == NATIVE_CAPTURE { 1.0 } else { 2.0 / 3.0 })
 }
 
 /// Where the engine keeps that it is to make its pictures anew (0: the place was not hooked, and a change counts from the next start on).
@@ -463,6 +473,7 @@ pub(crate) extern "system" fn resets() {
     if TAKEN.swap(wanted, Relaxed) != wanted {
         match used(wanted) {
             Some(scale) => tracing::info!("DLSS: in use, at {scale:.4} of the output's width and height"),
+            None if wanted == NATIVE_CAPTURE => tracing::info!("frame warp: native resolution without DLSS"),
             None => tracing::info!("DLSS: not in use, the game has its own upscaler"),
         }
     }
@@ -492,16 +503,23 @@ fn side(output: i32, scale: f64) -> i32 {
 
 /// Makes NVIDIA's core ready, before the engine runs. `false`: there is no DLSS, and the engine keeps its own upscaler.
 pub(crate) fn prepare() -> bool {
-    if !wanted() {
+    let warp = framewarp::wants_inputs();
+    if !wanted() && !warp {
         return false;
     }
-    match super::card::get().ok_or_else(|| "there is no device".to_owned()).and_then(|card| ready(&card.device)) {
+    let Some(card) = super::card::get().filter(|c| c.nvidia) else {
+        NOT_THERE.store(true, Relaxed);
+        if warp { framewarp::failed(); }
+        return false;
+    };
+    match initialize(&card.device, warp) {
         Ok(said) => {
             tracing::info!("DLSS: {said}");
             true
         }
         Err(why) => {
             NOT_THERE.store(true, Relaxed);
+            if warp { framewarp::failed(); }
             tracing::warn!("DLSS is not there, and the game keeps its own upscaler: {why}");
             false
         }
@@ -509,6 +527,14 @@ pub(crate) fn prepare() -> bool {
 }
 
 pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
+    initialize(device, false)
+}
+
+pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, String> {
+    let _guard = lock();
+    if NGX.get().is_some() {
+        return Ok("NGX already initialized".into());
+    }
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
@@ -554,20 +580,28 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
     let mut caps = std::ptr::null_mut();
     // SAFETY: the core's function, which writes the pointer.
     let result = unsafe { get_capability(&mut caps) };
-    if !succeeded(result) || caps.is_null() {
+    let (there, why) = if succeeded(result) && !caps.is_null() {
+        let map = Map { params: caps, layout };
+        let status = (map.get_i32(c"SuperSampling.Available"), map.get_i32(c"SuperSampling.FeatureInitResult"));
+        // SAFETY: the core's own, asked for above.
+        unsafe { destroy(caps) };
+        status
+    } else if warp {
+        // Feature 15 has its own allocation and creation result.
+        (None, None)
+    } else {
         return Err(format!("the core does not say what it can do ({result:#x})"));
-    }
-    let map = Map { params: caps, layout };
-    let (there, why) = (map.get_i32(c"SuperSampling.Available"), map.get_i32(c"SuperSampling.FeatureInitResult"));
-    // SAFETY: the core's own, asked for above.
-    unsafe { destroy(caps) };
-    if there != Some(1) {
+    };
+    if there != Some(1) && !warp {
         return Err(format!("not available ({there:?}, {why:?}); its model is looked for in {folder}"));
+    }
+    if warp && (!wanted() || there != Some(1)) {
+        NOT_THERE.store(true, Relaxed);
     }
     let preset = preset();
     let dlaa_preset = if std::env::var_os("LARP_DLSS_PRESET").is_some() { preset } else { PRESET_K };
     let _ = NGX.set(Ngx { allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset });
-    Ok(format!("ready ({core}; preset {}, {:.4} of the output's width and height)", preset_name(preset), scale()))
+    Ok(format!("NGX ready ({core}, preset {}, super sampling {there:?})", preset_name(preset)))
 }
 
 /// Where NVIDIA's model is (`nvngx_dlss.dll`): beside the program in `dlss`, unless somebody says otherwise.
@@ -593,7 +627,7 @@ pub(crate) extern "system" fn mode() -> u32 {
         (engine(), (CAPS.load(Acquire) as *const u8).read_volatile())
     };
     match chosen {
-        6 | 7 if caps & 0x40 != 0 && used(taken()).is_some() => 7,
+        6 | 7 if caps & 0x40 != 0 && taken() != 0 => 7,
         7 => 6,
         other => other,
     }
@@ -753,6 +787,11 @@ extern "system" fn query(_: *mut *mut c_void, desc: *mut u8) -> u32 {
             if count <= 0 || x.is_null() || y.is_null() {
                 return FFX_PARAMETER;
             }
+            if taken() == NATIVE_CAPTURE {
+                // SAFETY: the engine's two checked output pointers.
+                unsafe { x.write(0.0); y.write(0.0); }
+                return FFX_OK;
+            }
             let i = index.rem_euclid(count) + 1;
             // SAFETY: as above.
             unsafe {
@@ -897,12 +936,24 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
         depth_inverted: has(FFX_DEPTH_INVERTED),
         motion_jittered: has(FFX_MV_JITTERED),
     };
-    let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
     let recorded = super::hooks::upscale(list, objects, |list: &ID3D12GraphicsCommandList7, given: &Given| {
-        if super::framegen::on() {
+        let capture = taken() == NATIVE_CAPTURE;
+        let inputs = if capture || super::framegen::on() || framewarp::wants_inputs() {
             // SAFETY: an open list both are at home for, which keeps them.
-            copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
+            unsafe { super::framegen::copies(list, given.depth, given.motion) }
+                .inspect_err(|why| failed(why)).ok().map(|c| super::framegen::recorded(c, said))
+        } else { None };
+        if capture {
+            result = (|| {
+                let copies = &inputs.as_ref().ok_or("no scene inputs")?.copies;
+                let device = &super::card::get().ok_or("no device")?.device;
+                if copies.resolve.get().is_none() {
+                    let _ = copies.resolve.set(resolve::Pass::new(device)?);
+                }
+                copies.resolve.get().ok_or("no resolve pass")?.record(device, list, given, render, output)
+            })();
+            return inputs;
         }
         result = evaluate(ngx, ctx, list, given, [render, output], |map| {
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
@@ -917,12 +968,12 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", milliseconds);
         });
+        inputs
     });
-    match recorded.and_then(|list| result.map(|()| list)) {
-        Ok(list) => {
-            MADE.fetch_add(1, Relaxed);
-            if let Some(copies) = copies {
-                super::framegen::recorded(list, copies, said);
+    match recorded.and(result) {
+        Ok(()) => {
+            if taken() != NATIVE_CAPTURE {
+                MADE.fetch_add(1, Relaxed);
             }
             FFX_OK
         }

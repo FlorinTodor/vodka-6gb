@@ -90,8 +90,7 @@ fn the_window_shows_more_frames_than_there_are() {
             depth_inverted: true,
             motion_jittered: false,
         };
-        framegen::recorded(n, copies.unwrap(), said);
-        framegen::went(n);
+        framegen::went(*framegen::recorded(copies.unwrap(), said));
         let planes = [plane(&scene, 0), plane(&over, 0)];
         // SAFETY: pictures of the test's, there for the call.
         unsafe { screen.show(2, planes.as_ptr()) };

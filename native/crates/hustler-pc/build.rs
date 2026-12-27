@@ -42,6 +42,9 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("screen.hlsl", "screen_pane.dxil", "-T ps_6_6 -E pane"),
     ("sheet.hlsl", "sheet_range.dxil", "-T cs_6_6 -E range"),
     ("sheet.hlsl", "sheet_tile.dxil", "-T cs_6_6 -E tile"),
+    ("warp_resolve.hlsl", "warp_resolve.dxil", "-T cs_6_0 -E main"),
+    ("warp_margin.hlsl", "warp_margin.dxil", "-T cs_6_0 -E main"),
+    ("warp_field.hlsl", "warp_field.dxil", "-T cs_6_0 -E main"),
     ("wake.hlsl", "wake.dxil", "-T cs_6_0 -E main"),
 ];
 

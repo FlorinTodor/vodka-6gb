@@ -134,11 +134,12 @@ static MOST: AtomicU32 = AtomicU32::new(1);
 /// What the options last given say: on, and frames generated to each of the
 /// title's (0 off). One caller at a time.
 struct Given {
+    field: bool,
     on: bool,
     count: u32,
 }
 
-static GIVEN: Mutex<Given> = Mutex::new(Given { on: false, count: 0 });
+static GIVEN: Mutex<Given> = Mutex::new(Given { field: false, on: false, count: 0 });
 
 fn given() -> std::sync::MutexGuard<'static, Given> {
     GIVEN.lock().unwrap_or_else(|e| e.into_inner())
@@ -584,6 +585,7 @@ pub(crate) struct Frame<'a> {
     pub camera: Option<Camera>,
     /// The frame's colour without the interface, at the back buffer's size,
     /// in the state given; tagged where there is one.
+    pub distortion: Option<(&'a ID3D12Resource, [u32; 2])>,
     pub hudless: Option<(&'a ID3D12Resource, u32)>,
 }
 
@@ -816,15 +818,26 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
                 Some(r) => abi::ResourceTag::new(r, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)),
                 None => abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)),
             };
+            let mut distortion = f.distortion.map(|(t, _)| abi::Resource::texture(t.as_raw(), INPUT_STATE));
+            let field = distortion.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+            let extent = f.distortion.map_or(size, |(_, extent)| extent);
             let tags = [
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
                 hudless_tag,
+                abi::ResourceTag::new(field, abi::BUFFER_DISTORTION, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(extent)),
             ];
+            // Clear a previous field exactly once before presenting an unwarped frame.
+            let tags = &tags[..if given.field || distortion.is_some() { 4 } else { 3 }];
             // SAFETY: tags of live textures in the state they are in at the
             // present, which follows the lists that wrote them on the queue.
             let tagged = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            if tagged != abi::RESULT_OK {
+            if tagged == abi::RESULT_OK {
+                given.field = distortion.is_some();
+            } else {
+                if distortion.is_some() {
+                    super::framewarp::refused();
+                }
                 once!(warn, "Streamline frame generation: slSetTagForFrame: {} ({tagged})", abi::result_name(tagged));
             }
             once!(
@@ -860,12 +873,15 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             done
         }
         _ => {
-            if given.on {
+            if given.on || given.field {
                 // What was tagged may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
+                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_DISTORTION]
                     .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+                let count = if given.field { 4 } else { 3 };
                 // SAFETY: null tags.
-                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+                if unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count, std::ptr::null_mut()) } == abi::RESULT_OK {
+                    given.field = false;
+                }
             }
             false
         }

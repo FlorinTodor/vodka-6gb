@@ -519,7 +519,7 @@ impl FlightControls {
     fn resolve(b: &Bindings) -> Self {
         let overlaps = |a, b| key_sides(a).iter().any(|side| key_sides(b).contains(side));
         let occupied = |vk| {
-            // F5–F10 and the sensitivity brackets run before gameplay sampling
+            // F5-F10 and the sensitivity brackets run before gameplay sampling
             // or change modes. They cannot supply a reliable flight control.
             if keys::is_the_programs(vk) || matches!(vk, 0xDB | 0xDD) {
                 return true;
@@ -1952,7 +1952,7 @@ impl AnalogTriggers {
         }
     }
 
-    fn finish(&self, mut pad: PadState, retain_taps: bool) -> Sample {
+    fn finish(&self, mut pad: PadState, retain_taps: bool, actual_seat: Seat) -> Sample {
         for (i, trigger) in [&mut pad.left_trigger, &mut pad.right_trigger].into_iter().enumerate() {
             if self.mode == TriggerMode::Scripted {
                 *trigger = self.pressure[i].unwrap_or(self.level[i]);
@@ -1962,7 +1962,7 @@ impl AnalogTriggers {
             }
         }
         // Where keys set a pressure, presses are not counted one by one.
-        Sample { pad, retain_taps: retain_taps && self.mode == TriggerMode::Off }
+        Sample { pad, retain_taps: retain_taps && self.mode == TriggerMode::Off, actual_seat }
     }
 }
 
@@ -2422,6 +2422,8 @@ pub(super) struct Sample {
     pub pad: PadState,
     /// Every press counts, not only the last.
     pub retain_taps: bool,
+    /// The player seat before any keyboard control overrides.
+    pub actual_seat: Seat,
 }
 
 /// The pad mouse and keyboard make in this frame; `None` while off. `keys` is
@@ -2442,7 +2444,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         *m = Mouse::default();
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
-        return Some(Sample { pad: PadState::default(), retain_taps: false });
+        return Some(Sample { pad: PadState::default(), retain_taps: false, actual_seat: Seat::None });
     };
     m.sync_window(hwnd as usize, lost);
     // On the title's menus and map the mouse is theirs (`menumouse`): its
@@ -2619,7 +2621,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         m.stick,
         gameplay_controls,
     );
-    Some(m.triggers.finish(pad, on_foot && !unlocked))
+    Some(m.triggers.finish(pad, on_foot && !unlocked, actual_seat))
 }
 
 /// A frame has Shift, Ctrl and Alt by side only (`0xA0`..=`0xA5`).
@@ -3284,7 +3286,7 @@ mod tests {
             b, held, keys, seat, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], controls,
         );
         // Exercise the final retention guard even if the caller would enable it.
-        mouse.triggers.finish(pad, true)
+        mouse.triggers.finish(pad, true, actual_seat)
     }
 
     #[test]

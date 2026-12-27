@@ -382,6 +382,7 @@ impl Panels {
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::streamline::shown_for_one();
             if all {
+                numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
             }
             let place = if settings::panel_left() { Place::Left } else { Place::Right };

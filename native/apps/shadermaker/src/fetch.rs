@@ -91,7 +91,10 @@ pub fn there(bin: &Path, name: &str) -> Result<bool> {
 
 /// Stage only pinned dependencies and their licenses into a fresh generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
-    for Wanted(_, relative, digest) in package(name)?.files {
+    // Optional separate runtime, pinned to the launcher's Latewarp 310.7 package.
+    const WARP: Wanted = Wanted("", "dlss/nvngx_latewarp.dll", "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2");
+    let optional = (name == "nvidia" && source.join(WARP.1).try_exists().map_err(at(source))?).then_some(&WARP);
+    for Wanted(_, relative, digest) in package(name)?.files.iter().chain(optional) {
         let path = source.join(relative);
         // (An installation of VODKA's keeps some licenses elsewhere, or none beside files the player fetched.)
         if relative.ends_with(".txt") && !path.exists() {

@@ -23,7 +23,7 @@ use windows::core::{BOOL, Interface};
 use super::slow::{self, On};
 use super::submit::lock;
 use super::textures::{Tex, Textures};
-use super::{framegen, frames, pictures, reflex, streamline};
+use super::{framegen, framewarp, frames, pictures, reflex, streamline};
 use crate::d3d::err;
 use crate::panels::Pane;
 use crate::system::{self, window};
@@ -130,6 +130,8 @@ impl Screen {
     pub(crate) unsafe fn show(&self, count: u32, first: *const Plane) {
         let mut s = lock(&self.0);
         if s.lost || count == 0 || first.is_null() {
+            drop(framegen::take());
+            framewarp::missed_present();
             return;
         }
         let began = Instant::now();
@@ -138,6 +140,7 @@ impl Screen {
         s.microseconds += began.elapsed().as_micros() as u64;
         slow::spent(On::Screen, began.elapsed());
         if let Err(why) = done {
+            framewarp::missed_present();
             // (A device that is gone does not come back.)
             // SAFETY: a plain query.
             if unsafe { s.device.GetDeviceRemovedReason() }.is_err() {
@@ -185,6 +188,8 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
 
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
+        // Drain even a malformed or abandoned present. Never carry its camera forward.
+        let inputs = framegen::take();
         let frame = frames::so_far() + 1;
         // The picture is the one for a bright screen, if there is one (it comes second then); else the first.
         let under = planes.iter().position(|p| p.colours == BRIGHT).unwrap_or(0);
@@ -218,6 +223,10 @@ impl State {
         let chain = self.chain.as_mut().ok_or("there is no window")?;
         if (chain.size, chain.format) != (size, format) {
             self.air.settle(&self.queue)?;
+            for flight in &mut self.air.all {
+                flight.warp = None;
+            }
+            framewarp::resized();
             chain.change(&self.device, size, format)?;
         }
         let n = self.air.open(&self.device)?;
@@ -228,24 +237,32 @@ impl State {
         let (buffer, view) = &chain.targets[turn];
         let panes = (self.over)(size);
         let number = reflex::present();
-        let inputs = framegen::take();
         // (Without an interface the picture is as good as one without it.)
         let bare = if framegen::on() && inputs.is_some() && over.is_some() {
             framegen::Bare::next(&mut self.bare, &self.device, size, format).map_err(|why| note(&mut self.whys, why)).ok()
         } else {
             None
         };
+        let warped = if framewarp::wants_inputs() {
+            flight.warp.get_or_insert_with(Default::default).record(
+                &self.device, &list, &picture.resource, format, size, over.is_some(), inputs.as_ref(), bare.is_some(),
+            )
+        } else {
+            flight.warp = None;
+            framewarp::Picture::default()
+        };
+        let scene = warped.scene.as_ref().unwrap_or(&picture.resource);
         // SAFETY: an open list of ours; the buffer, the pictures (kept with the list) and the panels' sheets live until it has run.
         let read = unsafe {
             if let Some((bare, view)) = &bare {
                 framegen::Bare::begins(&list, bare);
-                let under = Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT };
+                let under = Part { texture: scene, format, bright: planes[under].colours == BRIGHT };
                 self.pass.draw(&self.device, &list, n as u32, *view, size, format, &Laid { under, over: None, white: chain.white })?;
                 framegen::Bare::ends(&list, bare);
             }
             barrier(&list, buffer, Use::Shown, Use::Target);
             let laid = Laid {
-                under: Part { texture: &picture.resource, format, bright: planes[under].colours == BRIGHT },
+                under: Part { texture: scene, format, bright: planes[under].colours == BRIGHT },
                 over: over.as_ref().map(|(t, f, bright)| Part { texture: &t.resource, format: *f, bright: *bright }),
                 white: chain.white,
             };
@@ -269,6 +286,7 @@ impl State {
             barrier(&list, buffer, now, Use::Shown);
             read
         };
+        flight.copies = inputs.as_ref().map(|i| i.copies.clone());
         flight.pictures.push(picture);
         self.covered += u64::from(over.is_some());
         flight.pictures.extend(over.map(|(t, ..)| t));
@@ -279,8 +297,16 @@ impl State {
             let shot = Shot { size, format, pitch: footprint.RowPitch as usize, rows: mapped(&bytes)?, white: chain.white };
             self.shots.take(frame, shot);
         }
-        framegen::present(number, inputs, bare.map(|(bare, _)| bare), size, BUFFERS);
+        framegen::present(number, inputs, bare.map(|(bare, _)| bare), warped.field, size, BUFFERS);
         let done = chain.present();
+        // A tagged field can be consumed by the proxy during Present, after
+        // the drawing list's signal. Retire that flight behind both uses.
+        if self.air.all[n].warp.is_some() && framegen::on() {
+            self.air.n += 1;
+            self.air.all[n].until = self.air.n;
+            // SAFETY: the same queue, monotonically increasing Air fence.
+            unsafe { self.queue.Signal(&self.air.fence, self.air.n) }.map_err(err("warp present"))?;
+        }
         streamline::presented();
         reflex::presented(number);
         done?;
@@ -292,8 +318,18 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        // (Nothing goes while the card has it. Of a device that is gone nobody has anything.)
-        let _ = self.air.settle(&self.queue);
+        if self.air.settle(&self.queue).is_err() {
+            // A failed signal or wait does not prove completion. On a live
+            // device retain any outstanding lists and their NGX leases until
+            // process exit. A removed device reports u64::MAX.
+            // SAFETY: the fence belongs to this Air.
+            let done = unsafe { self.air.fence.GetCompletedValue() };
+            for flight in self.air.all.drain(..) {
+                if flight.until > done {
+                    std::mem::forget(flight);
+                }
+            }
+        }
     }
 }
 
@@ -481,6 +517,8 @@ struct Flight {
     open: bool,
     until: u64,
     pictures: Vec<Arc<Tex>>,
+    warp: Option<framewarp::Slot>,
+    copies: Option<Arc<framegen::Copies>>,
 }
 
 /// The present's lists.
@@ -533,18 +571,21 @@ impl Air {
                     list.Close().map_err(err("the present's list"))?;
                     (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
                 };
-                self.all.push(Flight { allocator, list, open: false, until: 0, pictures: Vec::new() });
+                self.all.push(Flight { allocator, list, open: false, until: 0, pictures: Vec::new(), warp: None, copies: None });
                 self.all.len() - 1
             }
         };
         self.wait(self.all[i].until)?;
         let f = &mut self.all[i];
+        f.copies = None;
         f.pictures.clear();
         // SAFETY: the card is through with both.
         unsafe {
             // (A present that failed left it open, and one that is open does not begin anew. What is in it goes nowhere.)
             if std::mem::take(&mut f.open) {
                 let _ = f.list.Close();
+                // Feature creation on an abandoned list was never executed.
+                f.warp = None;
             }
             f.allocator.Reset().map_err(err("the present's list again"))?;
             f.list.Reset(&f.allocator, None).map_err(err("the present's list again"))?;
@@ -556,7 +597,6 @@ impl Air {
     /// The list at `i` goes to the card.
     fn fly(&mut self, i: usize, queue: &ID3D12CommandQueue) -> Result<(), String> {
         let f = &mut self.all[i];
-        f.open = false;
         // SAFETY: a list of ours, closed here; what it uses is kept with it.
         unsafe {
             f.list.Close().map_err(err("the present's list closes"))?;
@@ -565,6 +605,7 @@ impl Air {
             self.n += 1;
             f.until = self.n;
             queue.ExecuteCommandLists(&[Some(list)]);
+            f.open = false;
             queue.Signal(&self.fence, self.n).map_err(err("a present"))
         }
     }
@@ -957,4 +998,4 @@ fn dimmed(c: [f64; 3], white: f64) -> [f64; 3] {
 
 #[cfg(test)]
 #[path = "screen_tests.rs"]
-mod tests;
+pub(super) mod tests;

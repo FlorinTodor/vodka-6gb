@@ -146,6 +146,7 @@ fn take_entry(entries: &mut &[(u8, u32)], entry: u32) -> bool {
 
 /// A list of ours that is being recorded.
 pub(crate) struct Open {
+    pub(super) scene: Option<Box<super::framegen::Inputs>>,
     pub(crate) list: ID3D12GraphicsCommandList7,
     /// Whatever the lists' keeper wants to know it by.
     pub(crate) number: usize,
@@ -1093,6 +1094,11 @@ impl Recorder {
     /// # Safety
     /// See [`Self::begin`].
     pub(crate) unsafe fn aside(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.aside_with_scene(textures, |list| { f(list); None }) }
+    }
+
+    unsafe fn aside_with_scene(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7) -> Option<Box<super::framegen::Inputs>>) -> bool {
         self.end();
         // SAFETY: the caller's.
         if !unsafe { self.begin() } {
@@ -1102,7 +1108,7 @@ impl Recorder {
         self.mark(clock::ASIDE, || "lists of our own".into());
         let list = self.list();
         self.tracker.emit(&list);
-        f(&list);
+        self.open.as_mut().expect("begun").scene = f(&list);
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
@@ -1115,7 +1121,7 @@ impl Recorder {
     ///
     /// # Safety
     /// See [`Self::begin`].
-    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+    pub(super) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given) -> Option<Box<super::framegen::Inputs>>) -> Result<u64, String> {
         // (What the engine said of these textures until now.)
         // SAFETY: the caller's, as below.
         unsafe { self.barriers() };
@@ -1138,11 +1144,12 @@ impl Recorder {
         };
         let record = |list: &ID3D12GraphicsCommandList7| {
             super::layouts::to_write(list, &output, true);
-            f(list, &given);
+            let scene = f(list, &given);
             super::layouts::to_write(list, &output, false);
+            scene
         };
         // SAFETY: the caller's.
-        if unsafe { self.aside(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
+        if unsafe { self.aside_with_scene(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
     }
 
     /// The engine's segment ended: what it said of textures is said anew.

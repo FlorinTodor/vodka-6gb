@@ -61,6 +61,12 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// How much of the title's upscaler bias to keep: sharp, soft or off.
+    TextureSharpness,
+    /// Raise anisotropic sampling to 16x, or keep the title's level.
+    AnisotropicFiltering,
+    /// An extra mip level offset, or one of the automatic modes.
+    TextureBias,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -114,6 +120,9 @@ impl Target {
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::TextureSharpness => Some("sharp"),
+            Target::AnisotropicFiltering => Some("on"),
+            Target::TextureBias => Some("off"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             // (The blur of what is out of focus flickers with programs made from source: `ScreenEffect::by_default`.)
@@ -143,6 +152,9 @@ impl Target {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::TextureBias
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -185,6 +197,10 @@ impl ScreenEffect {
 
 /// `auto` among the frame rates. The title's field never gets it: whoever fills that puts [`auto_frame_rate`] in its place.
 pub const AUTO_RATE: f64 = -1.0;
+
+/// Automatic choices lie outside the range of explicit offsets (-16 to 16).
+pub const MIP_BIAS_AUTO: f64 = -100.0;
+pub const MIP_BIAS_AUTO_SOFT: f64 = -101.0;
 
 const FRAME_RATES: &[Choice] = &[
     c("auto", AUTO_RATE),
@@ -667,6 +683,40 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "texture_sharpness",
+        page: Page::Picture,
+        label: "Texture sharpness",
+        about: "Sharp keeps upscaled detail. Soft reduces shimmer. Off ignores the upscaler bias. Changes apply as samplers are created.",
+        target: Target::TextureSharpness,
+        choices: &[c("sharp", 0.0), c("soft", 1.0), c("off", 2.0)],
+        when: When::Now,
+        env: Some("LARP_SECONDARY_MIP_BIAS"),
+    },
+    Setting {
+        key: "anisotropic_filtering",
+        page: Page::Picture,
+        label: "16x anisotropic filtering",
+        about: "Keeps surfaces sharp at low angles. Off uses the title's filtering level. Changes apply as samplers are created.",
+        target: Target::AnisotropicFiltering,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_ANISO_16"),
+    },
+    Setting {
+        key: "texture_bias",
+        page: Page::Picture,
+        label: "Texture mip bias",
+        about: "Auto and auto-soft fill in missing upscaler bias. Set -16 to 16 to shift mip levels. Changes apply as samplers are created.",
+        target: Target::TextureBias,
+        choices: &[
+            c("auto", MIP_BIAS_AUTO), c("auto-soft", MIP_BIAS_AUTO_SOFT),
+            c("-2.0", -2.0), c("-1.5", -1.5), c("-1.0", -1.0), c("-0.75", -0.75), c("-0.5", -0.5), c("-0.25", -0.25),
+            c("off", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_MIP_BIAS"),
+    },
+    Setting {
         key: "depth_of_field",
         page: Page::Picture,
         label: "Depth of field",
@@ -1043,6 +1093,16 @@ mod tests {
         }
         assert!(mode.choices.iter().any(|c| c.text == "native" && c.value == 1.0));
         assert!(mode.choices.iter().any(|c| c.text == "quality" && c.value == 2.0 / 3.0));
+    }
+
+    #[test]
+    fn sampler_options_fit_the_picture_menu() {
+        for key in ["texture_sharpness", "anisotropic_filtering", "texture_bias"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.page, Page::Picture);
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{key}");
+            assert!(def.choices.iter().any(|c| Some(c.text) == def.target.layer_default()));
+        }
     }
 
     #[test]

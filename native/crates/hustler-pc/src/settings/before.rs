@@ -45,7 +45,6 @@ pub(super) const LATER: &[&str] = &[
     "hdr_renodx_upgrade",
     "hdr_dither",
     "vehicle_camera",
-    "texture_bias",
     "sun_shadow_sharpness",
     "dlss_nr_intensity",
     "dlss_nr_structure",

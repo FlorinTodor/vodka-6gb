@@ -253,8 +253,14 @@ fn item(o: &settings::Shown) -> Item {
         Some((value, by)) => Is::Fixed { value: value.clone(), by },
         None => {
             let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
-            let of = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
-            Is::One { of, at: o.pick.map_or(0, |pick| pick + 1) }
+            let mut of: Vec<_> = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
+            let at = if let Some(custom) = &o.custom {
+                of.push(custom.clone());
+                of.len() - 1
+            } else {
+                o.pick.map_or(0, |pick| pick + 1)
+            };
+            Is::One { of, at }
         }
     };
     let when = match o.def.when {
@@ -446,6 +452,19 @@ fn done(menu: &mut Menu, act: Act) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custom_texture_bias_shows_its_value_and_can_turn_back_to_default() {
+        let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "texture_bias").unwrap();
+        let shown = settings::Shown { def, usual: "off".into(), pick: None, custom: Some("-0.35".into()), fixed: None };
+        let bias = item(&shown);
+        let Is::One { of, at } = &bias.is else { panic!("the file's offset is editable") };
+        assert_eq!(of[*at], "-0.35");
+        assert_eq!(of[0], "default (off)");
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![bias] }]);
+        assert!(menu.act(Do::Right, Instant::now()).is_empty());
+        assert_eq!(menu.settle(), Some(Act::Set { key: "texture_bias", to: 0 }));
+    }
 
     #[test]
     fn keys_go_to_the_menu_only_while_it_is_open() {

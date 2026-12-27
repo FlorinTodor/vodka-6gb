@@ -460,6 +460,7 @@ pub(crate) fn request_at(address: usize) {
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
     let wanted = choice();
+    super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
     if TAKEN.swap(wanted, Relaxed) != wanted {
         match used(wanted) {
             Some(scale) => tracing::info!("DLSS: in use, at {scale:.4} of the output's width and height"),
@@ -492,11 +493,13 @@ fn side(output: i32, scale: f64) -> i32 {
 
 /// Makes NVIDIA's core ready, before the engine runs. `false`: there is no DLSS, and the engine keeps its own upscaler.
 pub(crate) fn prepare() -> bool {
+    super::mip_bias::set_scale(None);
     if !wanted() {
         return false;
     }
     match super::card::get().ok_or_else(|| "there is no device".to_owned()).and_then(|card| ready(&card.device)) {
         Ok(said) => {
+            super::mip_bias::set_scale(used(taken()).map(|s| s as f32));
             tracing::info!("DLSS: {said}");
             true
         }
@@ -592,11 +595,11 @@ pub(crate) extern "system" fn mode() -> u32 {
         let engine: extern "system" fn() -> u32 = std::mem::transmute(MODE.load(Acquire));
         (engine(), (CAPS.load(Acquire) as *const u8).read_volatile())
     };
-    match chosen {
-        6 | 7 if caps & 0x40 != 0 && used(taken()).is_some() => 7,
-        7 => 6,
-        other => other,
+    if matches!(chosen, 6 | 7) && caps & 0x40 != 0 && used(taken()).is_some() {
+        return 7;
     }
+    super::mip_bias::set_scale(None);
+    if chosen == 7 { 6 } else { chosen }
 }
 
 /// In place of the engine's size for that library, which is the whole output on any console but the smaller one.
@@ -605,8 +608,14 @@ pub(crate) extern "system" fn size(of: usize, width: *mut i32, height: *mut i32,
     unsafe {
         let engine: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 = std::mem::transmute(SIZE.load(Acquire));
         engine(of, width, height, out_width, out_height);
-        width.write(side(out_width, scale()));
-        height.write(side(out_height, scale()));
+        let ratio = used(taken());
+        let scale = ratio.unwrap_or(2.0 / 3.0);
+        let rendered_w = side(out_width, scale);
+        if out_width > 0 && ratio.is_some() {
+            super::mip_bias::set_scale(Some(rendered_w as f32 / out_width as f32));
+        }
+        width.write(rendered_w);
+        height.write(side(out_height, scale));
         height.read()
     }
 }
@@ -879,6 +888,9 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let motion_scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
     let output: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
+    if output[0] > 0 {
+        super::mip_bias::set_scale(Some(render[0] as f32 / output[0] as f32));
+    }
     let (milliseconds, before_exposure): (f32, f32) = (read(desc, 0x190), read(desc, 0x194));
     let reset = read::<u8>(desc, 0x198) != 0;
     static SAID: AtomicBool = AtomicBool::new(false);
@@ -1004,7 +1016,12 @@ pub(super) mod tests {
 
     #[test]
     fn a_choice_counts_from_the_next_reset_on() {
+        use crate::render::mip_bias;
+        let _card_test = crate::d3d::tests::one_at_a_time();
         extern "system" fn engine() {}
+        extern "system" fn original_size(_: usize, _: *mut i32, _: *mut i32, _: i32, _: i32) -> i32 {
+            0
+        }
         RESETS.store(engine as *const () as usize, Release);
         let mut byte = 0u8;
         request_at(&raw mut byte as usize);
@@ -1020,6 +1037,7 @@ pub(super) mod tests {
         assert_eq!(byte, 1);
         resets();
         assert_eq!((scale(), used(taken())), (1.0, Some(1.0)));
+        assert_eq!(mip_bias::render_ratio(), 1.0);
         // Off, and another size meanwhile: one change, and none for the size.
         choose(Some(0.0));
         resets();
@@ -1027,10 +1045,19 @@ pub(super) mod tests {
         choose_scale(Some(2.0 / 3.0));
         frame_begins();
         assert_eq!((byte, used(taken())), (0, None));
+        assert_eq!(mip_bias::render_ratio(), 0.0);
         choose(None);
         resets();
         assert_eq!([side(3840, scale()), side(2160, scale())], [2560, 1440]);
+        // A grid-rounded width supersedes the nominal ratio at reset.
+        let old = SIZE.swap(original_size as *const () as usize, AcqRel);
+        let (mut w, mut h) = (0, 0);
+        size(0, &mut w, &mut h, 2560, 1440);
+        SIZE.store(old, Release);
+        assert_eq!((w, h), (1712, 960));
+        assert_eq!(mip_bias::render_ratio(), 1712.0 / 2560.0);
         choose_scale(None);
+        mip_bias::set_scale(None);
         request_at(0);
     }
 

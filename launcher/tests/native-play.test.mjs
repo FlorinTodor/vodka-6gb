@@ -6,7 +6,7 @@ import { nativeBlocked, pathsReady, pathFields } from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 const functions = ['actionbar', 'activityText', 'isBusyProcess', 'profileEditBlocked', 'launchNative',
-  'runAction', 'stopProcess', 'handleProcessStatus', 'refreshNativeMenuKey', 'updateActionbar', 'refreshReady', 'playHeading', 'isPlaying', 'getTopbarSubtitle', 'updateHomeFacts']
+  'runAction', 'stopProcess', 'handleProcessStatus', 'showNativeFailure', 'refreshNativeMenuKey', 'updateActionbar', 'refreshReady', 'playHeading', 'isPlaying', 'getTopbarSubtitle', 'updateHomeFacts']
 const script = launcherScript(statements.filter(node => functions.includes(node.name?.text))
   .map(node => node.getText().replace(/^export /, '')).join('\n'))
 
@@ -136,21 +136,60 @@ test('concurrent confirmations start only once and native Stop uses the reserved
   assert.deepEqual(s.notices, [[]])
 })
 
-test('native failures never surface raw output or invoke regular crash and save handlers', () => {
-  for (const [message, expected] of [['resolution', /1920x1080/], ['private', /native play log/]]) {
+test('native failures identify the next step without exposing helper output', () => {
+  for (const [message, expected] of [
+    ['resolution', /1920x1080/], ['prepare', /Run native preparation/],
+    ['graphics', /graphics driver/], ['rx6000', /RX 6000/], ['game', /No log was identified/],
+    ['partial', /incomplete/], ['partial:../private.log', /game folder and native package/],
+    ['private', /game folder and native package/], ['', /game folder and native package/],
+    ['log:../private.log', /game folder and native package/],
+    ['log:play-123.log\nprivate', /game folder and native package/],
+    ['log:play-123.log.exe', /game folder and native package/],
+  ]) {
     const s = fixture()
     s.handleProcessStatus({ native: true, active: true, kind: 'play' })
     s.handleProcessStatus({ native: true, active: false, kind: 'play', failed: true, message })
     assert.match(s.notices[0][0], expected)
-    assert.doesNotMatch(s.notices[0][0], /private/)
+    assert.doesNotMatch(s.notices[0][0], /private|play-123/)
     assert.equal(s.notices[0][1], true)
+    assert.equal(s.notices[0][2], undefined)
+  }
+})
+
+test('partial output preserves the warning and the verified log action', () => {
+  const s = fixture()
+  s.handleProcessStatus({ native: true, active: false, kind: 'play', failed: true, message: 'partial:play-42.log' })
+  const [text, error, actions] = s.notices[0]
+  assert.ok(error && text.includes('play-42.log') && text.includes('incomplete'))
+  assert.doesNotMatch(text, /play failed|game exited/)
+  assert.equal(actions[0].action, 'open-native-logs')
+})
+
+test('only a failed native session with a current log offers its own folder', async () => {
+  for (const name of ['play-42.log', 'play-42-987654321.log']) {
+    const s = fixture()
+    const event = { native: true, active: false, kind: 'play', message: 'log:' + name }
+    s.handleProcessStatus(event)
+    assert.equal(s.notices.length, 0)
+    s.handleProcessStatus({ ...event, failed: true })
+    const [text, error, actions] = s.notices[0]
+    assert.ok(error && text.includes(name) && text.includes('private'))
+    assert.equal(actions[0].action, 'open-native-logs')
+    s.invoke = async command => { s.commands.push(command); return true }
+    await s.runAction(actions[0].action)
+    assert.deepEqual(s.commands, ['open_native_logs'])
+    assert.equal(s.notices.length, 1)
+    s.invoke = async () => { throw new Error('private path') }
+    await s.runAction(actions[0].action)
+    assert.match(s.notices.at(-1)[0], /%LOCALAPPDATA%/)
+    assert.doesNotMatch(s.notices.at(-1)[0], /private path/)
   }
 })
 
 test('native action, confirmation, activity and errors have translations in every locale', () => {
   const dir = new URL('../src/locales/', import.meta.url)
-  const keys = [...script.matchAll(/\btx?\(['"](Play native |Native game |Requires a prepared |Unsupported native |Native play failed\. )([^'"]*)['"]/g)]
-  assert.equal(new Set(keys.map(match => match[1] + match[2])).size, 5)
+  const keys = [...script.matchAll(/\btx?\(['"](Play native |Native game |Requires a prepared |Unsupported native |Native play failed\. |Native play log |Native play is |Run native preparation |Native graphics setup |The native game |Could not open the native )([^'"]*)['"]/g)]
+  assert.equal(new Set(keys.map(match => match[1] + match[2])).size, 13)
   for (const file of readdirSync(dir).filter(f => f.endsWith('.ts'))) {
     const content = readFileSync(new URL(file, dir), 'utf8')
     for (const [, prefix, suffix] of keys) assert.ok(content.includes(JSON.stringify(prefix + suffix) + ': '), file)

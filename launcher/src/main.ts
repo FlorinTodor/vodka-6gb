@@ -593,6 +593,28 @@ async function refreshNativeMenuKey(): Promise<void> {
   }
 }
 
+// Only the separate Play native route sends these codes. Never show raw helper output.
+function showNativeFailure(message: string): void {
+  const log = /^(log|partial):(play-\d{1,10}(?:-\d{1,39})?\.log)$/.exec(message)
+  if (log) {
+    const text = log[1] === 'partial'
+      ? t('Native play log {0} may be incomplete. Keep it private.', log[2])
+      : t('Native play failed. Check {0}. Keep the full log private.', log[2])
+    setNotice(text, true,
+      [{ label: 'Open Logs Folder', action: 'open-native-logs', primary: true }])
+    return
+  }
+  switch (message) {
+    case 'resolution': setNotice(t('Unsupported native resolution. Select Default or 1920x1080 and retry.'), true); break
+    case 'prepare': setNotice(t('Run native preparation for this game folder, then try again.'), true); break
+    case 'graphics': setNotice(t('Native graphics setup failed. Check your graphics driver or switch to the normal renderer.'), true); break
+    case 'rx6000': setNotice(t('Native play is unavailable on Radeon RX 6000. Switch to the normal renderer.'), true); break
+    case 'partial': setNotice(t('Native play log may be incomplete. Check free space and folder permissions.'), true); break
+    case 'game': setNotice(t('The native game exited with an error. No log was identified for this launch.'), true); break
+    default: setNotice(t('Native play failed. Check the game folder and native package.'), true)
+  }
+}
+
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
@@ -607,9 +629,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
     if (!payload.active) {
       state.stopping = false
       state.runtimeAuto?.settled()
-      if (payload.failed) setNotice(payload.message === 'resolution'
-        ? t('Unsupported native resolution. Select Default or 1920x1080 and retry.')
-        : t('Native play failed. Check the native play log, package and preparation.'), true)
+      if (payload.failed) showNativeFailure(payload.message)
     }
     updateChrome()
     return

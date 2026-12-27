@@ -1001,6 +1001,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await invoke<void>('open_cache', { path: state.config.paths.cacheDir })
       break
     }
+    case 'open-native-logs':
+      if (!await invoke<boolean>('open_native_logs').catch(() => false)) {
+        setNotice(t('Could not open the native log folder. Check {0}.', '%LOCALAPPDATA%\\VodkaContinued\\Native'), true)
+      }
+      break
     case 'open-logs':
       await invoke<void>('open_logs')
       break

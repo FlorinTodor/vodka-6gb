@@ -1003,6 +1003,21 @@ fn open_directory(path: &Path) -> Result<()> {
     platform::open(path.as_os_str())
 }
 
+// Play native uses the standalone helper's fixed folder, separate from
+// regular and hosted logs. Accept no webview path and create nothing.
+fn native_log_folder() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VodkaContinued").join("Native");
+    (root.is_absolute() && fs::symlink_metadata(&root).ok()?.is_dir()).then_some(root)
+}
+
+#[tauri::command]
+fn open_native_logs() -> bool {
+    native_log_folder().is_some_and(|dir| open_directory(&dir).is_ok())
+}
+
 #[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     let logs = state.base.join("logs");
@@ -1179,6 +1194,7 @@ fn main() {
             previous_releases,
             install_update,
             open_logs,
+            open_native_logs,
             open_cache,
             list_mods,
             list_mod_profiles,

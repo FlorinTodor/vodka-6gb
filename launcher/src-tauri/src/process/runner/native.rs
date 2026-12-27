@@ -62,6 +62,59 @@ fn play_command(helper: &Path, config: &Config, id: &str, base: &Path) -> Result
     Ok(cmd)
 }
 
+// The standalone helper prints this line only after it writes game output.
+// Never pass stderr to the webview or search the folder for a recent file.
+fn current_play_log(line: &str, pid: u32, since: SystemTime, root: &Path) -> Option<String> {
+    let name =
+        line.strip_prefix(r"Play log for this launch: %LOCALAPPDATA%\VodkaContinued\Native\")?;
+    let stem = name.strip_suffix(".log")?;
+    let suffix = stem.strip_prefix(&format!("play-{pid}"))?;
+    if !suffix.is_empty() {
+        let stamp = suffix.strip_prefix('-')?;
+        if stamp.is_empty() || stamp.len() > 39 || !stamp.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let file = fs::symlink_metadata(root.join(name)).ok()?;
+    (file.is_file() && file.len() > 0 && file.modified().ok()? >= since).then(|| name.to_owned())
+}
+
+fn play_failure(stderr: &[u8], pid: u32, since: SystemTime, root: Option<&Path>) -> String {
+    let text = String::from_utf8_lossy(&stderr[..stderr.len().min(2048)]);
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    if first.starts_with("Play log for this launch:") {
+        // A write failure can be the only error after a successful game.
+        let partial = lines.next() == Some("The play log may be incomplete.");
+        let file = root.and_then(|dir| current_play_log(first, pid, since, dir));
+        return match (file, partial) {
+            (Some(name), true) => format!("partial:{name}"),
+            (Some(name), false) => format!("log:{name}"),
+            (None, true) => "partial".into(),
+            (None, false) => "game".into(),
+        };
+    }
+    match first {
+        s if s.starts_with("Unsupported native resolution.") => "resolution",
+        "Run native prepare first"
+        | "Invalid native generation. Run prepare again."
+        | "Native files are incomplete or damaged. Run prepare again."
+        | "Missing or changed direct3d runtime. Run prepare again."
+        | "Missing or changed nvidia runtime. Run prepare again." => "prepare",
+        s if s.starts_with("Native inputs or settings changed. Run prepare again.") => "prepare",
+        s if s.starts_with("Cannot query graphics settings.") => {
+            if text.contains("Native cannot start on Radeon RX 6000 cards yet.") {
+                "rx6000"
+            } else {
+                "graphics"
+            }
+        }
+        s if s.starts_with("Native game exited with ") => "game",
+        _ => "",
+    }
+    .into()
+}
+
 fn emit_native(app: &AppHandle, status: &Status) {
     let mut payload = serde_json::json!(status);
     payload["native"] = true.into();
@@ -154,7 +207,9 @@ impl Runner {
             active.native_stop = Some(stop);
             active.native_shortcuts = shortcuts;
         }
+        let since = SystemTime::now();
         let child = installation.spawn(cmd)?;
+        let pid = child.id();
         let mut status = Status::starting(Kind::Play);
         emit_native(&app, &status);
         tauri::async_runtime::spawn_blocking(move || {
@@ -165,12 +220,15 @@ impl Runner {
             drop(installation);
             status.failed = !matches!(&result, Ok(output) if output.status.success());
             let message = match result {
-                Ok(output) if output.stderr.starts_with(b"Unsupported native resolution.") => {
-                    "resolution"
-                }
-                _ => "",
+                Ok(output) if status.failed => play_failure(
+                    &output.stderr,
+                    pid,
+                    since,
+                    crate::native_log_folder().as_deref(),
+                ),
+                _ => String::new(),
             };
-            operation.finish(status, message.into(), |event| emit_native(&app, event));
+            operation.finish(status, message, |event| emit_native(&app, event));
         });
         Ok(())
     }
@@ -179,6 +237,102 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_failures_do_not_forward_stderr() {
+        for (error, code) in [
+            (
+                "Unsupported native resolution. Select Default",
+                "resolution",
+            ),
+            (
+                "Run native prepare first\r\nNative launch stopped.",
+                "prepare",
+            ),
+            ("Invalid native generation. Run prepare again.", "prepare"),
+            (
+                "Native inputs or settings changed. Run prepare again. For NVIDIA support, use prepare --nvidia.",
+                "prepare",
+            ),
+            (
+                "Native files are incomplete or damaged. Run prepare again.",
+                "prepare",
+            ),
+            (
+                "Missing or changed direct3d runtime. Run prepare again.",
+                "prepare",
+            ),
+            (
+                "Missing or changed nvidia runtime. Run prepare again.",
+                "prepare",
+            ),
+            (
+                "Cannot query graphics settings. \nNative cannot start on Radeon RX 6000 cards yet. Use the Normal renderer.",
+                "rx6000",
+            ),
+            (
+                "Cannot query graphics settings. Other driver message",
+                "graphics",
+            ),
+            ("Native game exited with exit code: 9", "game"),
+            (
+                "private\nNative cannot start on Radeon RX 6000 cards yet.",
+                "",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(play_failure(error.as_bytes(), 42, UNIX_EPOCH, None), code);
+        }
+    }
+
+    #[test]
+    fn incomplete_log_is_not_a_game_exit() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("play-42.log");
+        let error = b"Play log for this launch: %LOCALAPPDATA%\\VodkaContinued\\Native\\play-42.log\r\nThe play log may be incomplete.\r\nWrite failed";
+        let classify = |since| play_failure(error, 42, since, Some(folder.path()));
+        assert_eq!(classify(UNIX_EPOCH), "partial");
+        fs::write(&path, b"partial output").unwrap();
+        assert_eq!(classify(UNIX_EPOCH), "partial:play-42.log");
+        assert_eq!(
+            classify(SystemTime::now() + Duration::from_secs(60)),
+            "partial"
+        );
+    }
+
+    #[test]
+    fn only_an_existing_nonempty_log_from_this_helper_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let classify = |name: &str, since| {
+            let text = format!(
+                "Play log for this launch: %LOCALAPPDATA%\\VodkaContinued\\Native\\{name}\r\nNative game exited with exit code: 9"
+            );
+            play_failure(text.as_bytes(), 42, since, Some(root))
+        };
+        for name in ["play-42.log", "play-42-123.log"] {
+            let path = root.join(name);
+            assert_eq!(classify(name, UNIX_EPOCH), "game");
+            fs::write(&path, b"").unwrap();
+            assert_eq!(classify(name, UNIX_EPOCH), "game");
+            fs::write(&path, b"fixture").unwrap();
+            assert_eq!(classify(name, UNIX_EPOCH), format!("log:{name}"));
+            assert_eq!(
+                classify(name, SystemTime::now() + Duration::from_secs(60)),
+                "game"
+            );
+        }
+        for name in [
+            "play-420.log",
+            "play-42-.log",
+            "play-42-other.log",
+            "play-42.log.exe",
+        ] {
+            fs::write(root.join(name), b"fixture").unwrap();
+            assert_eq!(classify(name, UNIX_EPOCH), "game");
+        }
+        assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
 
     #[test]
     fn desktop_shortcuts_follow_the_saved_profile_without_writing_it() {

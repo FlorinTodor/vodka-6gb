@@ -404,7 +404,11 @@ fn work(job: &Job) -> Result<()> {
         std::fs::write(&trying, "").map_err(at(&trying))?;
         let tell = || {
             let n = done.fetch_add(1, Relaxed) + 1;
-            if n % 16 == 0 || n == total {
+            if std::env::var_os("VODKA_NATIVE_PROGRESS").is_some() {
+                if n % 64 == 0 || n == total {
+                    println!("PROGRESS {n}/{total}");
+                }
+            } else if n % 16 == 0 || n == total {
                 let left = began.elapsed().as_secs_f64() / n as f64 * (total - n) as f64;
                 print!("\r  {n} of {total} programs ({}%), {} left          ", n * 100 / total, time_of(left as u64));
                 let _ = std::io::stdout().flush();

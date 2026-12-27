@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.2 - An experimental native renderer, and help for the NVIDIA crash
+
+- **Native renderer, experimental and off by default:** **Settings → Graphics → Experimental → Renderer**. It draws straight from the game's own data. In our test flights it was as fast as the normal renderer, with steadier frames on the open road and up to 0.4 GB more video memory. It needs Windows 11 24H2. HDR, Ray Reconstruction, Neural Rendering, FSR, XeSS and mods do not work with it yet, and it crashes on some cards. Your saves are backed up before it starts. The launcher keeps it closed on Radeon RX 6000 cards, where it does not run. From **Hustler** by **CoinTosser** and contributors, brought here by **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **NVIDIA with DLSS frame generation:** the launcher warns you about the 621 drivers and names a better one. Of 954 PCs with such a driver that sent a crash report, 340 had crashed inside the driver. With 617 it was 5 of 75. The switch from Beta 3 did not help, so it is off again (`LARP_D3D12_BG_MODE`).
+- **Clearer crash messages:** the launcher recognizes this driver crash in more cases, also when Windows is the only one who saw it. It also says what a graphics card lacks for the native renderer, by **ciborg900** ([#408](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/408)).
+- **Resizable BAR** is a setting under **Settings → Advanced → Performance**. It follows your BIOS.
+- **Everything from the betas below:** the fix for AMD memory use, more FPS when the processor is the limit, mod packages for VISE, Anti-Lag 2, the Max Quality preset, MFG-Unlocker 1.8.1 and reports that show how the game ran.
+
+## 1.1.2 Beta 3 - A memory fix for AMD and fewer crashes with DLSS frame generation
+
+- **AMD cards no longer fill their video memory within a minute.** The crash protection from Beta 1 kept freed memory for good, up to 20 GB. **Sinkleberg** found and fixed the cause ([#358](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/358)). The protection is off until AMD players confirm it, `LARP_HOLD_FREED=1` turns it on. Reported by **RandonBLu** ([#298](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/298)), **branson** ([#370](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/370)) and **some1sm**.
+- **NVIDIA cards with DLSS frame generation** should crash less often. The switch from Beta 2 (`LARP_D3D12_BG_MODE=commit`) is on by default now. With it, **DistaNn** played 46 minutes, after three crashes within minutes without it ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_D3D12_BG_MODE=default` turns it off.
+- **Graphics presets no longer turn on frame generation.** They leave it as you set it. It adds delay, and with DLSS it is part of our most reported crash.
+- **F9 counts only generated frames that were really shown**, also right after Alt-Tab.
+- **Reports show how the game ran**: average and lowest FPS of the session, how they changed over time, and the video memory. To report low FPS, use **Settings → Launcher → Send a report**. Suggested by **Masonexe** on Fluxer.
+
+## 1.1.2 Beta 2 - More FPS when the processor is the limit
+
+- **About 7% more FPS on 6 cores, with the same picture.** The game program is built with training data from recorded play, as the original's releases were. Three flights each, limited to 6 cores (1080p, DLSS Performance, Series S): 69.6 instead of 64.8 FPS. On 12 cores we measured 2 to 3%.
+- **Better advice when the processor is the limit.** The game said that lower graphics won't help. It now names what does: draw distance and traffic. On 6 cores (1080p, DLSS Performance, Series S), 70% draw distance with half the people and traffic made 74 instead of about 60 FPS.
+- The launcher marks the **Performance** preset as **Recommended for your CPU** on processors with up to 12 threads.
+- **Crash reports** name the place when a driver or a library stops the game without a word (`0xC0000409`). The launcher reads the file name and position from Windows' own log.
+- Programs or players that limit Vodka to some processor cores no longer make it start threads for all of them.
+
+## 1.1.2 Beta 1 - Mod packages, help for AMD and a Max Quality preset
+
+- **Mods → VISE → Packages** lists mods that come as one folder with a `vise.mod.json`, with their name, version and program files. Each has a switch and belongs to the mod profile. The launcher only knew single plugin and script files. Suggested by **TheNewGuy89** on Fluxer.
+- **AMD cards** keep freed graphics memory until the work that still uses it has run. This should make crashes with `0x887A0006` rarer. Reported by **maurimusic4** ([#137](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/137)) and **some1sm** ([#153](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/153)), ported by **Sanjxz** ([#71](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/71)). `LARP_HOLD_FREED=0` turns it off.
+- **AMD Anti-Lag 2** can be turned on in the F10 menu. It is off by default and pauses while frame generation runs. By **Selene0623** ([#182](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/182)), suggested in [#104](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/104).
+- **MFG-Unlocker 1.8.1** replaces 1.7.3 ([#12](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/12)). The launcher swaps the old file by itself. A file you put there yourself stays.
+- **Max Quality** is a new graphics preset for high-end cards: full resolution with DLAA, or its FSR counterpart, and more detail in the distance. Suggested in [#13](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/13).
+- `LARP_STEREO_AUDIO=1` sends the sound through Windows' normal output, so that equalizers such as Realtek, Nahimic or Equalizer APO should work. Surround sound becomes stereo, so it is off by default. By **S3RAPH-1M** for the original VODKA, suggested by **OrionFalls** ([#59](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/59)).
+- **37 small savings** in processor time and memory. In our test flights the FPS stayed the same. By **Ibn_razzi** ([#140](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/140) to [#184](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/184)).
+
 ## 1.1.1 - Fewer crashes with NVIDIA frame generation
 
 - **NVIDIA cards with DLSS frame generation** may crash less often. The driver could stop when two threads used the same new shader for the first time at the same moment. Now they take turns. We could not reproduce the crash ourselves, so please tell us if it helps. Reported with careful tests by **DistaNn** ([#132](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/132)). `LARP_PSO_FIRST_BIND_LOCK=pso` brings back the earlier way.

@@ -151,23 +151,41 @@ fn kind(p: &Pipeline) -> Option<Kind> {
     Some((p.mesh.is_some(), p.pixel.is_some(), targets, g.depth_format.0))
 }
 
+/// What the game is known to fade, from two PCs' lists of hours of play: a mesh program or not, a pixel program or not, the formats of the targets and of
+/// the depth. Without these the first hour of play stood still again and again, up to 0.9 s, for forms nobody had compiled.
+const FADES: [(bool, bool, &[i32], i32); 7] = [
+    (true, true, &[29, 28, 28, 28, 34, 28], 20),
+    (true, true, &[29, 28, 28, 28, 28, 28], 20),
+    (true, false, &[], 20),
+    (true, true, &[29, 28, 34], 20),
+    (true, true, &[41, 61, 61], 20),
+    (true, true, &[10], 20),
+    (false, true, &[3], 20),
+];
+
+/// Those, and the kinds this PC was seen to fade.
+fn all_fading<'a>(drawn: impl IntoIterator<Item = &'a Wanted>) -> BTreeSet<Kind> {
+    let known = FADES.into_iter().map(|(mesh, pixel, targets, depth)| (mesh, pixel, targets.to_vec(), depth));
+    fading(drawn).into_iter().chain(known).collect()
+}
+
 /// The kinds something was drawn of with the quad mask.
 fn fading<'a>(drawn: impl IntoIterator<Item = &'a Wanted>) -> BTreeSet<Kind> {
     drawn.into_iter().filter(|(_, quad)| *quad).filter_map(|(p, _)| kind(p)).collect()
 }
 
-/// A name for the kinds this PC was seen to fade ([`fading`]), by which [`in_order`] adds forms with the quad mask for all of a kind: another name when
+/// A name for the kinds that fade ([`all_fading`]), by which [`in_order`] adds forms with the quad mask for all of a kind: another name when
 /// the game faded something of a new kind, and the same one however much else was drawn with. Only reads the list.
 pub(super) fn fading_in(folder: &Path) -> Name {
     let have = std::fs::read(folder.join(FILE)).unwrap_or_default();
-    fading(Said::of(&have).met.iter().map(|(of, _)| of)).iter().fold(NAMELESS, |all, (mesh, pixel, targets, depth)| {
+    all_fading(Said::of(&have).met.iter().map(|(of, _)| of)).iter().fold(NAMELESS, |all, (mesh, pixel, targets, depth)| {
         let words = [i32::from(*mesh), i32::from(*pixel), targets.len() as i32].into_iter().chain(targets.iter().copied()).chain([*depth]);
         name(all, &words.flat_map(i32::to_le_bytes).collect::<Vec<u8>>())
     })
 }
 
 /// The pipelines of `all` and `drawn`, those that the game will most likely want first, each with a number for that: what was drawn with (0), what is
-/// made of programs something was drawn with, what has one of them, the rest; then, with the quad mask, all of a kind that something was drawn with so.
+/// made of programs something was drawn with, what has one of them, the rest; then, with the quad mask, all of a kind that fades.
 pub(super) fn in_order(all: Vec<Pipeline>, drawn: Vec<Wanted>) -> Vec<(u8, Wanted)> {
     let programs = |p: &Pipeline| [p.compute, p.mesh, p.vertex, p.pixel].into_iter().flatten().collect::<Vec<u64>>();
     let seen: HashSet<u64> = drawn.iter().flat_map(|(p, _)| programs(p)).collect();
@@ -182,7 +200,7 @@ pub(super) fn in_order(all: Vec<Pipeline>, drawn: Vec<Wanted>) -> Vec<(u8, Wante
         })
         .collect();
     rest.sort_by_key(|r| r.0);
-    let fading = fading(&drawn);
+    let fading = all_fading(&drawn);
     let whole = drawn.iter().filter(|(_, quad)| !quad).map(|(p, _)| p).chain(rest.iter().map(|(_, p)| p));
     let fades = whole.filter(|p| kind(p).is_some_and(|k| fading.contains(&k)) && known.insert(name_of(p, true)));
     let masked: Vec<_> = fades.map(|p| (4, (p.clone(), true))).collect();
@@ -195,6 +213,20 @@ mod tests {
     use crate::render::compiled::tests::folder;
     use crate::render::pipelines::{KEPT, Pipelines, STAYS};
     use std::time::{Duration, Instant};
+
+    /// What the game was seen to fade, for [`FADES`]: `HUSTLER_TEST_DRAWN=<drawn.bin>;<another>`.
+    #[test]
+    #[ignore = "needs lists of a player's"]
+    fn the_kinds_that_fade_are_said() {
+        for path in std::env::var("HUSTLER_TEST_DRAWN").unwrap().split(';') {
+            let have = std::fs::read(path).unwrap();
+            let said = Said::of(&have);
+            let count = |k: &Kind| said.met.iter().filter(|((p, quad), _)| *quad && kind(p).as_ref() == Some(k)).count();
+            let kinds = fading(said.met.iter().map(|(of, _)| of));
+            println!("{path}: {} drawn with", said.met.len());
+            kinds.iter().for_each(|k| println!("  {k:?} {}", count(k)));
+        }
+    }
 
     /// A compute pipeline's description, as the engine's are written down; and one of a vertex and a pixel program.
     fn compute(hash: u64) -> Vec<u8> {
@@ -368,7 +400,7 @@ mod tests {
     fn a_new_kind_that_fades_has_a_name_of_its_own() {
         let at = folder("fading");
         let nothing = fading_in(&at);
-        assert!(nothing == NAMELESS && !at.join(FILE).exists(), "it only reads");
+        assert!(nothing != NAMELESS && !at.join(FILE).exists(), "it only reads, and knows some already");
         let (drawn, _) = Drawn::open(&at).expect("a list");
         // Drawn whole, and compute: neither fades. (Nothing is drawn with a compute pipeline and the quad mask.)
         for words in [pair(1, 2), pair(3, 4), compute(7)] {
@@ -393,6 +425,15 @@ mod tests {
         drawn.note(&shadow, true, &alone);
         assert!(![nothing, one].contains(&fading_in(&at)));
         let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn what_the_game_is_known_to_fade_is_wanted_before_anything_was_drawn() {
+        // A vertex and a pixel program that draw like the last of the known kinds, and one that draws like none.
+        let mut like = of(&pair(1, 2));
+        let g = like.graphics.as_mut().expect("it draws");
+        (g.targets.NumRenderTargets, g.targets.RTFormats[0].0, g.depth_format.0) = (1, 3, 20);
+        assert_eq!(hashes(&in_order(vec![like, of(&pair(3, 4))], Vec::new()).into_iter().map(|(_, w)| w).collect::<Vec<_>>()), [(1, 2, false), (3, 4, false), (1, 2, true)]);
     }
 
     #[test]

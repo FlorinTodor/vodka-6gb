@@ -921,6 +921,7 @@ extern "system" fn frame_ends() -> u64 {
             r.rows_in_place();
             if super::listing::on() {
                 super::listing::lay("-buffers.txt".into(), s.buffers.all().into_bytes());
+                super::listing::lay("-space.txt".into(), s.r.space.owners().into_bytes());
                 if labels::on() {
                     super::listing::lay("-labels.txt".into(), labels::text(s.base).into_bytes());
                 }

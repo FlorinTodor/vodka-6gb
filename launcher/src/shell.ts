@@ -6,7 +6,7 @@ import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './gr
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, menuOpener, noteMenuOpener, placeMenu, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
-import { icons, pathsReady } from './controls'
+import { icons, nativeBlocked, pathsReady } from './controls'
 import { refreshDisplays } from './displays'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { confirmAction } from './confirm'
@@ -772,7 +772,7 @@ async function launchNative(): Promise<void> {
   const profile = state.config.activeProfile
   const game = state.config.paths.gameDir
   // A saved installation can be back in setup solely to repair the regular core.
-  const available = () => state.boot?.nativePlay && !state.boot.platform?.importPath &&
+  const available = () => state.boot?.nativePlay && !nativeBlocked(state.hardware) && !state.boot.platform?.importPath &&
     !(state.firstRunPending && state.boot.firstRun) && !state.pendingPaths?.size &&
     !state.runtimeAuto?.active && !state.runtimeBusy && !state.setupBusy && !state.modsBusy &&
     !state.process?.active && !state.benchmarkActive && !state.stopping && !state.editingProfile &&

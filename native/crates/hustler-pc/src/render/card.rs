@@ -74,7 +74,15 @@ fn capped_budget(system: u64, cap: Option<u64>) -> u64 {
     cap.map_or(system, |bytes| bytes.min(system))
 }
 
-/// Keep this much of the effective budget free for new work.
+/// Tests: as if Windows gave us no more of the card's memory than so much (`LARP_PRETEND_BUDGET_MB`), as on a smaller card.
+pub(super) fn pretended(room: u64) -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    room.min(*MOST.get_or_init(|| {
+        std::env::var("LARP_PRETEND_BUDGET_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mb| mb > 0).map_or(u64::MAX, |mb| mb << 20)
+    }))
+}
+
+/// So much of what Windows gives us is left free, or the card's memory is short.
 const SHORT: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
@@ -134,7 +142,8 @@ fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
     let mut said = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: as above.
     unsafe { adapter.as_ref()?.QueryVideoMemoryInfo(0, kind, &mut said) }.ok()?;
-    Some([said.CurrentUsage, said.Budget])
+    let room = if kind == DXGI_MEMORY_SEGMENT_GROUP_LOCAL { pretended(said.Budget) } else { said.Budget };
+    Some([said.CurrentUsage, room])
 }
 
 /// The cards of this PC, the one Windows (or the player, in its settings) wants for a game first.
@@ -361,10 +370,10 @@ mod tests {
 
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
-        assert_eq!(Can::default().lacks().len(), 7);
-        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true };
+        assert_eq!(Can::default().lacks().len(), 6);
+        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
-        assert_eq!(Can { rays: 10, in_place: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["ray tr", "memory"]);
+        assert_eq!(Can { rays: 10, barriers: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["ray tr", "enhanc"]);
     }
 
     #[test]

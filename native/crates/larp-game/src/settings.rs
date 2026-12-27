@@ -82,6 +82,8 @@ pub enum Target {
     DisplayMode,
     /// How many refreshes of the screen a present waits for: 0 none, 1 to 4.
     VSync,
+    /// Pictures in even steps where the title cannot keep its rate: 0 off, 1 on (default).
+    FramePacing,
     /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
     Hdr,
     /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
@@ -130,6 +132,7 @@ impl Target {
             // (The blur of what is out of focus flickers with programs made from source: `ScreenEffect::by_default`.)
             Target::ScreenEffect(effect) => Some(if effect.by_default() { "on" } else { "off" }),
             Target::DisplayMode => Some("borderless"),
+            Target::FramePacing => Some("on"),
             Target::VSync | Target::Hdr | Target::PerfOverlay => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelKey(key) => Some(key),
@@ -165,6 +168,7 @@ impl Target {
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::VSync
+            | Target::FramePacing
             | Target::Hdr
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -579,6 +583,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("borderless", 1.0), c("windowed", 0.0)],
         when: When::Now,
         env: Some("LARP_DISPLAY_MODE"),
+    },
+    Setting {
+        key: "frame_pacing",
+        page: Page::Picture,
+        label: "Smooth frame pacing",
+        about: "Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.",
+        target: Target::FramePacing,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_FRAME_PACING"),
     },
     Setting {
         // (The key the earlier layer has it under. Its "latent sync" is not among them.)

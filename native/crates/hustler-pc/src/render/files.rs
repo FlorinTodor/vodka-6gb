@@ -42,6 +42,13 @@ const FRAMES: u64 = 6;
 const RESERVE: u64 = 1 << 30;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
+/// Of textures nobody shows, no more than this is kept, however much room there is (`LARP_KEPT_TEXTURES_MB`). In a flight through the city the
+/// game was as fast with 128 MiB of them as with 2.4 GiB.
+const MOST_KEPT: u64 = 128;
+fn most_kept() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("LARP_KEPT_TEXTURES_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(MOST_KEPT).saturating_mul(1 << 20))
+}
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
 const STAGED: usize = 256 << 20;
 /// Memory for reads that is kept for the next ones, in blocks of two to the power of so much and more.
@@ -1282,7 +1289,7 @@ impl Files {
             budget.saturating_sub(RESERVE).saturating_sub(others)
         });
         // (Whatever Windows says: somebody has just got none.)
-        let most = if self.card.is_full() { 0 } else { most };
+        let most = if self.card.is_full() { 0 } else { most.min(most_kept()) };
         let gone = books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);
     }

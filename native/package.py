@@ -60,12 +60,13 @@ def source_revision():
 
     try:
         git("ls-files", "--error-unmatch", "--", "native/package.py", "native/Cargo.lock")
-        # BCPack embeds two files from outside the native workspace.
+        # BCPack and the shared frame pacer compile from outside this workspace.
         # Cargo also reads the parent configuration and bundled libraries.
         status = git("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames",
                      "--untracked-files=normal",
                      "--ignore-submodules=none", "--",
-                     "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack")
+                     "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
+                     "crates/larp-gpu/src/frame/framepace.rs")
     except (OSError, subprocess.SubprocessError):
         return None
     # Porcelain v2 puts branch metadata in # headers. Never copy names,

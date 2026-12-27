@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { pathsReady, pathFields } from '../src/controls.ts'
+import { nativeBlocked, pathsReady, pathFields } from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 const functions = ['actionbar', 'activityText', 'isBusyProcess', 'profileEditBlocked', 'launchNative',
@@ -19,7 +19,7 @@ function fixture() {
     icons: {}, firstRunReady: () => false, firstRunPlayHint: () => '', shadersReady: () => false,
     playWhenDone: () => false, setPlayWhenDone() {}, focusAfterStart: false,
     el: key => controls[key] ??= { classList: { toggle() {} }, hidePopover() {} },
-    pathFields, pathsReady, lastFacts: new WeakMap(),
+    nativeBlocked, pathFields, pathsReady, lastFacts: new WeakMap(),
     t: (text, key) => text.replace('{0}', key), tx: text => text, esc: text => text.replaceAll('<', '&lt;'),
     commands: [], notices: [], prompts: [],
     async confirmAction(...args) { s.prompts.push(args); return true },
@@ -58,6 +58,31 @@ test('native play requires consent and flushes the active profile without requir
   cancel.confirmAction = async () => false
   await cancel.launchNative()
   assert.deepEqual(cancel.commands, [])
+})
+
+test('the separate native action follows the renderer gate even after confirmation', async () => {
+  for (const [arch, os, reason] of [
+    ['rdna2', '10.0.26100', 'RX 6000'],
+    ['rdna3', '10.0.22631', '24H2'],
+  ]) {
+    const s = fixture()
+    s.hardware = { arch, os }
+    s.updateActionbar()
+    assert.equal(s.el('native-play').disabled, true)
+    assert.ok(s.el('native-play').title.includes(reason))
+    await s.launchNative()
+    assert.deepEqual(s.commands, [])
+    s.hardware = { arch: 'rdna3', os: '10.0.26100' }
+    s.updateActionbar()
+    assert.equal(s.el('native-play').disabled, false)
+    assert.equal(s.el('native-play').title, '')
+    s.confirmAction = async () => {
+      s.hardware = { arch, os }
+      return true
+    }
+    await s.launchNative()
+    assert.deepEqual(s.commands, [])
+  }
 })
 
 test('native button and action reject busy, unconfigured and unsupported states', async () => {

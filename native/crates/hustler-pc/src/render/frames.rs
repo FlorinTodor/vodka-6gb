@@ -30,6 +30,11 @@ pub(super) fn most() -> Option<u32> {
     Some(MOST.load(Relaxed)).filter(|&n| n > 0)
 }
 
+/// Whether pictures are shown in even steps where the game cannot keep its rate ([`super::framepace`]).
+pub fn evenly(on: bool) {
+    super::framepace::set(on);
+}
+
 /// How many refreshes of the screen each picture waits for.
 static REFRESHES: AtomicU32 = AtomicU32::new(0);
 

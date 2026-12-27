@@ -191,7 +191,12 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 
 #[tauri::command]
 async fn hardware_info() -> Reply<hardware::Hardware> {
-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+    async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        platform::ask_resizable_bar();
+        hardware::detect()
+    })
+    .await.map_err(|e|e.to_string())
 }
 
 #[tauri::command]

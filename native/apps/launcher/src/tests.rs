@@ -612,7 +612,7 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
                 calls += 1;
                 cmd
             },
-            File::create(&log).unwrap(),
+            Some(File::create(&log).unwrap()),
         );
         assert_eq!(calls, actions.len());
         assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
@@ -674,4 +674,100 @@ fn shader_progress_follows_the_active_launch_without_changing_preparation() {
     }
     assert!(dir.session("prepare", &[flag, "hidden"]).is_err());
     assert!(isolated(OsStr::new("larp_hide_pipeline_banner")));
+}
+
+#[test]
+fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
+    for kept in [
+        "LARP_RESOLUTION",
+        "larp_console",
+        "LARP_DATA_DIR",
+        "LARP_MNK_BINDINGS",
+        "LARP_OWNED",
+    ] {
+        assert!(is_launchers(kept.as_ref()), "{kept}");
+    }
+    for ours in [
+        "LARP_PC_DLSS",
+        "LARP_D3D12_BG_MODE",
+        "LARP_CACHE_DIR",
+        "LARP_GAME_DIR",
+        "LARP_MODS_DIR",
+        "HUSTLER_COLLECTS",
+        "VODKA_NATIVE_ADAPTER",
+        "PATH",
+    ] {
+        assert!(!is_launchers(ours.as_ref()), "{ours}");
+    }
+    let game = Folder::new("hosted");
+    let parse = |options: &[&str]| {
+        let args: Vec<_> = ["play", game.0.to_str().unwrap()]
+            .iter()
+            .chain(options)
+            .map(|a| a.to_string())
+            .collect();
+        Session::parse(
+            &args,
+            env::temp_dir().join("installation").join("native"),
+            env::temp_dir().join("root"),
+        )
+    };
+    let hosted = parse(&["--hosted"]).unwrap();
+    assert_eq!(hosted.sdk(), env::temp_dir().join("installation"));
+    assert_eq!(
+        parse(&[]).unwrap().sdk(),
+        env::temp_dir().join("root").join("sdk")
+    );
+    assert!(parse(&["--hosted", "--hosted"]).is_err());
+}
+
+#[test]
+fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
+    let folder = Folder::new("native-hosted");
+    let cache = folder.0.join("installation");
+    let mut hosted = folder.session("play", &["--hosted"]).unwrap();
+    assert!(hosted.use_host_root(Some("relative".into())).is_err());
+    hosted.use_host_root(Some(cache.clone().into())).unwrap();
+    assert_eq!(hosted.root, cache);
+    let mut standalone = folder.session("play", &[]).unwrap();
+    let before = standalone.root.clone();
+    standalone.use_host_root(Some(cache.into())).unwrap();
+    assert_eq!(standalone.root, before);
+    for (args, expected) in [
+        (&["--hosted"][..], Some("faults")),
+        (&["--hosted", "--dred", "off"], None),
+        (&["--dred", "full", "--hosted"], Some("1")),
+    ] {
+        let session = folder.session("play", args).unwrap();
+        for check in [false, true] {
+            let child = session.runtime(&folder.0, check);
+            let value = child
+                .get_envs()
+                .find(|(k, _)| *k == "LARP_D3D12_DRED")
+                .and_then(|(_, v)| v);
+            assert_eq!(
+                value,
+                if check {
+                    None
+                } else {
+                    expected.map(OsStr::new)
+                }
+            );
+        }
+    }
+    assert!(folder.session("prepare", &["--hosted", "--fetch"]).is_err());
+    let session = folder
+        .session("play", &["--hosted", "--controller-only=xbox"])
+        .unwrap();
+    for cmd in [
+        session.runtime(&folder.0, false),
+        session.configured(&folder.0, false),
+    ] {
+        let vars: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            vars[OsStr::new("VODKA_NATIVE_CONTROLLER_ONLY")],
+            Some(OsStr::new("1"))
+        );
+        assert_eq!(vars[OsStr::new("LARP_PROMPTS")], Some(OsStr::new("xbox")));
+    }
 }

@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod family;
 #[path = "../../../restart.rs"]
 pub mod restart;
 
@@ -56,6 +58,8 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    /// Started by VODKA's launcher, with the player's settings in its variables.
+    hosted: bool,
     desktop_stop: Option<String>,
     controller_only: Option<&'static str>,
     dred: Option<&'static str>,
@@ -137,15 +141,30 @@ fn number(text: Option<&str>, error: &'static str) -> Result<u64> {
         .ok_or_else(|| error.into())
 }
 
-fn child(exe: &Path, cwd: &Path) -> Command {
+fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(cwd);
     for (key, _) in env::vars_os() {
-        if isolated(&key) {
+        if isolated(&key) && !(hosted && is_launchers(&key)) {
             cmd.env_remove(key);
         }
     }
     cmd
+}
+
+/// What the player chose in VODKA's launcher. (Not what steers a renderer: those are other switches here.)
+fn is_launchers(key: &OsStr) -> bool {
+    let key = key.to_string_lossy().to_ascii_uppercase();
+    key.starts_with("LARP_")
+        && ![
+            "LARP_PC_",
+            "LARP_D3D12_",
+            "LARP_CACHE_DIR",
+            "LARP_GAME_DIR",
+            "LARP_MODS_DIR",
+        ]
+        .iter()
+        .any(|p| key.starts_with(p))
 }
 
 fn isolated(key: &OsStr) -> bool {
@@ -167,9 +186,12 @@ fn run(cmd: &mut Command) -> Result<()> {
 
 // A matching runtime asks this helper to start the next game after the old
 // one exits. Keep one lock and log, but wait for every process in the chain.
-fn play(command: impl FnMut(Option<&str>) -> Command, mut log: File) -> Result<()> {
+fn play(command: impl FnMut(Option<&str>) -> Command, mut log: Option<File>) -> Result<()> {
     let mut log_error = None;
-    let status = restart::supervise(command, |cmd| play_once(cmd, &mut log, &mut log_error))?;
+    let status = restart::supervise(command, |mut cmd| match log.as_mut() {
+        Some(log) => play_once(cmd, log, &mut log_error),
+        None => cmd.status(),
+    })?;
     if !status.success() {
         return Err(format!("Native game exited with {status}").into());
     }
@@ -331,7 +353,7 @@ impl Session {
         let mut card_budget = None;
         let mut stream_budget = None;
         let mut dstorage_gb = None;
-        let (mut nvidia, mut fetch) = (false, false);
+        let (mut nvidia, mut fetch, mut hosted) = (false, false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
             match arg {
@@ -390,6 +412,7 @@ impl Session {
                 "--no-nvidia" if !nvidia && !skip_nvidia && action != Action::Prepare => {
                     skip_nvidia = true
                 }
+                "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--resolution" if resolution.is_none() => {
                     resolution = Some(args.next().ok_or(USAGE)?);
@@ -397,7 +420,12 @@ impl Session {
                 _ => return Err(USAGE.into()),
             }
         }
-        if (profile && !nvidia) || game.is_empty() || !root.is_absolute() || !bin.is_absolute() {
+        if (profile && !nvidia)
+            || (hosted && fetch)
+            || game.is_empty()
+            || !root.is_absolute()
+            || !bin.is_absolute()
+        {
             return Err(USAGE.into());
         }
         // Merge once so explicit options always win, in either order. Apply
@@ -430,7 +458,13 @@ impl Session {
         if dstorage_gb > u64::MAX >> 30 {
             return Err(CACHE_ERROR.into());
         }
-        let dred = dred.unwrap_or(saved.gpu_crash_diagnostics.then_some("1"));
+        let dred = dred.unwrap_or_else(|| {
+            if saved.gpu_crash_diagnostics {
+                Some("1")
+            } else {
+                hosted.then_some("faults")
+            }
+        });
         let game = fs::canonicalize(game)?;
         Ok(Self {
             action,
@@ -450,7 +484,23 @@ impl Session {
             stream_budget,
             dstorage_gb,
             fetch,
+            hosted,
         })
+    }
+
+    // Only the installed launcher selects a shared cache. A standalone launch
+    // must ignore this variable even if an option value looks like a flag.
+    fn use_host_root(&mut self, root: Option<std::ffi::OsString>) -> Result<()> {
+        if self.hosted
+            && let Some(path) = root.filter(|p| !p.is_empty())
+        {
+            let root = PathBuf::from(path);
+            if !root.is_absolute() {
+                return Err("Expected an absolute native cache directory".into());
+            }
+            self.root = root;
+        }
+        Ok(())
     }
 
     fn packages(&self) -> &'static [&'static str] {
@@ -462,7 +512,28 @@ impl Session {
     }
 
     fn tool(&self, name: &str) -> Command {
-        child(&self.bin.join(name), &self.root)
+        let mut cmd = child(&self.bin.join(name), &self.root, false);
+        if self.hosted {
+            cmd.env("VODKA_NATIVE_PROGRESS", "1");
+        }
+        cmd
+    }
+
+    /// Where the files of Microsoft's and NVIDIA's are: VODKA's own installation has them in the same folders.
+    fn sdk(&self) -> PathBuf {
+        match self.bin.parent() {
+            Some(installation) if self.hosted => installation.to_path_buf(),
+            _ => self.root.join("sdk"),
+        }
+    }
+
+    fn has(&self, folder: &Path, package: &str) -> bool {
+        self.tool("shadermaker.exe")
+            .arg("has")
+            .arg(folder)
+            .arg(package)
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
@@ -472,22 +543,26 @@ impl Session {
     }
 
     fn configured(&self, dir: &Path, check: bool) -> Command {
-        let mut cmd = child(&dir.join("larp.exe"), &self.root);
+        let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
-            .env("LARP_DATA_DIR", self.root.join("data"))
             .env("LARP_CACHE_DIR", self.root.join("cache"))
-            .env("LARP_NO_MODS", "1")
-            .env(
-                "LARP_DSTORAGE_CACHE_GB",
-                if check {
-                    DEFAULT_DSTORAGE_GB
-                } else {
-                    self.dstorage_gb
-                }
-                .to_string(),
-            )
-            .env("LARP_RESOLUTION", &self.resolution);
+            .env("LARP_NO_MODS", "1");
+        let limit = if check {
+            DEFAULT_DSTORAGE_GB
+        } else {
+            self.dstorage_gb
+        };
+        let defaults = [
+            ("LARP_DATA_DIR", self.root.join("data").into_os_string()),
+            ("LARP_DSTORAGE_CACHE_GB", limit.to_string().into()),
+            ("LARP_RESOLUTION", self.resolution.clone().into()),
+        ];
+        for (name, value) in defaults {
+            if !self.hosted || env::var_os(name).is_none_or(|v| v.is_empty()) {
+                cmd.env(name, value);
+            }
+        }
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
         }
@@ -566,7 +641,7 @@ impl Session {
         );
         let dir = self.root.join(&id);
         fs::create_dir(&dir)?;
-        let sdk = self.root.join("sdk");
+        let sdk = self.sdk();
         run(self
             .tool("hustler.exe")
             .arg("pc-program")
@@ -630,12 +705,34 @@ impl Session {
             fs::create_dir_all(&self.root)?;
             Some(lock(&self.root)?)
         };
+        #[cfg(windows)]
+        if self.hosted && self.action != Action::Plan {
+            family::begin()?;
+        }
+        if self.hosted
+            && self.nvidia
+            && self.action != Action::Plan
+            && !self.has(&self.sdk(), "nvidia")
+        {
+            println!(
+                "DLSS is off: the installation does not have the versions of DLSS and Streamline that this renderer was tested with."
+            );
+            self.nvidia = false;
+        }
         if self.action == Action::Prepare {
             let (key, adapter) = self.key()?;
             return self.prepare(&key, &adapter);
         }
-        let current = Generation::read(&self.root)?;
-        self.nvidia |= current.as_ref().is_some_and(|g| g.nvidia);
+        let current = Generation::read(&self.root);
+        // Hosted selection follows the current adapter and installed SDK. Standalone
+        // generation records retain the choice made during preparation.
+        if !self.hosted {
+            self.nvidia |= current
+                .as_ref()
+                .map_err(|e| e.to_string())?
+                .as_ref()
+                .is_some_and(|g| g.nvidia);
+        }
         if self.action == Action::Plan {
             println!("Native Series X resolution: {}", self.resolution);
             if self.dstorage_gb == 0 {
@@ -675,9 +772,18 @@ impl Session {
             );
             return Ok(());
         }
-        let generation = current.ok_or("Run native prepare first")?;
         let (key, adapter) = self.key()?;
-        let dir = generation.selected(&key)?;
+        let select = |current: Result<Option<Generation>>| {
+            current?.ok_or("Run native prepare first")?.selected(&key)
+        };
+        let dir = match select(current) {
+            Err(why) if self.hosted => {
+                println!("{why} Preparing now.");
+                self.prepare(&key, &adapter)?;
+                select(Generation::read(&self.root))?
+            }
+            found => found?,
+        };
         for package in self.packages() {
             run(self
                 .tool("shadermaker.exe")
@@ -686,8 +792,15 @@ impl Session {
                 .arg(package))
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
         }
-        let log = File::create(self.root.join(format!("play-{}.log", std::process::id())))?;
-        play(
+        // The desktop reads the hosted output. Standalone launches keep one log across restarts.
+        let log = if self.hosted {
+            None
+        } else {
+            Some(File::create(
+                self.root.join(format!("play-{}.log", std::process::id())),
+            )?)
+        };
+        let played = play(
             |arguments| {
                 let mut cmd = match arguments {
                     None => self.runtime(&dir, false),
@@ -704,7 +817,12 @@ impl Session {
                 cmd
             },
             log,
-        )
+        );
+        #[cfg(windows)]
+        if let Some(family) = family::ours() {
+            family.until_alone();
+        }
+        played
     }
 }
 
@@ -713,10 +831,12 @@ fn start() -> Result<()> {
         .parent()
         .ok_or("Missing executable directory")?
         .to_path_buf();
+    let args: Vec<_> = env::args().skip(1).collect();
     let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?)
         .join("VodkaContinued")
         .join("Native");
-    let session = Session::parse(&env::args().skip(1).collect::<Vec<_>>(), bin, root)?;
+    let mut session = Session::parse(&args, bin, root)?;
+    session.use_host_root(env::var_os("VODKA_NATIVE_ROOT"))?;
     session.execute()
 }
 

@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(windows)]
 mod native;
+#[cfg(windows)]
+use super::native as hosted;
 
 // umu probes our Wine Z: argument as a Unix path. Keep passing that argument
 // for GE's stdout and exit status. Only clarify the exact probe for the
@@ -239,8 +241,19 @@ impl Runner {
         let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
+        #[cfg(windows)]
+        if hosted::chosen(&config, kind)
+            && let Some(why) = hosted::refused(&hardware.arch, &hardware.os)
+        {
+            anyhow::bail!(why);
+        }
         let mut first = planned(&ctx, &config, &root, kind, false)?;
         self.check_cancelled()?;
+        #[cfg(windows)]
+        if kind == Kind::Play && hosted::chosen(&config, kind) {
+            crate::save_import::before_native(&config.paths.data_dir)
+                .context("Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.")?;
+        }
         let overrides = if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);
             Some(settings::save(&config.paths.data_dir, &changes)?)
@@ -397,6 +410,12 @@ impl Runner {
                             {
                                 crash.details_follow();
                             }
+                            #[cfg(windows)]
+                            if let Some(crash) = &mut crash
+                                && hosted::chosen(&config, kind)
+                            {
+                                crash.step_before_report(crash::NATIVE_STEP);
+                            }
                             output.status.startup_error = startup_error;
                             output.status.crash = crash;
                             if let Some(hint) = report
@@ -443,6 +462,15 @@ impl Runner {
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
+        #[cfg(windows)]
+        if hosted::chosen(config, kind) {
+            let shown = std::cell::RefCell::new(&mut *output);
+            hosted::ensure_there(root, || {
+                shown.borrow_mut().message("Downloading the native renderer…");
+                crate::updater::fetch_native(root, &|_, _| {})
+            })?;
+            self.check_cancelled()?;
+        }
         if apply_truekeys_compat(
             &mut first,
             kind,
@@ -635,7 +663,8 @@ impl Runner {
                     diagnostics.preparation.combined(line);
                 }
                 unknown_prepare |= unsupported_preparation(&lower);
-                if output.status.kind == Kind::Shaders {
+                // (The native renderer prepares before it plays, if that was not done.)
+                if output.status.kind == Kind::Shaders || line.text.starts_with("PROGRESS ") {
                     if let Some((done, total)) = progress(&line.text) {
                         output.status.done = Some(done);
                         output.status.total = Some(total);

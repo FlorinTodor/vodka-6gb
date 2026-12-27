@@ -17,6 +17,13 @@ use crate::{Result, at, put};
 /// A file out of a package: its name there, where it goes below `bin`, and the SHA-256 of what it must be.
 struct Wanted(&'static str, &'static str, &'static str);
 
+impl Wanted {
+    /// A license: nothing runs without the others, everything without these.
+    fn is_text(&self) -> bool {
+        self.1.ends_with(".txt")
+    }
+}
+
 struct Package {
     /// What `MAKE.cmd` calls it.
     name: &'static str,
@@ -43,11 +50,10 @@ const PACKAGES: [Package; 2] = [
         host: "github.com",
         path: "/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
         files: &[
+            // (DLSS itself is asked without Streamline: of that only frame generation and Reflex are loaded, `streamline.rs`.)
             Wanted("bin/x64/nvngx_dlss.dll", "dlss/nvngx_dlss.dll", "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
-            Wanted("bin/x64/nvngx_dlss.dll", "streamline/nvngx_dlss.dll", "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
             Wanted("bin/x64/nvngx_dlssg.dll", "streamline/nvngx_dlssg.dll", "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"),
             Wanted("bin/x64/sl.common.dll", "streamline/sl.common.dll", "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"),
-            Wanted("bin/x64/sl.dlss.dll", "streamline/sl.dlss.dll", "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e"),
             Wanted("bin/x64/sl.dlss_g.dll", "streamline/sl.dlss_g.dll", "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"),
             Wanted("bin/x64/sl.interposer.dll", "streamline/sl.interposer.dll", "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"),
             Wanted("bin/x64/sl.pcl.dll", "streamline/sl.pcl.dll", "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"),
@@ -77,13 +83,20 @@ fn sha256(data: &[u8]) -> String {
 /// Whether all of package `name` is below `bin`. The Direct3D runtime has to be the very one: `larp.exe` says which it wants, and Windows
 /// starts no other. Require the reviewed versions for the optional NVIDIA files too.
 pub fn there(bin: &Path, name: &str) -> Result<bool> {
-    Ok(package(name)?.files.iter().all(|w| std::fs::read(bin.join(w.1)).is_ok_and(|data| sha256(&data) == w.2)))
+    Ok(package(name)?.files.iter().all(|w| match std::fs::read(bin.join(w.1)) {
+        Ok(data) => sha256(&data) == w.2,
+        Err(_) => w.is_text(),
+    }))
 }
 
 /// Stage only pinned dependencies and their licenses into a fresh generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
     for Wanted(_, relative, digest) in package(name)?.files {
         let path = source.join(relative);
+        // (An installation of VODKA's keeps some licenses elsewhere, or none beside files the player fetched.)
+        if relative.ends_with(".txt") && !path.exists() {
+            continue;
+        }
         let bytes = std::fs::read(&path).map_err(at(&path))?;
         if sha256(&bytes) != *digest {
             return Err(format!("{} is not the pinned file", path.display()));

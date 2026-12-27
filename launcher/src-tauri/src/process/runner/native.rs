@@ -121,6 +121,11 @@ impl Runner {
     }
 
     pub fn start_native(&self, app: AppHandle, base: &Path, config: Config) -> Result<()> {
+        // The separate play button must respect the same startup limits as Renderer.
+        let hardware = crate::hardware::detect();
+        if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os) {
+            anyhow::bail!(why);
+        }
         let operation = self.reserve(Kind::Play)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let root = launcher.parent().context("Missing launcher folder")?;

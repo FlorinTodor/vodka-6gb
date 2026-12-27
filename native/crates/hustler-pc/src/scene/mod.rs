@@ -469,6 +469,20 @@ fn numbers(frames: &[f32]) -> String {
     )
 }
 
+/// How evenly the pictures of the last `whole` milliseconds came: an eye sees by how much one takes longer than the one before, whatever the rate.
+fn steps(times: &[f32], whole: f32) -> String {
+    let mut gone = 0.0;
+    let count = times.iter().rev().take_while(|&&ms| { gone += ms; gone <= whole }).count();
+    let of = &times[times.len() - count..];
+    if of.is_empty() {
+        return "nothing".into();
+    }
+    let steps: Vec<f32> = of.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+    let mean = steps.iter().sum::<f32>() / steps.len().max(1) as f32;
+    let large = steps.iter().filter(|&&ms| ms > 5.0).count();
+    format!("{mean:.1} ms from one to the next, {large} times more than 5 ms; {}", numbers(of))
+}
+
 impl Scene {
     fn new(steps: Vec<Step>, shots: &Path, pictures: Box<dyn Pictures>, ms: fn() -> u128, touched: fn() -> Option<Duration>) -> Self {
         let shots = shots.to_path_buf();
@@ -757,7 +771,9 @@ impl Scene {
                     {
                         tracing::info!("scene: the flight ends: {legs} leg(s) in {:.3} s, {}", (ends - began) as f64 / 1000.0, stamp(frame));
                         let (here, taken) = (self.here(), camera::times_taken() - self.score.taken);
+                        let whole: f32 = self.score.frames.iter().sum();
                         tracing::info!("scene: score {here}: {}; picture taken back {taken} time(s)", self.score.ends());
+                        tracing::info!("scene: shown {here}: {}", steps(&crate::render::frames::last_minute(), whole));
                     }
                     self.doing = Doing::Next;
                 }
@@ -1319,6 +1335,14 @@ mod tests {
         score.frame(false);
         score.frame(true);
         assert_eq!(score.frames.len(), 1);
+    }
+
+    #[test]
+    fn how_evenly_pictures_come_is_said_of_the_flight_alone() {
+        // (The two in front came before it.)
+        let said = steps(&[90.0, 10.0, 10.0, 20.0, 10.0, 20.0, 20.0], 85.0);
+        assert!(said.starts_with("7.5 ms from one to the next, 3 times more than 5 ms; 5 frames in 0.1 s, 62.5 fps, 1% low 50.0"), "{said}");
+        assert_eq!(steps(&[], 10.0), "nothing");
     }
 
     #[test]

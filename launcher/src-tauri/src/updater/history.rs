@@ -24,7 +24,7 @@ fn earlier_name(tag: &str) -> bool {
 }
 
 /// The tag of a version as the launcher shows it. [`stable`] checks the result.
-fn tag_of(shown: &str) -> String {
+pub(super) fn tag_of(shown: &str) -> String {
     format!("{TAG}{}", shown.strip_prefix('v').unwrap_or(shown))
 }
 

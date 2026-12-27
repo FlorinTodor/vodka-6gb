@@ -10,9 +10,11 @@
 >
 > **There will never be another one.** Any other website that says it is official is fake, whatever its name.
 >
+> The source code is also on Radicle, a network without a website of its own: `rad:z3jnQhPdrqGfy1WTBNJPwV5q1KvCt`.
+>
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
 
-The original VODKA project has shut down. Vodka Continued goes on from its last version. This is version **1.1.1**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 73 open pull requests for the original, and 67 that the community made for this fork.
+The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.2**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 107 that the community made for this fork.
 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
@@ -40,6 +42,31 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 ## What is different from the original
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
+
+### New in 1.1.2
+
+- **Native renderer**, experimental and off by default: **Settings → Graphics → Experimental → Renderer**. As fast as the normal one in our test flights, steadier on the open road, with up to 0.4 GB more video memory. It needs Windows 11 24H2, lacks several features and crashes on some cards.
+- **NVIDIA with DLSS frame generation:** the launcher warns about the 621 drivers, which crash far more often in our reports than 617.42.
+- **Clearer crash messages**, and **Resizable BAR** as a setting.
+
+### New in 1.1.2 Beta 3
+
+- **AMD:** video memory no longer fills up within a minute, as in Beta 1 and 2.
+- **NVIDIA with DLSS frame generation:** a switch against our most reported crash. It did not help, so 1.1.2 turns it off again.
+- **Graphics presets** leave frame generation as you set it.
+
+### New in 1.1.2 Beta 2
+
+- **More FPS when the processor is the limit**, with the same picture: 69.6 instead of 64.8 FPS on 6 cores. The compiler now learns from recorded play which code matters most.
+- **Better advice** when the processor is the limit, in the game and in the launcher.
+- **Crash reports** name the place of crashes that said nothing before.
+
+### New in 1.1.2 Beta 1
+
+- **Mod packages for VISE** show up in the launcher, each with a switch.
+- **AMD:** a fix that should make crashes with `0x887A0006` rarer, and Anti-Lag 2 in the F10 menu. Both need testers.
+- **Max Quality**, a new preset for high-end cards.
+- **MFG-Unlocker 1.8.1**. The launcher swaps the old file by itself.
 
 ### New in 1.1.1
 
@@ -241,7 +268,7 @@ You need a working VODKA folder. If you have none, follow the [quick start in th
 2. Copy your VODKA folder, your saves and your launcher settings to a safe place. **Settings → Launcher → Folders** shows where your saves are. The launcher settings are in `launcher-config.json`, in `%APPDATA%\app.skuza.vodka` or beside the launcher.
 3. Download `vodka-continued-win64.zip` and `SHA256SUMS.txt` from the [releases page](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases). Compare the checksum with `Get-FileHash -Algorithm SHA256 .\vodka-continued-win64.zip`.
 4. Extract the ZIP over your VODKA folder and replace the files. Your runtimes and mods stay in place.
-5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.1**.
+5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.2**.
 6. Delete `vodka.exe` and `vodka-launcher.exe` if they are still in the folder. They are the old programs under their old names. Point your own shortcuts, and anything that watches for `vodka.exe`, to the new names. If you raised the driver's shader heap or chose the graphics card for `vodka.exe`, **System → Health** offers it again for the new name.
 
 **Coming from the original or from an earlier version of this fork, install this one by hand once.** The project's address has changed, and the older launchers only look at the old one. They do not show this update.
@@ -287,7 +314,7 @@ The [native build guide](native/README.md) covers the separate, opt-in Windows p
 
 ## Modified version
 
-This is a modified version of VODKA by skuza, which was at <https://git.gtahub.st/skuza/vodka> until the project shut down. ClemEsBot1 has modified it since 2026-12-22. This version is dated 2026-12-24. Its source and releases are at <https://git.gtahub.st/ClemEsBot1/vodka-continued>. It is not an official VODKA release, and the original project does not support it.
+This is a modified version of VODKA by skuza, which was at <https://git.gtahub.st/skuza/vodka> until the project shut down. ClemEsBot1 has modified it since 2026-12-22. This version is dated 2026-12-27. Its source and releases are at <https://git.gtahub.st/ClemEsBot1/vodka-continued>. It is not an official VODKA release, and the original project does not support it.
 
 The licence is **GPL-3.0-or-later**, as for the original. See [LICENSE](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/LICENSE). The licence texts of bundled libraries are in the `licenses` folder of the package.
 
@@ -297,4 +324,4 @@ No game files are included. Some shaders in [`shaders/replace`](https://git.gtah
 
 Thanks to skuza and to everyone whose work VODKA is built on. They are named in the [credits of the original](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/branch/main/docs/vodka-guide.md#license-and-credits).
 
-Thanks to the authors of the pull requests used here: `@Ibn_batutta`, `@hombagay`, `@rodziggy`, `@groster17800`, `@Nikita-P`, `@xicvz`, `@adwen-007`, `@corych`, `@HabibX34`, `@imbusy`, `@lixonik`, `@zDiazG`.
+Thanks to the authors of the pull requests used here: `@Ibn_batutta`, `@hombagay`, `@rodziggy`, `@groster17800`, `@Nikita-P`, `@xicvz`, `@adwen-007`, `@corych`, `@HabibX34`, `@imbusy`, `@lixonik`, `@zDiazG`, `@S3RAPH-1M`, `@Ibn_razzi`, `@Sanjxz`, `@Selene0623`, `@Sinkleberg`.

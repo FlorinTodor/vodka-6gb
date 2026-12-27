@@ -1,6 +1,6 @@
 import { graphicsPresets, matchesPreset } from './graphics-presets'
 import { gameFileWarning, graphicsSummary, playHeading } from './pages/play'
-import { icons, pathsReady } from './controls'
+import { icons, nativeBlocked, pathsReady } from './controls'
 import { firstRunPlayHint, firstRunReady } from './pages/first-run'
 import { listSeparator, t } from './i18n'
 import { updateShaderDrawer } from './pages/play'
@@ -185,8 +185,12 @@ function updateActionbar(): void {
   const now = el('launch-now')
   if (now) now.textContent = joining ? t('Play now') : shadersReady() ? t('Play') : t('Play now (may stutter)')
   const native = el<HTMLButtonElement>('native-play')
-  if (native) native.disabled = !state.boot?.nativePlay || !!state.boot.platform?.importPath || blocked || active || state.modsBusy ||
-    (state.firstRunPending && state.boot.firstRun) || !!state.runtimeAuto?.active || state.pathStates.gameDir.state !== 'ok'
+  if (native) {
+    const why = nativeBlocked(state.hardware)
+    native.title = why ? t(why) : ''
+    native.disabled = !!why || !state.boot?.nativePlay || !!state.boot.platform?.importPath || blocked || active || state.modsBusy ||
+      (state.firstRunPending && state.boot.firstRun) || !!state.runtimeAuto?.active || state.pathStates.gameDir.state !== 'ok'
+  }
   el<HTMLButtonElement>('prepare-play')!.disabled = !!state.runtimeBusy || !!state.runtimeAuto?.active || blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
   el('shader-progress')!.hidden = !preparing
   el('play-after-label')!.hidden = !preparing

@@ -50,8 +50,8 @@ test('Card wait, timeout and NVIDIA driver notices use the translated Play card 
     ['At one point the game waited 20 seconds or longer for the graphics card.', 'Review the PC checks in System.', 'Try one session with the Series S profile.'],
     ['The game may have timed out waiting for a frame or shader compilation.', 'Try Play again to reuse completed shaders.', 'Close memory-intensive apps.'],
     [
-      'The game crashed inside the NVIDIA driver. This address matches a fault in the background shader compiler in driver 621.47.',
-      'Try another NVIDIA driver version.',
+      'The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.',
+      'Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.',
       'Turning off frame generation may make this crash less likely.',
     ],
   ]
@@ -1689,9 +1689,9 @@ test('key capture records the virtual key of punctuation on any layout', () => {
 // Read them from the native source so a pattern here cannot drift from what is sent.
 function updaterProgress() {
   const updater = read('../src-tauri/src/updater.rs')
-  const lines = [...updater.matchAll(/emit_progress\(\s*app,\s*"(\w+)",\s*(?:format!\(\s*)?"([^"]+)"/g)]
+  const lines = [...updater.matchAll(/(?:emit_progress\(\s*app,|\btell\()\s*"(\w+)",\s*(?:format!\(\s*)?"([^"]+)"/g)]
     .map(([, stage, message]) => ({ stage, message }))
-  assert.equal(lines.length, [...updater.matchAll(/emit_progress\(\s*app\s*,/g)].length, 'unrecognized updater progress line')
+  assert.equal(lines.length, [...updater.matchAll(/(?:emit_progress\(\s*app\s*,|\btell\()\s*"/g)].length, 'unrecognized updater progress line')
   for (const stage of ['checking', 'downloading', 'verifying', 'installing', 'restarting']) {
     assert.ok(lines.some(line => line.stage === stage), 'no ' + stage + ' line found in updater.rs')
   }

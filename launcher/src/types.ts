@@ -38,6 +38,8 @@ export interface Paths {
 
 export interface LaunchOptions {
   console: string
+  renderer: 'normal' | 'native'
+  resizableBar: boolean
   resolution: string
   skipIntro: boolean
   streamBudget: number | null
@@ -216,6 +218,8 @@ export interface Hardware {
   gpu: string | null
   vendorId: number | null
   vramBytes: number | null
+  /** Absent where it is not known. */
+  resizableBar?: boolean
   driverVersion?: string
   additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number

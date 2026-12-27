@@ -659,6 +659,7 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "windows-sys",
 ]
 
 [[package]]

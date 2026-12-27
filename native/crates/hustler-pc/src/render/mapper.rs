@@ -19,6 +19,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+use super::twins::Twins;
 use crate::d3d::err;
 
 /// Tiles in a row: where they lie in the buffer, which of the heap's they are, and how many.
@@ -62,6 +63,8 @@ pub(crate) struct Mapper {
     calls: AtomicU64,
     asked: AtomicU64,
     waits: AtomicU64,
+    /// Where the processor cannot write the card's memory in place: what copies there what it wrote.
+    pub(super) twins: Option<Twins>,
 }
 
 // SAFETY: D3D12 queues and fences are free-threaded.
@@ -245,6 +248,7 @@ impl Mapper {
             calls: AtomicU64::new(0),
             asked: AtomicU64::new(0),
             waits: AtomicU64::new(0),
+            twins: (!super::space::in_place(device)).then(|| Twins::new(device)).transpose()?,
         });
         #[cfg(test)]
         tests::ALL.lock().unwrap_or_else(|e| e.into_inner()).push((Interface::as_raw(device) as usize, Arc::downgrade(&made)));
@@ -360,6 +364,9 @@ impl Mapper {
 
     /// Lists sent to `queue` from now on find all memory that was asked for before.
     pub(crate) fn before(&self, queue: &ID3D12CommandQueue) -> Result<(), String> {
+        if let Some(twins) = &self.twins {
+            twins.before(queue)?;
+        }
         self.tell()?;
         let n = self.told.load(Acquire);
         if self.done() >= n {
@@ -373,6 +380,7 @@ impl Mapper {
     pub(crate) fn line(&self) -> String {
         let n = |v: &AtomicU64| v.load(Relaxed);
         format!("mappings: {} rows in {} calls behind {} signals; a queue waited for them {} times", n(&self.asked), n(&self.calls), n(&self.told), n(&self.waits))
+            + &self.twins.as_ref().map_or(String::new(), Twins::line)
     }
 }
 

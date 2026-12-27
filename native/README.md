@@ -2,9 +2,13 @@
 
 This path runs the title's x86-64 program with Hustler's Windows services, input, audio and direct D3D12 renderer. Both paths already execute x86-64 on the CPU. Native rendering records from engine state and uses an offline shader pack. The native game has no dependency on the old GPU replay or shader translator crates. Shader preparation still needs those crates. See [credits and changes](NOTICE.md), [system](docs/PC_SYSTEM.md) and [renderer](docs/PC_RENDER.md). The latter two describe upstream internals. Use the instructions below for VODKA.
 
+Use **Normal** on Radeon RX 6000. The desktop launcher blocks native play on this hardware because of startup crashes. Direct use of the standalone helper skips the desktop hardware check.
+
+The desktop **Renderer** setting uses the installed native package, shared player data and launcher-managed preparation. The separate **Play native (Series X)** command below still uses its own prepared files and saves. Select **Normal** before using regular **Play** to return to the normal renderer.
+
 ## Build and install
 
-Use a separate test installation. Windows 11 24H2, a supported copy of the title (build 1.0.2.1), current drivers, Resizable BAR, shader model 6.6, binding tier 3, tiled resources tier 2, mesh shaders, enhanced barriers and DXR 1.1 are required. Hustler targets RTX 30 or RX 7000 and newer. The default renderer remains available for other configurations. HDR, ray reconstruction and AMD/Intel upscaling and generation need further work. No performance gain or visual parity has been established.
+Use a separate test installation. Windows 11 24H2, a supported copy of the title (build 1.0.2.1), current drivers, shader model 6.6, binding tier 3, tiled resources tier 2, mesh shaders, enhanced barriers and DXR 1.1 are required. Hustler targets RTX 30 or RX 7000 and newer. The default renderer remains available for other configurations. HDR, ray reconstruction and AMD/Intel upscaling and generation need further work. No performance gain or visual parity has been established.
 
 Use an x64 Visual Studio C++ developer shell with the Windows SDK, Rust 1.98.1, Python 3 and a current DirectX Shader Compiler. Put dxc.exe on PATH or set DXC to its absolute path. In the native source directory, run the following commands. The first command populates the local Cargo cache if needed.
 
@@ -16,11 +20,15 @@ cargo test --locked --offline -p hustler-pc --lib render::pack::tests
 python package.py
 ```
 
-Copy the resulting dist/native directory beside the launcher and command line binaries from the same checkout. The normal release remains unchanged. Only the five built binaries and their documentation and notices go into the optional folder. Do not copy player files or the local SDK cache into a package. Keep the corresponding source as described in [NOTICE.md](NOTICE.md).
+Copy the resulting dist/native directory beside the launcher and command line binaries from the same checkout. Keep the five native binaries together with their documentation and notices. Do not copy player files or the local SDK cache into a package. Keep the corresponding source as described in [NOTICE.md](NOTICE.md).
 
 For packages built with `python package.py` from a clean checkout, the first runtime build line records `git-` and the full source commit when Git can verify the native and bundled library sources. For this automatic label the packager checks again after Cargo and stops staging if the commit or source status no longer matches. An explicit `HUSTLER_BUILD_ID` takes precedence. A source archive, modified inputs or missing Git can leave the build as `dev`. Direct Cargo builds still use their own label or `dev`. The source ID alone cannot identify the driver, compiler or game build.
 
 Run native preparation again after replacing the runtime DLL. To report a problem, include the build label and whether diagnostics were enabled. Keep full logs private.
+
+## Test package
+
+`test-package` has two command files for a standalone test folder: the programs and notices from `dist/native` with `1 Prepare.cmd` and `2 Play.cmd` beside them. They ask for the game folder once, say what is downloaded before it happens and start `vodka-native.exe` with the options below.
 
 ## Prepare and play
 
@@ -34,7 +42,7 @@ Run these commands from the test installation. Replace the example directory wit
 
 Plan prints a preview and writes nothing. Only prepare with --fetch requests external files. It downloads the pinned Direct3D runtime from Microsoft. Review the vendors' terms before downloading. To work offline, put the exact files listed in apps/shadermaker/src/fetch.rs under the native sdk folder with their licenses and omit --fetch. No network access is needed for ordinary launches.
 
-On Windows with the matching optional package beside the launcher, finish setup, save the active profile and prepare the native package first. In **More launch options**, select **Play native (Series X)** and confirm the profile. Native play uses the selected game folder and its own saves. It copies the supported settings below for this run. To change them, exit the game, save your changes and start again. The usual **Play** button keeps the default renderer. Missing native files never trigger a download or an automatic switch.
+On Windows with the matching optional package beside the launcher, finish setup, save the active profile and prepare the native package first. In **More launch options**, select **Play native (Series X)** and confirm the profile. Native play uses the selected game folder and its own saves. It copies the supported settings below for this run. To change them, exit the game, save your changes and start again. The usual **Play** button follows the **Renderer** setting. Missing native files never trigger a download or an automatic switch.
 
 **Stop game** requests normal shutdown, including after an in-game restart. Wait for the game to close before starting another session. Stop also cancels the first-run prompt and reaches the interactive pipeline collector. During startup the request can wait for initialization or a compiler to finish. With a matching helper and runtime, the helper starts each replacement after the previous game exits and reports a failure from any launch in the chain. The waiting game also checks the last first-run collector if it restarts. Direct launches and older runtimes keep their original restart path. The helper can only report the initial exit status on that path. If Stop is unavailable, close the game window normally. Check the native play log for game errors. If the game never starts, verify the package version, the selected folder and native preparation.
 
@@ -103,7 +111,7 @@ Use `--card-budget 6144` and `--stream-budget 2048` together or separately with 
 
 Use `--dstorage-cache-gb 4` with `plan` or `play` to limit new writes to the DirectStorage texture cache for one launch. The native launcher defaults to 15 GiB. Use whole GiB or `0` to skip reading and writing the cache. Lowering the limit keeps existing valid textures readable, even if their data already exceeds the limit. The index takes extra space. A smaller cache can mean more unpacking on later loads. If the cache directory is unavailable, play continues without this cache. Shader preparation and saved profiles stay unchanged.
 
-For one diagnostic launch, add `--dred full` to native play. This requests Direct3D device removal details, including page faults and the last recorded GPU commands where available. Use `--dred faults` to request only page fault information. Full checks can slow rendering. For performance comparisons with a saved profile, use `--dred off` to override any saved diagnostics. Otherwise omit `--dred`. Plan accepts the same options for preview. Neither mode changes preparation or the next launch. Keep logs private and remove personal details before sharing any excerpts.
+The installed launcher requests page fault details for hosted play by default. Enabling GPU crash diagnostics requests the full record. For one diagnostic launch, add `--dred full` to standalone native play. This requests Direct3D device removal details, including page faults and the last recorded GPU commands where available. Use `--dred faults` to request only page fault information. Full checks can slow rendering. For performance comparisons with a saved profile, use `--dred off` to override any saved diagnostics. Otherwise omit `--dred`. Plan accepts the same options for preview. Neither mode changes preparation or the next launch. Keep logs private and remove personal details before sharing any excerpts.
 
 Add --warmup-learned to native play to check locally discovered pipelines before play. Use the same flag with plan to preview the command. The launcher leaves this off by default. The first opted-in launch with a local list, and later changes to that list, can extend startup. The normal preparation window still lets you continue early. Unchanged lists can reuse their own readiness record. The normal background work and on-demand compilation remain available. Missing shader programs still require another prepare. This option does not wait for every resident pipeline or guarantee hitch-free play.
 
@@ -111,7 +119,7 @@ On AMD, the first play after this change can prepare pipelines again. The compil
 
 The launcher stores its own data, cache, sdk, logs and generated directories under %LOCALAPPDATA%\VodkaContinued\Native. The source program is checked against the supported build. Preparation makes a new local program and render.pack, verifies the pack, tests the real device and reads the bindings before switching the current file. A new preparation leaves the previous directory in place. Allow free disk space for both. Retry prepare after interruption or after an input, tool or graphics settings change. A failed attempt leaves the previous selection unchanged. Never share these directories. The first play collects pipelines and can restart as the world loads. Later starts reuse compatible per-driver blobs. Use the native F10 menu for its own settings. Resolution accepts auto, 1280x720, 1664x936, 1920x1080, 2560x1440 or 3840x2160.
 
-To roll back, close the game and launch VODKA without --native. No automatic restart into the default renderer occurs on failure. The old renderer, settings, saves and shader caches are independent. Remove only the optional native folder from the test installation when finished. Keep the player data folder if you want to retain native saves.
+To roll back, close the game, select **Normal** in **Settings → Graphics → Renderer** and launch without `--native`. Keep player data and backups. The standalone test path stores its saves separately. The hosted renderer uses the desktop data folder.
 
 ## Contributor verification
 

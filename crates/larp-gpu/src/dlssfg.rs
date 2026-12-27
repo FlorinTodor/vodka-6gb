@@ -1843,6 +1843,8 @@ impl Presenting {
             self.retire(Box::new(panel.submitted()));
         }
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
+        // Mark only an image that is about to be presented, on this thread.
+        crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
         let (sync_interval, flags) = crate::host::present_params();
         let reflex_frame = reflex_present_frame(mark_reflex, crate::reflex::presenting_frame());
         crate::reflex::present_call_begin(reflex_frame);
@@ -2984,11 +2986,9 @@ fn streamline_frame(
         return failed(&mut earlier, "tag_failed");
     }
     *held(&SL_WARPED) = warped_for_present;
-    static REARM_GRACE: AtomicU32 = AtomicU32::new(0);
-    const POST_REARM_GRACE: u32 = 5;
     static SKIP_PREVIOUS: AtomicBool = AtomicBool::new(false);
     let continuous = continuous_interval(&SKIP_PREVIOUS, reset);
-    let rearm = |requested, grace| {
+    let rearm = |requested| {
         pause_streamline();
         SKIP_PREVIOUS.store(true, Relaxed);
         let result = crate::streamline::dlssg_rearm(requested);
@@ -2998,15 +2998,13 @@ fn streamline_frame(
         } else {
             RESERVED_EACH.store(0, Relaxed);
         }
-        // Only allow estimated presentations after a successful off call.
-        REARM_GRACE.store(if result.is_some() { grace } else { 0 }, Relaxed);
         result
     };
     let active_count = if focus_regained {
         // A skipped frame cannot re-arm DLSS-G. Consume the transition only
         // once tagging succeeded and we can actually issue the Off call.
         WAS_FOCUSED.store(true, Relaxed);
-        let Some(rearmed) = rearm(count, POST_REARM_GRACE) else {
+        let Some(rearmed) = rearm(count) else {
             // Focus recovery already cleared the previous view and tried Off.
             // Do not send a second slDLSSGSetOptions on this frame (#227).
             FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);
@@ -3043,27 +3041,13 @@ fn streamline_frame(
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
     // next frame), at most SL_STUCK_TRIES times until it shows more again.
     let state = crate::streamline::dlssg_state();
-    // This reading covers the preceding interval. Exclude transitions and
-    // record it before F9 applies its post-rearm grace estimate.
+    // This reading covers the preceding interval. Exclude transitions.
     note_streamline(active_count, continuous, state);
     let (status, presented) = if let Some((status, presented, most)) = state {
-        // The panel's shown rate (F9) counts only the frames Streamline actually
-        // generated. Allow a brief post-rearm grace window (5 presents) so
-        // Alt-Tab recovery does not flicker to 1x, but never fabricate generated
-        // frames when DLSS-G has genuinely stopped (#157) or when the preceding
-        // swap-chain Present was not accepted (e.g. DXGI_STATUS_OCCLUDED).
-        let grace = REARM_GRACE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1))).unwrap_or(0);
-        if presented >= 2 {
-            REARM_GRACE.store(0, Relaxed);
-        }
-        let extra = shown_extra(
-            crate::host::last_present_accepted(),
-            status,
-            presented,
-            focused,
-            grace,
-            active_count,
-        );
+        // The panel's shown rate (F9) counts only the frames Streamline says it
+        // showed, also right after Alt-Tab, and none when the preceding
+        // swap-chain Present was not accepted (e.g. DXGI_STATUS_OCCLUDED, #157).
+        let extra = shown_extra(crate::host::last_present_accepted(), presented);
         crate::overlay::perf::presented_more(u64::from(extra));
         // What the menu offers and a count asked for is held to (monotonic: a
         // transient 1 on resume never downgrades an offered 4x).
@@ -3118,7 +3102,7 @@ fn streamline_frame(
             let tries = TRIES.fetch_add(1, Relaxed) + 1;
             *held(&LAST_RETRY) = Some(Instant::now());
             // During stuck retries keep reporting only observed presentations.
-            let outcome = if rearm(active_count, 0).is_some() {
+            let outcome = if rearm(active_count).is_some() {
                 "DLSS-G re-enable scheduled"
             } else {
                 "DLSS-G re-arm failed"
@@ -3141,7 +3125,7 @@ fn streamline_frame(
             TRIES.store(0, Relaxed);
             *held(&LAST_RETRY) = Some(Instant::now());
             *earlier = None;
-            match rearm(active_count, POST_REARM_GRACE) {
+            match rearm(active_count) {
                 Some(rearmed) => tracing::info!(
                     generated_each = rearmed,
                     state_ok = state.is_some(),
@@ -4054,13 +4038,9 @@ mod tests {
     }
 
     #[test]
-    fn shown_extra_requires_an_accepted_base_present() {
-        assert_eq!(super::shown_extra(true, 0, 2, true, 0, 1), 1);
-        assert_eq!(super::shown_extra(true, 0, 1, true, 3, 2), 2);
-        assert_eq!(super::shown_extra(true, 0, 1, false, 3, 2), 0);
-        // Occluded or failed base Present must never fabricate generated frames on F9.
-        assert_eq!(super::shown_extra(false, 0, 2, true, 0, 1), 0);
-        assert_eq!(super::shown_extra(false, 0, 1, true, 3, 2), 0);
+    fn only_frames_reported_as_shown_count() {
+        assert_eq!([0, 1, 2, 4].map(|n| super::shown_extra(true, n)), [0, 0, 1, 3]);
+        assert_eq!([0, 1, 2, 4].map(|n| super::shown_extra(false, n)), [0; 4]);
     }
 
     #[test]
@@ -4095,16 +4075,9 @@ mod tests {
     }
 }
 
-fn shown_extra(accepted: bool, status: u32, presented: u32, focused: bool, grace: u32, active_count: u32) -> u32 {
-    if !accepted {
-        0
-    } else if presented >= 2 {
-        presented - 1
-    } else if status == 0 && focused && grace > 0 {
-        active_count
-    } else {
-        0
-    }
+/// The generated frames of one present: what Streamline reports beyond the title's own.
+fn shown_extra(accepted: bool, presented: u32) -> u32 {
+    if accepted { presented.saturating_sub(1) } else { 0 }
 }
 
 fn reflex_present_frame(mark_reflex: bool, presenting: u64) -> u64 {

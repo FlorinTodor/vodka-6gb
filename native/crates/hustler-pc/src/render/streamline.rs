@@ -35,9 +35,10 @@ pub(crate) const INPUT_STATE: u32 = 0x40;
 static COUNT: AtomicU32 = AtomicU32::new(0);
 static MODE: AtomicU32 = AtomicU32::new(1);
 
-/// How many frames are to be generated to each of the engine's (2x is one).
+/// How many frames are to be generated to each of the engine's (2x is one);
+/// none where frame generation is not there, whatever was chosen.
 pub(crate) fn count() -> u32 {
-    COUNT.load(Relaxed)
+    if MISSING.get().is_some() || NO_FRAMES.get().is_some() { 0 } else { COUNT.load(Relaxed) }
 }
 
 /// The option `frame_generation`; from the next frame on.
@@ -64,9 +65,14 @@ fn wanted() -> bool {
     *WANTED.get_or_init(|| std::env::var("LARP_PC_STREAMLINE").is_ok_and(|v| v.trim() == "1"))
 }
 
-/// Whether the two options do something: asked for, and nothing has failed (so far).
+/// Whether the option `reflex` does something: asked for, and nothing has failed (so far).
 pub(crate) fn there() -> bool {
     wanted() && MISSING.get().is_none()
+}
+
+/// Whether the option `frame_generation` does something: [`there`], and the card was not refused it.
+pub(crate) fn frames_there() -> bool {
+    there() && NO_FRAMES.get().is_none()
 }
 
 fn folder() -> PathBuf {
@@ -95,10 +101,17 @@ struct Sl {
 
 static SL: OnceLock<Sl> = OnceLock::new();
 
+/// Frame generation's own functions.
+#[derive(Clone, Copy)]
+struct Dlssg {
+    set_options: abi::SlDlssgSetOptions,
+    get_state: abi::SlDlssgGetState,
+}
+
 /// The per-feature functions, once the device is set.
 struct Functions {
-    dlssg_set_options: abi::SlDlssgSetOptions,
-    dlssg_get_state: abi::SlDlssgGetState,
+    /// None where the card was refused frame generation.
+    dlssg: Option<Dlssg>,
     reflex_set_options: abi::SlReflexSetOptions,
     reflex_sleep: abi::SlReflexSleep,
     pcl_set_marker: abi::SlPclSetMarker,
@@ -122,9 +135,11 @@ unsafe impl Sync for Proxies {}
 
 static PROXIES: OnceLock<Proxies> = OnceLock::new();
 
-/// Why Streamline's frame generation is not there (empty before the start
-/// looked); set once.
+/// Why nothing of Streamline's is there (empty before the start looked); set
+/// once.
 static MISSING: OnceLock<String> = OnceLock::new();
+/// Why frame generation alone is not there while Reflex is; set once.
+static NO_FRAMES: OnceLock<String> = OnceLock::new();
 /// The host's swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// The most frames the card generates to each of the title's, as the driver
@@ -262,10 +277,19 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
             Err(format!("{name} is not supported here: {} ({code}){hint}; {needs}", abi::result_name(code)))
         }
     };
-    supported(abi::FEATURE_DLSS_G, "DLSS frame generation")?;
-    supported(abi::FEATURE_REFLEX, "Reflex")?;
+    let reflex = supported(abi::FEATURE_REFLEX, "Reflex");
+    if let Some(why) = frames_refused(reflex, supported(abi::FEATURE_DLSS_G, "DLSS frame generation"))? {
+        tracing::warn!("Streamline: {why}; no frame generation, Reflex stays");
+        let _ = NO_FRAMES.set(why);
+    }
     tracing::info!(library = %path.display(), sdk = "2.14.16", "Streamline loaded (manual hooking, no downloads)");
     Ok(())
+}
+
+/// Reflex runs on every card NVIDIA's frame generation does not, so only its
+/// refusal ends Streamline; frame generation's is kept aside.
+fn frames_refused(reflex: Result<(), String>, frames: Result<(), String>) -> Result<Option<String>, String> {
+    reflex.map(|()| frames.err())
 }
 
 fn requirements(sl: &Sl, feature: u32) -> String {
@@ -410,9 +434,16 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
             }
         };
     }
+    let dlssg = if NO_FRAMES.get().is_none() {
+        Some(Dlssg {
+            set_options: f!(abi::FEATURE_DLSS_G, c"slDLSSGSetOptions", abi::SlDlssgSetOptions),
+            get_state: f!(abi::FEATURE_DLSS_G, c"slDLSSGGetState", abi::SlDlssgGetState),
+        })
+    } else {
+        None
+    };
     let functions = Functions {
-        dlssg_set_options: f!(abi::FEATURE_DLSS_G, c"slDLSSGSetOptions", abi::SlDlssgSetOptions),
-        dlssg_get_state: f!(abi::FEATURE_DLSS_G, c"slDLSSGGetState", abi::SlDlssgGetState),
+        dlssg,
         reflex_set_options: f!(abi::FEATURE_REFLEX, c"slReflexSetOptions", abi::SlReflexSetOptions),
         reflex_sleep: f!(abi::FEATURE_REFLEX, c"slReflexSleep", abi::SlReflexSleep),
         pcl_set_marker: f!(abi::FEATURE_PCL, c"slPCLSetMarker", abi::SlPclSetMarker),
@@ -428,6 +459,11 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
         if unsafe { (sl.get_feature_version)(feature, &mut version) } == abi::RESULT_OK {
             tracing::info!(streamline = %version.version_sl, ngx = %version.version_ngx, "Streamline: {name} loaded");
         }
+    }
+    // Reflex alone needs no proxy: the queue and the swap chain stay ours.
+    if functions.dlssg.is_none() {
+        let _ = FUNCTIONS.set(functions);
+        return None;
     }
     // The graphics queue through the device's proxy.
     let mut raw = device.as_raw();
@@ -503,7 +539,7 @@ pub(crate) fn ready() -> bool {
 /// title's, or why it is not there. Before the swap chain is made, what the
 /// start found.
 pub fn offered() -> Result<u32, String> {
-    if let Some(why) = MISSING.get() {
+    if let Some(why) = MISSING.get().or_else(|| NO_FRAMES.get()) {
         return Err(why.clone());
     }
     if FUNCTIONS.get().is_none() {
@@ -763,7 +799,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
     if !ready() {
         return false;
     }
-    let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return false };
+    let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.dlssg)) else { return false };
     let Some(token) = token(number) else {
         once!(warn, number, "Streamline: no frame token; frames are presented as they are");
         return false;
@@ -884,13 +920,13 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             // The most the driver makes for these back buffers and size.
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, with the options it reads.
-            let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
+            let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
             let most = if code == abi::RESULT_OK { state.num_frames_to_generate_max.max(1) } else { 1 };
             MOST.store(most, Relaxed);
             options.num_frames_to_generate = count.min(most);
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
-        let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
+        let code = unsafe { (functions.set_options)(&viewport, &options) };
         tracing::info!(
             on,
             generated_each = if on { options.num_frames_to_generate } else { 0 },
@@ -924,11 +960,11 @@ pub(crate) fn presented() {
     if !ready() || !given().on {
         return;
     }
-    let Some(functions) = FUNCTIONS.get() else { return };
+    let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT);
     // SAFETY: a structure to fill, no options.
-    let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
+    let code = unsafe { (functions.get_state)(&viewport, &mut state, std::ptr::null()) };
     if code != abi::RESULT_OK {
         return;
     }
@@ -956,13 +992,13 @@ pub(crate) fn resizing() {
     if !ready() {
         return;
     }
-    let Some(functions) = FUNCTIONS.get() else { return };
+    let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut given = given();
     if given.on {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
         // SAFETY: filled options.
-        unsafe { (functions.dlssg_set_options)(&viewport, &options) };
+        unsafe { (functions.set_options)(&viewport, &options) };
         given.on = false;
         given.count = 0;
         SHOWN.store(0, Relaxed);
@@ -1066,7 +1102,7 @@ fn verify_signature(path: &std::path::Path) -> Result<(), String> {
 
 /// What the log says of it now and then; nothing: it is not in use.
 pub(crate) fn line() -> Option<String> {
-    FUNCTIONS.get()?;
+    FUNCTIONS.get()?.dlssg?;
     let (ours, all) = (PRESENTS_ON.load(Relaxed), SHOWN_ALL.load(Relaxed));
     Some(format!(
         "frame generation: {ours} of the engine's frames became {all} shown ({:.2} for one); the driver's status {:#x}; {} generated to each now",
@@ -1080,6 +1116,14 @@ pub(crate) fn line() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflex_outlives_a_refusal_of_frame_generation() {
+        let refused = || Err("refused".to_owned());
+        assert_eq!(frames_refused(Ok(()), refused()), Ok(Some("refused".to_owned())));
+        assert_eq!(frames_refused(Ok(()), Ok(())), Ok(None));
+        assert_eq!(frames_refused(refused(), Ok(())), Err("refused".to_owned()));
+    }
 
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {

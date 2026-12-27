@@ -10,6 +10,8 @@
 >
 > **There will never be another one.** Any other website that says it is official is fake, whatever its name.
 >
+> The source code is also on Radicle, a network without a website of its own: `rad:z3jnQhPdrqGfy1WTBNJPwV5q1KvCt`.
+>
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
 
 The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.2**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 107 that the community made for this fork.

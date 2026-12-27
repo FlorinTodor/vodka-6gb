@@ -349,25 +349,35 @@ fn item(o: &settings::Shown) -> Item {
         let (value, about) = unavailable(why);
         return Item { key: o.def.key, label: o.def.label, about: about.into(), when: None, is: Is::Unavailable(value) };
     }
-    let is = match &o.fixed {
-        Some((value, by)) => Is::Fixed { value: value.clone(), by },
-        None => {
-            let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
-            let of = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
-            Is::One { of, at: o.pick.map_or(0, |pick| pick + 1) }
-        }
-    };
     let when = match o.def.when {
         When::Now => None,
         When::Reset => Some("The engine makes its pictures anew for it, which takes a moment."),
         When::Start(_) => Some("It counts from the next start on."),
     };
-    let about = if o.def.target == larp_game::settings::Target::FrameGeneration && render::dlss::switched_off() {
-        "DLSS is off. The multiplier applies when DLSS returns. A choice above Off keeps Reflex on now."
-    } else {
-        o.def.about
+    let is = match &o.fixed {
+        Some((value, by)) => Is::Fixed { value: value.clone(), by },
+        None => {
+            let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
+            let mut of: Vec<_> = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
+            let at = if let Some((value, next)) = &o.custom && o.def.target != larp_game::settings::Target::TextureBias {
+                return Item { key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is: Is::Custom { of, value: value.clone(), next: next + 1 } };
+            } else if let Some((custom, _)) = &o.custom {
+                of.push(custom.clone());
+                of.len() - 1
+            } else {
+                o.pick.map_or(0, |pick| pick + 1)
+            };
+            Is::One { of, at }
+        }
     };
-    Item { key: o.def.key, label: o.def.label, about: about.into(), when, is }
+    let mut about = o.def.about.to_owned();
+    if o.def.target == larp_game::settings::Target::AntiLag {
+        let status = crate::render::antilag::status();
+        if !status.is_empty() {
+            about = status;
+        }
+    }
+    Item { key: o.def.key, label: o.def.label, about, when, is }
 }
 
 /// What the thread has.
@@ -574,6 +584,7 @@ impl Panels {
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::streamline::shown_for_one();
             if all {
+                numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
             }
             let mut page = numbers.page(all);
@@ -760,6 +771,19 @@ mod tests {
             assert_eq!(route(up, 0x2c, 1 << 30, true, 0x2c, true), For::Menu);
         }
         assert_eq!(route(WM_KEYUP, 0x2c, 1 << 30, false, 0x2c, false), For::Figures);
+    }
+
+    #[test]
+    fn a_custom_texture_bias_shows_its_value_and_can_turn_back_to_default() {
+        let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "texture_bias").unwrap();
+        let shown = settings::Shown { def, usual: "off".into(), pick: None, custom: Some(("-0.35".into(), 0)), fixed: None, unavailable: None };
+        let bias = item(&shown);
+        let Is::One { of, at } = &bias.is else { panic!("the file's offset is editable") };
+        assert_eq!(of[*at], "-0.35");
+        assert_eq!(of[0], "default (off)");
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![bias] }]);
+        assert!(menu.act(Do::Right, Instant::now()).is_empty());
+        assert_eq!(menu.settle(), Some(Act::Set { key: "texture_bias", to: 0 }));
     }
 
     #[test]

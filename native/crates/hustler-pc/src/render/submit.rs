@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Register waits with the fence lookup and guard late memory polling.
 // VODKA Continued, 2026-12-26. Reuse an outstanding fence notification across late-word timeouts.
 //! Our lists on the card's queues, in the engine's order (`docs/PC_RENDER.md`, "Submission").
@@ -146,6 +147,9 @@ fn set(event: usize) -> bool {
 
 /// A list and the memory its commands are in.
 struct Pair {
+    // May own descriptors and pipelines referenced by this batch until the fence passes.
+    upscaler: Option<Arc<dyn Send + Sync>>,
+    scene: Option<Arc<super::framegen::Copies>>,
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList7,
     kind: usize,
@@ -155,11 +159,18 @@ struct Pair {
     since: Instant,
 }
 
+/// Kept from recording through the fence of the batch that actually ran it.
+struct Ran {
+    pair: usize,
+    marks: Vec<u64>,
+    _sharpen: Option<Arc<super::sharpen::Flight>>,
+}
+
 /// What goes out with the next call, and what is told of with the next signal.
 #[derive(Default)]
 struct Going {
     group: Vec<Option<ID3D12CommandList>>,
-    ran: Vec<(usize, Vec<u64>)>,
+    ran: Vec<Ran>,
     notes: Vec<(u64, u32)>,
     signalled: u64,
 }
@@ -168,7 +179,7 @@ struct Going {
 struct Landing {
     n: u64,
     /// The pairs that are free again, and what was in them ([`Open::marks`]).
-    ran: Vec<(usize, Vec<u64>)>,
+    ran: Vec<Ran>,
     notes: Vec<(u64, u32)>,
     word: Arc<Word>,
     value: u64,
@@ -291,19 +302,22 @@ impl Submission {
         let mut g = lock(&card.going);
         for order in orders {
             match order {
-                Order::Run(open) => {
+                Order::Run(mut open) => {
                     let kind = {
                         let pair = &mut lock(&self.pairs)[open.number];
                         pair.sent = true;
+                        pair.upscaler = open.upscaler.take();
                         pair.kind
                     };
                     match open.list.cast::<ID3D12CommandList>() {
                         Ok(list) if kind == card.kind => {
-                            super::framegen::went(open.name);
+                            if let Some(inputs) = open.scene {
+                                lock(&self.pairs)[open.number].scene = Some(super::framegen::went(*inputs));
+                            }
                             super::listing::ran(open.name, which);
                             labels::went("run", which, open.name, 0);
                             g.group.push(Some(list));
-                            g.ran.push((open.number, open.marks));
+                            g.ran.push(Ran { pair: open.number, marks: open.marks, _sharpen: open.sharpen });
                             self.counts.ran[which].fetch_add(1, Relaxed);
                         }
                         _ => self.lost(open, &self.counts.wrong),
@@ -382,7 +396,7 @@ impl Submission {
                     }
                     landing.pop_front().expect("just seen")
                 };
-                for (pair, marks) in &l.ran {
+                for Ran { pair, marks, .. } in &l.ran {
                     if let Some(clock) = clock::there() {
                         clock.landed(card.kind, *pair, marks);
                     }
@@ -446,12 +460,14 @@ impl Submission {
     }
 
     fn give_back(&self, pair: usize) {
-        let kind = {
+        let (kind, upscaler) = {
             let pair = &mut lock(&self.pairs)[pair];
+            pair.scene = None;
             (pair.begun, pair.sent) = (false, false);
             self.counts.longest.fetch_max(pair.since.elapsed().as_micros() as u64, Relaxed);
-            pair.kind
+            (pair.kind, pair.upscaler.take())
         };
+        drop(upscaler);
         lock(&self.free[kind]).push(pair);
         *lock(&self.more.0) = true;
         self.more.1.notify_one();
@@ -567,7 +583,7 @@ impl Lists for Submission {
         if let Some(number) = number {
             let p = &mut lock(&self.pairs)[number];
             (p.begun, p.since) = (true, Instant::now());
-            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() });
+            return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), scene: None, upscaler: None, sharpen: None });
         }
         let kind_of = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE][kind];
         // SAFETY: plain creations.
@@ -577,8 +593,8 @@ impl Lists for Submission {
             (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
         };
         let mut pairs = lock(&self.pairs);
-        pairs.push(Pair { allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now() });
-        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new() })
+        pairs.push(Pair { scene: None, upscaler: None, allocator, list: list.clone(), kind, begun: true, sent: false, since: Instant::now() });
+        Ok(Open { list, number: pairs.len() - 1, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), scene: None, upscaler: None, sharpen: None })
     }
 
     fn send(&self, open: Open, token: usize) {

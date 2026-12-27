@@ -229,6 +229,7 @@ fn set_up() -> Result<Option<usize>, String> {
         // (Only with `LARP_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
+        render::framewarp::install();
         hustler_input::install(base, host)?;
     }
     let libraries = system::libraries();

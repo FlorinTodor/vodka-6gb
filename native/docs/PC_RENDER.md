@@ -568,7 +568,10 @@ What this brought: the frames of a still camera follow each other within 0.1 ms 
 `present.rs` knows when a frame ends, `screen.rs` shows it. When the engine calls its queue's present, on the thread that feeds the queues, one small list
 draws a triangle into the next buffer of the window: the engine's picture, its interface over it, the panels, and for a test scene a copy to read back.
 Then the window's present (`screen.rs`; the window itself is `system/window.rs`). The picture's
-buffers are ours, three of them. HDR is the player's setting and changes the buffers' format and the last step of the shader (`shaders/screen.hlsl`).
+buffers are ours, three of them. With `hdr = on` and Windows HDR active on the window's display, a ten-bit picture or PQ plane uses HDR10.
+The last draw brings the interface and panels to `hdr_paper_white` (150 nits by default). Both options respond to F10. The title may need
+a restart to begin sending PQ pictures. The environment can fix either option with `LARP_HDR` or `LARP_HDR_PAPER_WHITE` (80 to 500 nits).
+`LARP_HDR_MAX_NITS` overrides the display peak (200 to 10000 nits). On an SDR display or after a refusal, the shader converts remaining PQ pictures to SDR.
 A present that fails costs its picture only: a list it left open is closed and used again, and buffers that could not be had in another size are asked for
 again with the next one.
 
@@ -686,10 +689,48 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `driver_profile.rs` | NVIDIA's profile for the program: room for all of its shaders; how busy the card is |
 | `src/panels/` | what of ours lies over a picture |
 
+## Super resolution
+
+The Picture menu (F10) and `settings.ini` share `upscaler` and `upscaler_mode`. The default `auto` tries DLSS, FSR and XeSS in that order.
+An unavailable explicit choice falls back to the game's own upscaler, as do `off`, `taa` and `native`. In `upscaler_mode`, `native` instead
+means full resolution on the renderer's grid. Changing backend or size resets temporal history.
+
+Use `shadermaker fetch <sdk folder> amd intel` for the pinned FidelityFX 2.4.0 and XeSS 3.0.2 files. Either package can be fetched alone.
+The native launcher stages installed packages automatically. A standalone renderer looks for the libraries in `fsr` and `xess` beside the executable,
+then beside the executable itself. `LARP_FSR_PATH` and `LARP_XESS_PATH` override the respective directories. The FidelityFX loader selects the
+supported FSR provider. XeSS checks support on the selected device. These SDKs record their own pipelines and do not change the render pack format.
+
+To test with installed SDKs, point the two path variables at their directories and run `cargo test -p hustler-pc gpu_readback -- --nocapture`
+from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBUG=1` with Windows Graphics Tools installed to require the debug queue.
+
+## Frame generation
+
+`frame_generation` in F10 or `settings.ini` asks for `off` (the default), `2x`, `3x` or `4x`. The default `frame_generator` tries
+`dlss` with active DLSS and Streamline, then `fsr`, then `xess`. `LARP_FRAME_GENERATION` and `LARP_FRAME_GENERATOR` override the file.
+FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
+
+FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
+both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
+(2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.
+
+Choose `xess` before starting to keep Streamline off the device and window. A native swap chain can change to or from XeSS in play.
+Restart to change between Streamline and XeSS. If Intel declines the window, ordinary DXGI presents it. Switching generation off and on
+works in play. Upscaling alone needs none of the frame generation libraries.
+## DLSS Ray Reconstruction
+
+Enable DLSS in the native launcher (or set `LARP_PC_DLSS=1`) and select DLSS as the upscaler. When the pinned `nvngx_dlssd.dll` is present in the installation's or `sdk`'s `dlss` folder, preparation and play stage it automatically alongside `nvngx_dlss.dll` (`LARP_DLSS_PATH` also works). The native NVIDIA fetch does not
+install the optional RR model. F10 exposes Ray Reconstruction when NGX reports support and the model is present.
+Use `ray_reconstruction = on` in settings.ini or `LARP_RR=1`. The default is off. The startup hint `ray_reconstruction_preset`
+(also `rr_preset`) or `LARP_RR_PRESET` accepts D, E, F or auto. Auto uses D to avoid the night lighting flicker reported in #380.
+
+`render/rr.rs` tracks the six color views bound with depth. Override the layout with `LARP_RR_GBUFFER`, for example
+`pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss`. Only matching live textures at render size
+are eligible for four frames after capture. The helper shader converts the material guides and cleans HDR color in the upscaler's
+list. Missing guides or an unavailable feature fall back to Super Resolution. The first evaluation after each switch resets history.
+The build embeds the helper DXIL independently of the offline render pack.
+
 ## Not done yet
 
-* Ray reconstruction, and the upscalers and frame generation of AMD and Intel.
-* HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.
 
 ## The first start
 
@@ -723,5 +764,5 @@ A list of 70,000 or more counts as whole without that file. Closed in the menu, 
   time, and one that does it twice is left out and named in `render.pack.log`.
 * **Again.** The same game, card settings and version give the same pack; `render.pack.txt` says what it was made of.
 
-`shadermaker fetch <bin> direct3d|nvidia` gets the files of Microsoft and NVIDIA from fixed addresses and takes them only if their SHA-256 is the one written in
+`shadermaker fetch <bin> direct3d|nvidia|amd|intel` gets the runtime files from fixed addresses and takes them only if their SHA-256 is the one written in
 `src/fetch.rs`.

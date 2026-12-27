@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Borrow the open command list for draws, dispatches and clears.
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1200, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1200 at 0f4d17c9f8fa694a5bf61d8f36d48641ece94bb4
@@ -146,6 +147,8 @@ fn take_entry(entries: &mut &[(u8, u32)], entry: u32) -> bool {
 
 /// A list of ours that is being recorded.
 pub(crate) struct Open {
+    pub(crate) upscaler: Option<Arc<dyn Send + Sync>>,
+    pub(super) scene: Option<Box<super::framegen::Inputs>>,
     pub(crate) list: ID3D12GraphicsCommandList7,
     /// Whatever the lists' keeper wants to know it by.
     pub(crate) number: usize,
@@ -157,6 +160,8 @@ pub(crate) struct Open {
     pub(crate) marks: Vec<u64>,
     /// What its markers stand for, while the runtime keeps its commands ([`crash`]).
     pub(crate) crumbs: Vec<String>,
+    /// Only an upscale list can have a sharpening pass.
+    pub(crate) sharpen: Option<Arc<super::sharpen::Flight>>,
 }
 
 /// Borrow only the open list, leaving other recorder fields free to change. The recorder
@@ -252,6 +257,7 @@ pub(crate) trait Lists: Send + Sync {
 
 /// Everything recorders share.
 pub(crate) struct Renderer {
+    rr: super::rr::State,
     pub(crate) device: ID3D12Device,
     pub(crate) engine: Engine,
     pub(crate) space: Arc<Space>,
@@ -379,6 +385,7 @@ impl Renderer {
         let rays = Arc::new(Rays::new(device, space.mapper())?);
         views.of_rays(rays.clone());
         Ok(Renderer {
+            rr: super::rr::State::default(),
             signatures: [
                 signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16)?,
                 signature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 20)?,
@@ -508,6 +515,7 @@ impl Renderer {
         if !self.ends.frame(Instant::now(), |when| self.lists.through(when)) {
             return;
         }
+        self.rr.frame(self);
         self.pieces.frame();
         self.kept.frame();
         self.uploads.frame();
@@ -1093,6 +1101,11 @@ impl Recorder {
     /// # Safety
     /// See [`Self::begin`].
     pub(crate) unsafe fn aside(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.aside_with(textures, |_, list| f(list)) }
+    }
+
+    unsafe fn aside_with(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&mut Self, &ID3D12GraphicsCommandList7)) -> bool {
         self.end();
         // SAFETY: the caller's.
         if !unsafe { self.begin() } {
@@ -1102,7 +1115,7 @@ impl Recorder {
         self.mark(clock::ASIDE, || "lists of our own".into());
         let list = self.list();
         self.tracker.emit(&list);
-        f(&list);
+        f(self, &list);
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
@@ -1111,38 +1124,66 @@ impl Recorder {
     }
 
     /// The engine has an upscaler called: `f` records one of ours, in a list by itself, whose number this says. `objects`: colour, depth, motion,
-    /// exposure, output.
+    /// exposure, reactive mask, transparency mask, output.
     ///
     /// # Safety
     /// See [`Self::begin`].
-    pub(crate) unsafe fn upscale(&mut self, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+    pub(super) unsafe fn upscale(&mut self, objects: [usize; 7], rr: Option<super::rr::Request>, f: impl FnOnce(&ID3D12GraphicsCommandList7, &mut super::dlss::Given)) -> Result<u64, String> {
         // (What the engine said of these textures until now.)
         // SAFETY: the caller's, as below.
         unsafe { self.barriers() };
         let r = self.shared();
-        let [color, depth, motion, exposure, output] = objects;
+        let [color, depth, motion, exposure, reactive, transparency, output] = objects;
         let there = |object: usize, name: &str| r.texture(object, true).ok_or_else(|| format!("the {name} is no texture of ours ({object:#x})"));
         let (color, depth, motion, output) = (there(color, "colour")?, there(depth, "depth")?, there(motion, "motion")?, there(output, "output")?);
-        let exposure = if exposure == 0 { None } else { r.texture(exposure, true) };
+        // Optional inputs can refer to title objects with no resident host texture.
+        let optional = |id| if id == 0 { None } else { r.texture(id, true) };
+        let exposure = optional(exposure);
+        let reactive = optional(reactive);
+        let transparency = optional(transparency);
         if output.flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 as u32 == 0 {
             return Err("shaders cannot write the output".into());
         }
         self.tracker.wrote(&output);
-        let all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).cloned().collect();
-        let given = super::dlss::Given {
+        let mut all: Vec<_> = [&color, &depth, &motion, &output].into_iter().chain(&exposure).chain(&reactive).chain(&transparency).cloned().collect();
+        let sources = rr.and_then(|request| r.rr.sources(&r.textures, request, r.ends.all(), &color, &output));
+        if let Some(inputs) = &sources {
+            for tex in &inputs.textures {
+                if !all.iter().any(|t| t.id == tex.id) { all.push(tex.clone()); }
+            }
+        }
+        let mut given = super::dlss::Given {
+            guides: None, scene: None,
+            keep: None,
+            copies: None,
+            reactive: reactive.as_ref().map(|t| &t.resource),
+            transparency: transparency.as_ref().map(|t| &t.resource),
+            device: &r.device, sharpen: None,
             color: &color.resource,
             depth: &depth.resource,
             motion: &motion.resource,
             exposure: exposure.as_ref().map(|t| &t.resource),
             output: &output.resource,
         };
-        let record = |list: &ID3D12GraphicsCommandList7| {
+        let record = |rec: &mut Self, list: &ID3D12GraphicsCommandList7| {
+            if let Some(inputs) = &sources {
+                let first = rec.ring_slots(super::rr::DESCRIPTORS);
+                given.guides = r.rr.convert(r, list, first, inputs, &color).inspect_err(|why| r.why(why)).ok();
+            }
             super::layouts::to_write(list, &output, true);
-            f(list, &given);
+            f(list, &mut given);
+            let open = rec.open.as_mut().expect("a list is open");
+            // The copy may be discarded before present, even on a failed upscale.
+            open.scene = given.scene;
+            open.sharpen = given.sharpen;
+            if let Some(flight) = &open.sharpen {
+                flight.record(list);
+            }
+            open.upscaler = Some(Arc::new((given.keep, given.copies, given.guides)));
             super::layouts::to_write(list, &output, false);
         };
         // SAFETY: the caller's.
-        if unsafe { self.aside(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
+        if unsafe { self.aside_with(&all, record) } { Ok(self.number) } else { Err("there is no list for it".into()) }
     }
 
     /// The engine's segment ended: what it said of textures is said anew.
@@ -1672,10 +1713,12 @@ impl Recorder {
             self.targets.room();
             self.bound.clear();
             let mut handles = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); 8];
+            let mut targets = [(0, 0); 8];
             for (i, h) in handles.iter_mut().enumerate().take(colours as usize) {
                 // SAFETY: a target view the engine has bound.
                 let (tex, t) = unsafe { self.targets.get(&r.textures, views[i], false) }?;
                 *h = t.at;
+                targets[i] = (t.shows.object, t.format);
                 self.bound.extend(t.with(&tex));
             }
             let depth = match views[8] {
@@ -1690,6 +1733,9 @@ impl Recorder {
             // SAFETY: descriptors of our own heaps, read during the call.
             unsafe {
                 commands(&self.open).OMSetRenderTargets(colours, (colours != 0).then_some(handles.as_ptr()), false, depth.as_ref().map(std::ptr::from_ref));
+            }
+            if depth.is_some() && count == colours && super::dlss::rr_requested() {
+                r.rr.capture(r.ends.all(), &targets[..colours as usize], &self.bound);
             }
             self.targets_of = Some((views, colours));
         }

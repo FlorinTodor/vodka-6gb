@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! What stands where the game's program asks for functions that nobody has here (docs/PC_SYSTEM.md, "What nobody has"): the console's library for
 //! requests over the network, AMD's for its upscaler on the console, and single functions of others. Whoever calls one gets an error, and the
 //! log says once which it was.
@@ -30,7 +31,7 @@ const PAGES: [&str; 7] = [
 /// (It would open files and addresses by their names, past the engine's own files, and from anywhere.)
 const MEDIA: (&str, &str) = ("MFPlat.DLL", "MFCreateSourceResolver");
 
-/// The slots of AMD's upscaler, where DLSS answers in its place.
+/// The slots of AMD's upscaler, answered by the selected PC backend.
 pub(super) fn upscaler(info: &ImageInfo) -> Vec<(u32, usize)> {
     let ours = |(slot, symbol): (u32, _)| Some((slot, crate::render::dlss::instead(&format!("{symbol}"))?));
     imports::of_library(info, LIBRARIES[1]).filter_map(|(slot, symbol)| ours((slot, symbol.to_string()))).collect()

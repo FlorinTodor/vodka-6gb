@@ -22,11 +22,12 @@
 //! * [`hooks`]: the engine's functions that all this takes the place of, [`on256`]: numbers changed in others; [`start`]: how it gets there. [`sheet`]: what is in our textures,
 //!   [`listing`]: what was drawn, [`crash`]: what the card was at when it stopped, [`driver`]: what the driver does about pipelines.
 mod ahead;
+pub(crate) mod antilag;
 pub mod bindings;
 mod required;
 pub(crate) mod buffers;
 mod cached;
-mod card;
+pub(crate) mod card;
 mod collect;
 pub(crate) mod clock;
 pub(crate) mod compiled;
@@ -56,6 +57,7 @@ pub(crate) mod files;
 mod files_card;
 mod files_tiles;
 pub mod frames;
+pub(crate) mod hdr;
 pub(crate) mod handles;
 mod hooks;
 pub(crate) use hooks::frame_cap;
@@ -64,6 +66,7 @@ pub(crate) mod labels;
 mod layouts;
 pub(crate) mod libraries;
 pub(crate) mod mapper;
+pub(crate) mod mip_bias;
 mod met;
 mod objects;
 mod on256;
@@ -75,7 +78,17 @@ mod framepace;
 pub mod pictures;
 mod present;
 pub(crate) mod dlss;
-mod framegen;
+pub(crate) use dlss::nr;
+mod fsr;
+mod xess;
+mod upscale;
+pub(crate) mod framegen;
+mod fsrfg;
+mod xefg;
+mod int8;
+mod rr;
+pub(crate) mod sharpen;
+pub(crate) mod framewarp;
 pub(crate) mod reflex;
 pub(crate) mod streamline;
 #[allow(dead_code)]
@@ -98,7 +111,7 @@ pub(crate) enum Unavailable {
 }
 
 mod looks;
-mod screen;
+pub(crate) mod screen;
 mod twins;
 mod sheet;
 pub(crate) mod places;
@@ -111,7 +124,7 @@ mod rectangles;
 pub(crate) mod records;
 pub(crate) mod resources;
 mod sampler_places;
-mod samplers;
+pub(crate) mod samplers;
 mod sizes;
 pub(crate) mod slow;
 pub(crate) mod space;

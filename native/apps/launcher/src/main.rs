@@ -58,6 +58,7 @@ struct Session {
     // must still validate every file in the prepared generation.
     nvidia: bool,
     skip_nvidia: bool,
+    optional: Vec<&'static str>,
     fetch: bool,
     profile: bool,
     warmup: bool,
@@ -545,6 +546,7 @@ impl Session {
             resolution: resolution.into(),
             nvidia,
             skip_nvidia,
+            optional: Vec::new(),
             profile,
             warmup,
             desktop_stop,
@@ -575,12 +577,13 @@ impl Session {
         Ok(())
     }
 
-    fn packages(&self) -> &'static [&'static str] {
+    fn packages(&self) -> Vec<&'static str> {
+        let mut packages = vec!["direct3d"];
         if self.nvidia {
-            &["direct3d", "nvidia"]
-        } else {
-            &["direct3d"]
+            packages.push("nvidia");
         }
+        packages.extend_from_slice(&self.optional);
+        packages
     }
 
     fn tool(&self, name: &str) -> Command {
@@ -591,7 +594,7 @@ impl Session {
         cmd
     }
 
-    /// Where the files of Microsoft's and NVIDIA's are: VODKA's own installation has them in the same folders.
+    /// Where the runtime files are: VODKA's own installation has them in the same folders.
     fn sdk(&self) -> PathBuf {
         match self.bin.parent() {
             Some(installation) if self.hosted => installation.to_path_buf(),
@@ -606,6 +609,17 @@ impl Session {
             .arg(package)
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    fn ray_reconstruction_stage(&self, dir: &Path) -> Option<Command> {
+        const DLL: &str = "dlss/nvngx_dlssd.dll";
+        let sdk = self.sdk();
+        if !self.nvidia || dir.join(DLL).is_file() || !sdk.join(DLL).is_file() {
+            return None;
+        }
+        let mut cmd = self.tool("shadermaker.exe");
+        cmd.arg("stage").arg(sdk).arg(dir).arg("dlss-rr");
+        Some(cmd)
     }
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
@@ -640,6 +654,14 @@ impl Session {
         }
         if let Some(id) = self.desktop_stop.as_ref().filter(|_| !check) {
             cmd.env("VODKA_NATIVE_DESKTOP_STOP", id);
+        }
+        // A hosted launch must only load the verified copies in this generation.
+        for (name, switch, path, folder) in [
+            ("amd", "LARP_PC_FSR", "LARP_FSR_PATH", "fsr"),
+            ("intel", "LARP_PC_XESS", "LARP_XESS_PATH", "xess"),
+        ] {
+            cmd.env(switch, if self.optional.contains(&name) { "1" } else { "0" });
+            cmd.env(path, dir.join(folder));
         }
         if self.warmup && !check {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
@@ -707,6 +729,9 @@ impl Session {
         }
         let mut extra = options.as_bytes().to_vec();
         extra.push(self.nvidia.into());
+        for package in &self.optional {
+            extra.extend_from_slice(package.as_bytes());
+        }
         Ok((digest(&inputs, &extra)?, adapter.to_owned()))
     }
 
@@ -729,7 +754,7 @@ impl Session {
             dir.join("hustler_game.dll"),
         )?;
         for package in self.packages() {
-            if self.fetch {
+            if self.fetch && !self.optional.contains(&package) {
                 run(self
                     .tool("shadermaker.exe")
                     .arg("fetch")
@@ -794,6 +819,10 @@ impl Session {
                 "DLSS is off: the installation does not have the versions of DLSS and Streamline that this renderer was tested with."
             );
             self.nvidia = false;
+        }
+        if self.action != Action::Plan {
+            let sdk = self.sdk();
+            self.optional = ["amd", "intel"].into_iter().filter(|name| self.has(&sdk, name)).collect();
         }
         if self.action == Action::Prepare {
             let (key, adapter) = self.key()?;
@@ -871,6 +900,11 @@ impl Session {
                 .arg(&dir)
                 .arg(package))
             .map_err(|_| format!("Missing or changed {package} runtime. Run prepare again."))?;
+        }
+        if let Some(mut stage) = self.ray_reconstruction_stage(&dir) {
+            if run(&mut stage).is_err() {
+                eprintln!("Warning: could not stage optional DLSS Ray Reconstruction.");
+            }
         }
         // The desktop reads the hosted output. Standalone launches keep one log across restarts.
         let log = if self.hosted {

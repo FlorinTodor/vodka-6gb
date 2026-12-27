@@ -75,6 +75,33 @@ fn desktop_stop_is_one_play_only() {
 }
 
 #[test]
+fn play_stages_late_ray_reconstruction_only_when_missing() {
+    for hosted in [false, true] {
+        let folder = Folder::new("rr");
+        let mut session = folder.session("play", &["--nvidia"]).unwrap();
+        session.hosted = hosted;
+        session.bin = folder.0.join("install/native");
+        let sdk = if hosted { folder.0.join("install") } else { session.root.join("sdk") };
+        let dir = session.root.join("generation");
+        let dll = "dlss/nvngx_dlssd.dll";
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        fs::create_dir_all(sdk.join("dlss")).unwrap();
+        fs::write(sdk.join(dll), b"fixture").unwrap();
+        let cmd = session.ray_reconstruction_stage(&dir).unwrap();
+        assert_eq!(cmd.get_program(), session.bin.join("shadermaker.exe"));
+        assert!(cmd.get_args().eq([
+            OsStr::new("stage"), sdk.as_os_str(), dir.as_os_str(), OsStr::new("dlss-rr")
+        ]));
+        session.nvidia = false;
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        session.nvidia = true;
+        fs::create_dir_all(dir.join("dlss")).unwrap();
+        fs::write(dir.join(dll), b"staged").unwrap();
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+    }
+}
+
+#[test]
 fn no_implicit_download_or_launch() {
     let dir = Folder::new("flags");
     assert!(dir.session("default", &[]).is_err());
@@ -848,5 +875,24 @@ fn the_full_record_of_the_card_is_kept_only_when_the_launcher_asks() {
         (false, Some("1"), "faults"),
     ] {
         assert_eq!(card_record(hosted, asked), kept, "{hosted} {asked:?}");
+    }
+}
+
+#[test]
+fn optional_upscalers_are_enabled_only_for_staged_packages() {
+    let dir = Folder::new("upscalers");
+    let mut session = dir.session("play", &["--hosted"]).unwrap();
+    for (packages, amd, intel) in [
+        (vec![], "0", "0"), (vec!["amd"], "1", "0"),
+        (vec!["intel"], "0", "1"), (vec!["amd", "intel"], "1", "1"),
+    ] {
+        session.optional = packages;
+        assert_eq!(&session.packages()[1..], session.optional);
+        let cmd = session.runtime(&dir.0, false);
+        let vars: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for (name, value, folder) in [("FSR", amd, "fsr"), ("XESS", intel, "xess")] {
+            assert_eq!(vars[OsStr::new(&format!("LARP_PC_{name}"))], Some(OsStr::new(value)));
+            assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
+        }
     }
 }

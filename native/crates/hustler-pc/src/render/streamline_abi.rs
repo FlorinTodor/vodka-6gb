@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Identify a rejected option parameter.
 //! Taken from Darner (`crates/darner-gpu/src/streamline/abi.rs`, GPL-3.0-or-later),
 //! a fork of the same base as this layer. VODKA names the invalid parameter result below.
@@ -77,6 +78,7 @@ pub const FEATURE_LATEWARP: u32 = 6;
 pub const BUFFER_DEPTH: u32 = 0;
 pub const BUFFER_MOTION_VECTORS: u32 = 1;
 pub const BUFFER_HUDLESS_COLOR: u32 = 2;
+pub const BUFFER_DISTORTION: u32 = 50;
 pub const BUFFER_SCALING_INPUT_COLOR: u32 = 3;
 pub const BUFFER_SCALING_OUTPUT_COLOR: u32 = 4;
 pub const BUFFER_EXPOSURE: u32 = 13;

@@ -106,7 +106,7 @@ pub(super) fn usual() -> Duration {
 }
 
 /// It shows another one.
-pub(super) fn shown() {
+pub(super) fn shown(each: u32) {
     static RATE: Mutex<Option<Rate>> = Mutex::new(None);
     static PLAY: Mutex<Play> = Mutex::new(Play::NONE);
     let (now, drawn) = (Instant::now(), DRAWN.load(Relaxed));
@@ -119,6 +119,9 @@ pub(super) fn shown() {
             crate::engine::jobs::frame(took);
         }
         rate.slow.frame(so_far(), took, usual);
+        if now != rate.since {
+            rate.extra += each.saturating_sub(1);
+        }
         let past = rate.one(now, drawn);
         let slow = if past.is_some() { rate.slow.told() } else { Vec::new() };
         (past, slow, took, usual)
@@ -258,6 +261,7 @@ struct Rate {
     /// The draws there had been when it began.
     drawn: u64,
     frames: u32,
+    extra: u32,
     longest: Duration,
     /// How long one took in the time before (nought: nobody knows), and how many have taken more than twice that since: what a player feels.
     usual: Duration,
@@ -268,6 +272,7 @@ struct Rate {
 /// Some seconds of frames.
 struct Past {
     frames: u32,
+    extra: u32,
     gone: Duration,
     longest: Duration,
     long: u32,
@@ -278,13 +283,17 @@ impl std::fmt::Display for Past {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (each, longest) = (self.gone.as_secs_f64() / f64::from(self.frames), self.longest.as_secs_f64());
         write!(f, "{:.1} fps, {:.1} ms a frame, the longest {:.1} ms", 1.0 / each, each * 1000.0, longest * 1000.0)?;
+        if self.extra != 0 {
+            let fps = f64::from(self.frames + self.extra) / self.gone.as_secs_f64();
+            write!(f, ", {fps:.1} fps shown ({} generated)", self.extra)?;
+        }
         if self.long > 0 { write!(f, ", {} long", self.long) } else { Ok(()) }
     }
 }
 
 impl Rate {
     fn from(now: Instant, usual: Duration, drawn: u64) -> Rate {
-        Rate { since: now, last: now, drawn, frames: 0, longest: Duration::ZERO, usual, long: 0, slow: Slow::default() }
+        Rate { since: now, last: now, drawn, frames: 0, extra: 0, longest: Duration::ZERO, usual, long: 0, slow: Slow::default() }
     }
 
     /// Another frame, with so many draws since the start; what the last seconds were like, if it is time to say so.
@@ -299,7 +308,7 @@ impl Rate {
         if gone < SAID || self.frames == 0 {
             return None;
         }
-        let past = Past { frames: self.frames, gone, longest: self.longest, long: self.long, draws: drawn.saturating_sub(self.drawn) };
+        let past = Past { frames: self.frames, extra: self.extra, gone, longest: self.longest, long: self.long, draws: drawn.saturating_sub(self.drawn) };
         *self = Rate { slow: std::mem::take(&mut self.slow), ..Rate::from(now, gone / past.frames, drawn) };
         Some(past)
     }
@@ -329,6 +338,16 @@ mod tests {
         let said: Vec<_> = [5140, 5200, 5310].into_iter().chain((7..=100).map(|i| 5010 + i * 50)).filter_map(|ms| one(&mut rate, at(ms))).collect();
         assert_eq!(said, [("19.6 fps, 51.1 ms a frame, the longest 110.0 ms, 1 long".to_owned(), 98, 490)]);
         assert_eq!(one(&mut rate, at(17000)), Some(("0.1 fps, 6990.0 ms a frame, the longest 6990.0 ms, 1 long".to_owned(), 1, 5)));
+    }
+
+    #[test]
+    fn shown_rate_counts_generated_pictures_without_advancing_the_engine_clock() {
+        let start = Instant::now();
+        let mut rate = Rate::from(start, Duration::ZERO, 0);
+        rate.extra = 2;
+        let past = rate.one(start + Duration::from_secs(5), 0).unwrap();
+        assert_eq!((past.frames, past.extra, rate.extra), (1, 2, 0));
+        assert!(past.to_string().contains("0.6 fps shown (2 generated)"));
     }
 
     #[test]

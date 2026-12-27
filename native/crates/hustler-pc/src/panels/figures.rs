@@ -22,6 +22,7 @@ pub(super) struct Figures {
     pub(super) memory: Option<[u64; 2]>,
     /// Pipelines that are being made.
     pub(super) waiting: u64,
+    pub(super) warp: Option<String>,
 }
 
 /// Columns of the graph.
@@ -102,6 +103,9 @@ impl Figures {
         if let Some([shown, generated]) = self.with_generated() {
             line(&mut p, "on the screen", format!("{shown:.0} fps"), TEXT);
             line(&mut p, "of them generated", format!("{generated:.0} fps"), TEXT);
+        }
+        if let Some(warp) = &self.warp {
+            line(&mut p, "frame warp", warp.clone(), TEXT);
         }
         if let Some([hundredth, thousandth, longest]) = self.slow {
             for (what, t) in [("slowest 1%", hundredth), ("slowest 0.1%", thousandth), ("longest in a minute", longest)] {
@@ -215,6 +219,9 @@ mod tests {
         assert_eq!(short.text(), ["50 fps", "20.0 ms", "1% 50 fps"]);
         let few = f.page(true);
         assert!(!few.text().iter().any(|t| t.contains("card") || t.contains("memory")), "{:?}", few.text());
+        f.warp = Some("calibrating".into());
+        assert!(f.page(true).text().windows(2).any(|pair| pair == ["frame warp", "calibrating"]));
+        assert_eq!(f.page(false).text(), short.text());
         f.card = Some(97.4);
         f.card_memory = Some([11 << 30, 10 << 30]);
         f.processor = Some([41.6, 55.0]);

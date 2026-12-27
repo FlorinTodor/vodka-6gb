@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Reflex: the driver holds the engine's update at the beginning of a frame until the card can take what it makes, so that the player's input is
 //! read as late as it can be. It has to hear where each frame's simulation, submission and present begin and end, under one number; frame
 //! generation needs the same. (The way of larp-dilih 1.2.2: GPL-3.0.)
@@ -107,7 +108,7 @@ thread_local! {
 
 /// Whether Streamline is there; it hears the mode first.
 fn on() -> bool {
-    if !streamline::reflex_ready() {
+    if super::xefg::presents() || !streamline::reflex_ready() {
         return false;
     }
     // The mode Streamline heard last. (Several threads come here.)
@@ -138,6 +139,7 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
     // SAFETY: the function whose place this took.
     let function: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(TICKS.load(Acquire)) };
     let engine = |state| {
+        super::antilag::tick_start();
         let from = Moment::now();
         if let Some(last) = LATELY.get() {
             BETWEEN.add(last, from);
@@ -182,7 +184,7 @@ pub(crate) extern "system" fn posted(token: u64) -> u64 {
         DRAWN.add(last, now);
     }
     let built = BUILT.swap(0, Relaxed);
-    if token == 0 && streamline::reflex_ready() {
+    if token == 0 && !super::xefg::presents() && streamline::reflex_ready() {
         let frame = if built != 0 { (built, true) } else { (number(), false) };
         if let Some(row) = row().as_mut() {
             row.posted.push_back(frame);

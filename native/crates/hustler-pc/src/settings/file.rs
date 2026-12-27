@@ -84,8 +84,14 @@ impl File {
     pub(super) fn set_in(&mut self, key: &str, value: &str, section: &str) {
         for line in self.lines.iter_mut().rev() {
             if let Some((k, range)) = entry(line)
-                && k == key
+                && (k == key || (key == "anti_lag" && k == "antilag2"))
             {
+                if k != key {
+                    line.replace_range(range, value);
+                    let at = line.find("antilag2").unwrap();
+                    line.replace_range(at..at + 8, key);
+                    return;
+                }
                 // With an empty value the comment starts exactly at the insertion point.
                 if range.is_empty() && line[range.end..].starts_with([';', '#']) {
                     line.insert(range.end, ' ');

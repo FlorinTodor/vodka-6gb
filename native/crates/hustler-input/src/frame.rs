@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host_pads};
 use crate::keys::{self, Kept, Keys};
+use crate::native_actions::{self, StickContext};
 use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input};
 use crate::script::Scripted;
-use crate::{aircraft, menumouse, mnk, playstation, rumble, xinput};
+use crate::{aircraft, mouselook, vehicle, menumouse, mnk, playstation, rumble, xinput};
 
 /// The game's window is in front. Until a frame has looked it counts as if it were.
 static FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -39,6 +40,9 @@ pub(crate) struct Shown {
 static SHOWN: Mutex<Shown> = Mutex::new(Shown { pad: PadState::REST, before: 0 });
 /// What all pads together read, also while something of ours has the input.
 static PADS_NOW: Mutex<PadState> = Mutex::new(PadState::REST);
+/// The input thread has the title's current seat. The renderer reads this
+/// snapshot without following live title pointers.
+static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
@@ -76,6 +80,17 @@ pub(crate) fn shown() -> Shown {
 
 pub(crate) fn pads_now() -> PadState {
     *lock(&PADS_NOW)
+}
+
+pub(super) fn in_vehicle() -> bool {
+    IN_VEHICLE.load(Relaxed)
+}
+
+pub(super) fn suspend_warp() {
+    if crate::warp_callbacks().is_some() {
+        IN_VEHICLE.store(false, Relaxed);
+        mouselook::suspend_warp();
+    }
 }
 
 impl Shown {
@@ -194,6 +209,9 @@ pub(crate) fn next() -> Keys {
     FOCUSED.store(focused, Relaxed);
     THE_GAMES.store(focused && !out, Relaxed);
     crate::touchpad::frame(focused, out);
+    if !focused || out {
+        suspend_warp();
+    }
 
     let mut reader = lock(&READER);
     let reader = reader.get_or_insert_with(|| Reader::new(None));
@@ -243,6 +261,18 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     let physical = window.and(reader.pads[0]);
     let shaped = |pad| crate::sticks::shaped(pad, physical, scripted, crate::mouselook::pad_gameplay);
 
+    if window.is_some() && !out && let Some(warp) = crate::warp_callbacks() {
+        let base = crate::HOST.get().map_or(0, |host| host.image.base());
+        let locked = !crate::progress().1 || mouselook::warp_camera_unavailable(base);
+        let seat = if locked {
+            vehicle::Seat::None
+        } else {
+            vehicle::controller_seat()
+        };
+        let locked = locked || native_actions::right_stick_context(|| seat) == StickContext::Minigame;
+        IN_VEHICLE.store(seat != vehicle::Seat::None, Relaxed);
+        mouselook::publish_warp_pad(warp, locked, pad);
+    }
     // Disabling custom bindings alone still exposes raw keys and the fixed pad mapping.
     if mnk::controller_only() {
         reader.aircraft.reset();
@@ -296,6 +326,7 @@ pub(crate) fn nothing() -> Keys {
     }
     THE_GAMES.store(false, Relaxed);
     crate::touchpad::frame(false, false);
+    suspend_warp();
     lock(&SHOWN).next(PadState::REST);
     Keys::default()
 }

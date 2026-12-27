@@ -66,6 +66,41 @@ pub struct Host {
 
 static HOST: OnceLock<Host> = OnceLock::new();
 
+/// Optional input tracking for Frame Warp. Callbacks can run on the input,
+/// window, or camera thread. They must return promptly without panicking or
+/// reentering input.
+pub struct WarpCallbacks {
+    /// Relative mouse counts, positive right and down.
+    pub raw_mouse: fn(i32, i32),
+    /// Marks the fresh mouse counts consumed. The two scales are radians per
+    /// count in the prediction axes (yaw right, pitch up), with zoom and
+    /// vertical inversion applied. A second camera sharing the same drain
+    /// does not advance the watermark.
+    pub consumed_look: fn(f32, f32),
+    /// Discards any tracked mouse counts that were not applied by the camera.
+    pub discard_mouse: fn(),
+    /// Whether the current input is unavailable for gameplay camera look.
+    pub look_locked: fn(bool),
+    /// Merged controller right stick, each axis in `-1.0..=1.0`, right and up
+    /// positive. Zero while gameplay camera input is unavailable.
+    pub pad_stick: fn(f32, f32),
+}
+
+static WARP_CALLBACKS: OnceLock<WarpCallbacks> = OnceLock::new();
+
+/// Registers tracking before input installation. The first registration
+/// takes effect for the life of the process.
+pub fn install_warp_callbacks(callbacks: WarpCallbacks) {
+    WARP_CALLBACKS.get_or_init(|| {
+        (callbacks.look_locked)(true);
+        callbacks
+    });
+}
+
+fn warp_callbacks() -> Option<&'static WarpCallbacks> {
+    WARP_CALLBACKS.get()
+}
+
 fn held_out() -> bool {
     HOST.get().is_some_and(|host| (host.held_out)())
 }
@@ -115,6 +150,10 @@ fn survived<T>(once: &'static Once, what: &str, work: impl FnOnce() -> T) -> Opt
 pub fn window_message(window: isize, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
     static ONCE: Once = Once::new();
     survived(&ONCE, "a message of the window's was not understood", || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ACTIVATEAPP, WM_KILLFOCUS};
+        if message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && wparam == 0) {
+            frame::suspend_warp();
+        }
         keys::window_message(message, wparam, lparam);
         mnk::window_message(window as _, message, wparam, lparam)
     })?
@@ -124,6 +163,12 @@ pub fn window_message(window: isize, message: u32, wparam: usize, lparam: isize)
 /// reads the pads.
 pub fn pads_now() -> pad::PadState {
     frame::pads_now()
+}
+
+/// The local player's vehicle state at the last gameplay input sample, safe
+/// to read from the render thread when Frame Warp tracking is registered.
+pub fn in_vehicle() -> bool {
+    frame::in_vehicle()
 }
 
 /// How long ago the player last did something in the game's window with a pad, a key or the mouse, in a panel of ours too; `None`: nothing yet. What a script of inputs or a scene presses is nobody's hand.
@@ -152,6 +197,7 @@ extern "system" fn no_library(library: *mut usize) -> i32 {
 /// way out of the program, while its threads still run; more than once does no harm. A pad that does not answer is waited for a quarter of a
 /// second.
 pub fn shut_down() {
+    frame::suspend_warp();
     haptics::stop();
     rumble::stop();
     playstation::stop_rumble();

@@ -125,6 +125,18 @@ fn good(answer: i32, what: &str) -> Result<(), Refused> {
     if answer == 0 { Ok(()) } else { Err(Refused(format!("{what}: {answer}"), answer)) }
 }
 
+/// NvAPI_SYS_GetDriverAndBranchVersion, in hundredths. No profile changes.
+pub(super) fn version() -> Option<u32> {
+    let driver = Driver::load().ok()?;
+    let mut number = 0;
+    let mut branch = [0u8; 64];
+    // SAFETY: the NVAPI query takes an NvU32 and an NvAPI_ShortString output.
+    unsafe {
+        let get: unsafe extern "C" fn(*mut u32, *mut u8) -> i32 = driver.get(0x2926_aaad).ok()?;
+        (get(&mut number, branch.as_mut_ptr()) == 0 && number != 0).then_some(number)
+    }
+}
+
 /// How busy the card was in the last moments, in percent: with everything that draws, not only the game.
 pub(super) fn busy() -> Option<f32> {
     #[repr(C)]

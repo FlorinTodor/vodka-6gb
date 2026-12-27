@@ -26,8 +26,11 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use larp_loader::callhook::{self, Regs};
+
+use crate::{WarpCallbacks, pad::PadState, warp_callbacks};
 
 const PREFERRED: usize = 0x1_4000_0000;
 const LOOK_PULL: usize = 0x00e4_e3d0;
@@ -156,7 +159,11 @@ static STICK_DELTA: AtomicPair = AtomicPair::new();
 /// and counts it took: a second camera blending in during the same engine tick
 /// (or within 1.5 ms) gets the same counts.
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
-static LATCH: std::sync::Mutex<(usize, u64, u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0, 0, 0));
+static LATCH: Mutex<LookLatch> = Mutex::new(LookLatch {
+    last: (0, 0, 0, 0, 0),
+    frame_locked: true,
+    warp_locked: true,
+});
 /// The window raw input was registered for (fallback path when dedicated raw thread is off).
 static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// True while the dedicated `HWND_MESSAGE` raw-input thread has registered mouse
@@ -269,7 +276,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     };
     // SAFETY: the stub's return-address slot.
     unsafe { *slot = ret };
-    // Check if GTA VI's own `look_pull` disabled camera look on this block:
+    // Check if the title's own `look_pull` disabled camera look on this block:
     // `0x140a050a6` zeroes heading/pitch when `[block + 0x34c] == 0`, and
     // `0x140e4e51a`/`0x140e4e52c` multiply heading/pitch by `[block + 0x20..+0x28]`
     // and `[block + 0x30..+0x38]`. When disabled, never inject 1:1 mouse deltas
@@ -294,6 +301,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     let mut tick = TICK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let locked = tick.record(now_us(), now_ms, block_locked);
     let changed = LOOK_LOCKED_BY_BLOCK.swap(locked, Ordering::Relaxed) != locked;
+    if changed && let Some(warp) = warp_callbacks() {
+        latch().sync_warp_lock(warp, false);
+    }
     drop(tick);
     if changed {
         tracing::info!(locked, "mouse aiming: LookInputBlock camera-look lock state changed");
@@ -313,7 +323,8 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     };
     let (sx, sy) = (zoom(0x30), zoom(0x34));
     let inv_y = INVERT_Y.load(Ordering::Relaxed);
-    let (dx, dy) = take_delta(block as usize, now_ms);
+    let scale = prediction_scale(sens, sx, sy, inv_y);
+    let (dx, dy) = take_delta(block as usize, now_ms, scale);
     if dx == 0 && dy == 0 {
         return;
     }
@@ -322,8 +333,8 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         unsafe {
             // RAGE axes: mouse right turns clockwise (heading down), mouse
             // up (dy < 0) raises the pitch.
-            let dh = -(dx as f32) * sens * sx;
-            let dp = if inv_y { dy as f32 } else { -(dy as f32) } * sens * sy;
+            let dh = -(dx as f32) * scale[0];
+            let dp = dy as f32 * scale[1];
             let heading = (block as *mut u8).cast::<f32>();
             let pitch = (block as *mut u8).add(0x04).cast::<f32>();
             let (h, p) = (heading.read_unaligned(), pitch.read_unaligned());
@@ -335,6 +346,10 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             (block as *mut u8).add(0x94).write(1);
         }
     });
+}
+
+fn prediction_scale(sens: f32, sx: f32, sy: f32, invert_y: bool) -> [f32; 2] {
+    [sens * sx, if invert_y { sens * sy } else { -sens * sy }]
 }
 
 /// Decides whether a secondary camera block should reuse the latched delta from
@@ -387,29 +402,73 @@ impl TickLock {
     }
 }
 
+struct LookLatch {
+    last: (usize, u64, u32, i32, i32),
+    frame_locked: bool,
+    warp_locked: bool,
+}
+
+fn latch() -> MutexGuard<'static, LookLatch> {
+    LATCH.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl LookLatch {
+    fn discard(&mut self) {
+        self.last = (0, 0, 0, 0, 0);
+        RAW_DELTA.clear();
+        if let Some(warp) = warp_callbacks() {
+            (warp.discard_mouse)();
+        }
+    }
+
+    fn sync_warp_lock(&mut self, warp: &WarpCallbacks, discard: bool) {
+        let locked = self.frame_locked
+            || LOOK_LOCKED_BY_BLOCK.load(Ordering::Relaxed)
+            || RIGHT_STICK_OVERRIDE.load(Ordering::Relaxed)
+            || STICK_ROUTED.load(Ordering::Relaxed);
+        let changed = self.warp_locked != locked;
+        if changed {
+            self.warp_locked = locked;
+            (warp.look_locked)(locked);
+        }
+        if changed || discard {
+            self.discard();
+        }
+    }
+
+    fn drain(&mut self, block: usize, last_look: u64, now: u64, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
+        let (last_block, last_us, last_ms, last_dx, last_dy) = self.last;
+        if share_latched(last_block, block, last_us, now, last_ms, engine_ms) {
+            return (last_dx, last_dy);
+        }
+        let Some((dx, dy)) = RAW_DELTA.take(last_look, now) else {
+            self.last = (0, 0, 0, 0, 0);
+            if let Some(warp) = warp_callbacks() {
+                (warp.discard_mouse)();
+            }
+            return (0, 0);
+        };
+        if !self.warp_locked && let Some(warp) = warp_callbacks() {
+            (warp.consumed_look)(scale[0], scale[1]);
+        }
+        self.last = (block, now, engine_ms, dx, dy);
+        (dx, dy)
+    }
+}
+
 /// The counts for one run of the look on `block`.
-fn take_delta(block: usize, engine_ms: u32) -> (i32, i32) {
+fn take_delta(block: usize, engine_ms: u32, scale: [f32; 2]) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
-    if !CAPTURED.load(Ordering::Relaxed)
-        || RIGHT_STICK_OVERRIDE.load(Ordering::Relaxed)
-        || STICK_ROUTED.load(Ordering::Relaxed)
-        || radial_wheel_active()
-    {
+    if !captured() || RIGHT_STICK_OVERRIDE.load(Ordering::Relaxed) || STICK_ROUTED.load(Ordering::Relaxed) {
         discard_raw();
         return (0, 0);
     }
-    let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
-    let (last_block, last_us, last_ms, last_dx, last_dy) = *latch;
-    if share_latched(last_block, block, last_us, now, last_ms, engine_ms) {
-        return (last_dx, last_dy);
-    }
-    let Some((dx, dy)) = RAW_DELTA.take(last, now) else {
-        *latch = (0, 0, 0, 0, 0);
+    if radial_wheel_active() || (warp_callbacks().is_some() && (crate::held_out() || menu_or_paused().is_some())) {
+        suspend_warp();
         return (0, 0);
-    };
-    *latch = (block, now, engine_ms, dx, dy);
-    (dx, dy)
+    }
+    latch().drain(block, last, now, engine_ms, scale)
 }
 
 /// Temporarily yields 1:1 mouse camera look to the analog right stick
@@ -449,15 +508,38 @@ pub(crate) fn camera_locked_for_minigame() -> bool {
 }
 
 fn discard_raw() {
-    let mut latch = LATCH.lock().unwrap_or_else(|e| e.into_inner());
-    *latch = (0, 0, 0, 0, 0);
-    RAW_DELTA.clear();
+    let mut latch = latch();
+    if let Some(warp) = warp_callbacks() {
+        latch.sync_warp_lock(warp, true);
+    } else {
+        latch.discard();
+    }
 }
 
 /// Discards accumulated raw mouse counts so camera transitions do not jump.
 pub(crate) fn clear_motion() {
     discard_raw();
     STICK_DELTA.clear();
+}
+
+pub(super) fn suspend_warp() {
+    let mut latch = latch();
+    latch.frame_locked = true;
+    if let Some(warp) = warp_callbacks() {
+        latch.sync_warp_lock(warp, true);
+        (warp.pad_stick)(0.0, 0.0);
+    } else {
+        latch.discard();
+    }
+}
+
+/// Samples the physical pad and the frame's gameplay gate together.
+pub(super) fn publish_warp_pad(warp: &WarpCallbacks, locked: bool, pad: PadState) {
+    let mut latch = latch();
+    latch.frame_locked = locked;
+    latch.sync_warp_lock(warp, false);
+    let pad = if latch.warp_locked { PadState::REST } else { pad };
+    (warp.pad_stick)(pad.right_x, pad.right_y);
 }
 
 /// Returns the current live 1:1 `AimSensitivity` (radians per mouse count).
@@ -823,20 +905,43 @@ fn raw_input(lparam: isize) {
     // SAFETY: a mouse's input.
     let mouse = unsafe { &raw.data.mouse };
     // Relative motion only (a tablet's absolute positions are left out).
-    if mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0 && !crate::held_out() {
-        if mouse.lLastX != 0 || mouse.lLastY != 0 {
-            crate::vehicle::note_mouse_motion();
-            crate::frame::touched();
+    let (dx, dy) = (mouse.lLastX, mouse.lLastY);
+    if mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0 || (dx == 0 && dy == 0) {
+        return;
+    }
+    if crate::held_out() {
+        if warp_callbacks().is_some() {
+            crate::frame::suspend_warp();
         }
-        // Require at least 4 raw counts in a single packet so nudging the desk
-        // does not switch live prompts back to keyboard/mouse.
-        if mouse.lLastX.saturating_abs().saturating_add(mouse.lLastY.saturating_abs()) >= 4 {
-            crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
-        }
-        if STICK_ROUTED.load(Ordering::Relaxed) {
-            STICK_DELTA.add(mouse.lLastX, mouse.lLastY);
-        } else {
-            RAW_DELTA.add(mouse.lLastX, mouse.lLastY, now_us());
+        return;
+    }
+    crate::vehicle::note_mouse_motion();
+    crate::frame::touched();
+    // Require at least 4 raw counts in a single packet so nudging the desk
+    // does not switch live prompts back to keyboard/mouse.
+    if dx.saturating_abs().saturating_add(dy.saturating_abs()) >= 4 {
+        crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
+    }
+    queue_motion(dx, dy, now_us());
+}
+
+fn queue_motion(dx: i32, dy: i32, now: u64) {
+    let warp = warp_callbacks();
+    // Serialize both publications with the camera's drain and every discard.
+    let tracked = warp.map(|warp| {
+        let mut latched = latch();
+        latched.sync_warp_lock(warp, false);
+        (warp, latched)
+    });
+    if !captured() {
+        return;
+    }
+    if STICK_ROUTED.load(Ordering::Relaxed) {
+        STICK_DELTA.add(dx, dy);
+    } else {
+        RAW_DELTA.add(dx, dy, now);
+        if let Some((warp, latch)) = tracked && !latch.warp_locked {
+            (warp.raw_mouse)(dx, dy);
         }
     }
 }
@@ -906,7 +1011,10 @@ fn screen_base() -> usize {
 
 /// The weapon / equipment / radio wheel shows (and no pause or shop menu).
 pub fn radial_wheel_active() -> bool {
-    let base = screen_base();
+    radial_wheel_active_at(screen_base())
+}
+
+fn radial_wheel_active_at(base: usize) -> bool {
     if base == 0 || map_active() {
         return false;
     }
@@ -932,6 +1040,12 @@ pub fn radial_wheel_active() -> bool {
 /// Why the mouse is not the look's now, of the title's screens: frontend,
 /// pause, no player yet, the pause or shop menu, a modal; `None` in the
 /// world (the weapon wheel included).
+/// The input thread can inspect the gameplay gate even when the native aim
+/// hook is disabled and only the controller feeds Frame Warp.
+pub(super) fn warp_camera_unavailable(base: usize) -> bool {
+    base == 0 || screen_shown(base, false).is_some() || radial_wheel_active_at(base) || camera_locked_for_minigame()
+}
+
 pub fn menu_or_paused() -> Option<&'static str> {
     screen_shown(screen_base(), false)
 }
@@ -1879,6 +1993,85 @@ unsafe fn install_menus(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{AtomicPair, MouseOwner, mouse_owner, rect_inside, registered_raw_devices, share_latched, window_class};
+
+    #[test]
+    fn warp_tracking_consumes_each_mouse_drain_once_and_clears_on_locks() {
+        use super::*;
+
+        if !crate::alone(concat!(module_path!(), "::warp_tracking_consumes_each_mouse_drain_once_and_clears_on_locks"), &[]) {
+            return;
+        }
+
+        #[derive(Debug, PartialEq)]
+        enum Event {
+            Raw(i32, i32),
+            Consumed(f32, f32),
+            Discarded,
+            Locked(bool),
+            Stick(f32, f32),
+        }
+        static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+        fn record(event: Event) {
+            EVENTS.lock().unwrap().push(event);
+        }
+        fn events() -> Vec<Event> {
+            std::mem::take(&mut *EVENTS.lock().unwrap())
+        }
+        use Event::*;
+        crate::install_warp_callbacks(WarpCallbacks {
+            raw_mouse: |x, y| record(Raw(x, y)),
+            consumed_look: |x, y| record(Consumed(x, y)),
+            discard_mouse: || record(Discarded),
+            look_locked: |locked| record(Locked(locked)),
+            pad_stick: |x, y| record(Stick(x, y)),
+        });
+        assert_eq!(events(), [Locked(true)]);
+        let warp = warp_callbacks().unwrap();
+        let pad = PadState { right_x: -0.75, right_y: 0.5, ..PadState::REST };
+        publish_warp_pad(warp, false, pad);
+        assert_eq!(events(), [Locked(false), Discarded, Stick(-0.75, 0.5)]);
+
+        let t = 100_000;
+        let scale = prediction_scale(0.004, 0.5, 0.25, false);
+        assert_eq!(scale, [0.002, -0.001]);
+        let inverted = prediction_scale(0.004, 0.5, 0.25, true);
+        assert_eq!(inverted, [0.002, 0.001]);
+        queue_motion(3, -5, t);
+        assert!(events().is_empty(), "uncaptured motion is unavailable");
+        CAPTURED.store(true, Ordering::Relaxed);
+        queue_motion(3, -5, t);
+        assert_eq!(latch().drain(1, t, t + 500, 100, scale), (3, -5));
+        queue_motion(-6, 4, t + 600);
+        assert_eq!(latch().drain(2, t + 500, t + 700, 100, scale), (3, -5));
+        assert_eq!(latch().drain(1, t + 700, t + 10_000, 110, inverted), (-6, 4));
+        assert_eq!(events(), [Raw(3, -5), Consumed(0.002, -0.001), Raw(-6, 4), Consumed(0.002, 0.001)]);
+
+        queue_motion(8, 11, t + 10_100);
+        assert_eq!(latch().drain(1, t + 10_000, t + 120_000, 220, inverted), (0, 0));
+        assert_eq!(events(), [Raw(8, 11), Discarded]);
+
+        // Minigames use the same stick route as quick select, with no camera input.
+        set_stick_routed(true);
+        queue_motion(9, 17, t + 121_000);
+        assert_eq!(take_stick_delta(), [9, 17]);
+        publish_warp_pad(warp, false, pad);
+        assert_eq!(events(), [Locked(true), Discarded, Stick(0.0, 0.0)]);
+        set_stick_routed(false);
+        assert_eq!(events(), [Locked(false), Discarded]);
+
+        // A panel, an unfocused window, or a failed input frame suspends look.
+        queue_motion(2, 1, t + 121_500);
+        crate::frame::suspend_warp();
+        assert_eq!(events(), [Raw(2, 1), Locked(true), Discarded, Stick(0.0, 0.0)]);
+        queue_motion(6, 4, t + 122_000);
+        assert!(events().is_empty(), "held-out motion is unavailable");
+        publish_warp_pad(warp, false, pad);
+        assert_eq!(latch().drain(1, t + 120_000, t + 132_000, 232, scale), (0, 0));
+        assert_eq!(events(), [Locked(false), Discarded, Stick(-0.75, 0.5), Consumed(0.002, -0.001)]);
+
+        publish_warp_pad(warp, true, pad);
+        assert_eq!(events(), [Locked(true), Discarded, Stick(0.0, 0.0)]);
+    }
 
     #[test]
     fn slow_camera_ticks_still_receive_recent_motion() {

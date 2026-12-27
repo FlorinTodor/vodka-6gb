@@ -22,6 +22,8 @@ const RESTS: Duration = Duration::from_millis(450);
 pub(super) enum Is {
     /// One of several, and which. The first is what it is if the player says nothing.
     One { of: Vec<String>, at: usize },
+    /// A file value between two choices. The first turn selects its lower or upper neighbour.
+    Custom { of: Vec<String>, value: String, next: usize },
     /// A key, or a button of the mouse.
     Key(String),
     Pad { seat: Option<usize>, button: usize, value: String, hint: &'static str },
@@ -280,6 +282,12 @@ impl Menu {
         let item = self.item()?;
         let key = item.key;
         match &mut item.is {
+            Is::Custom { of, next, .. } => {
+                let at = if what == Do::Left { *next - 1 } else { *next };
+                item.is = Is::One { of: std::mem::take(of), at };
+                self.changed = Some(now);
+                None
+            }
             Is::One { of, at } => {
                 let n = of.len().max(1);
                 *at = (*at + if what == Do::Left { n - 1 } else { 1 }) % n;
@@ -359,6 +367,7 @@ impl Menu {
                 _ if this && self.listening => ("press a key or a mouse button".into(), WARN),
                 // (What nobody chose stands back.)
                 Is::One { of, at } => (of.get(*at).cloned().unwrap_or_default(), if *at == 0 { QUIET } else { VALUE }),
+                Is::Custom { value, .. } => (value.clone(), VALUE),
                 Is::Pad { value: key, .. } | Is::Key(key) => (key.clone(), VALUE),
                 Is::Does => ("Enter".into(), QUIET),
                 Is::Fixed { value, .. } => (value.clone(), QUIET),
@@ -366,7 +375,7 @@ impl Menu {
             };
             let room = ([25.6, y], [INSIDE - 24.4 - 1.5, HIGH]);
             p.words(room.0, room.1, value, How::of(if this && colour == QUIET { TEXT } else { colour }).at(Side::Right));
-            if this && matches!(item.is, Is::One { .. }) {
+            if this && matches!(item.is, Is::One { .. } | Is::Custom { .. }) {
                 p.words([24.2, y], [1.2, HIGH], "\u{2039}", How::of(ACCENT).em(1.3).bold());
                 p.words([WIDTH - MARGIN - 1.2, y], [1.2, HIGH], "\u{203a}", How::of(ACCENT).em(1.3).bold().at(Side::Right));
             }
@@ -498,6 +507,18 @@ mod tests {
         assert!(menu.act(Do::Down, now).is_empty());
         assert!(menu.act(Do::Right, now).is_empty());
         assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "Scale", to: 1 }));
+    }
+
+    #[test]
+    fn a_custom_value_can_be_changed_in_either_direction() {
+        for (turn, to) in [(Do::Left, 1), (Do::Right, 2)] {
+            let mut m = menu();
+            let of = vec!["default".into(), "30%".into(), "40%".into()];
+            m.item().unwrap().is = Is::Custom { of, value: "35%".into(), next: 2 };
+            assert!(m.page().text().contains(&"35%"));
+            m.act(turn, Instant::now());
+            assert_eq!(m.settle(), Some(Act::Set { key: "a", to }));
+        }
     }
 
     #[test]

@@ -72,6 +72,7 @@ pub mod pictures;
 mod present;
 pub(crate) mod dlss;
 mod framegen;
+mod int8;
 pub(crate) mod reflex;
 pub(crate) mod streamline;
 #[allow(dead_code)]

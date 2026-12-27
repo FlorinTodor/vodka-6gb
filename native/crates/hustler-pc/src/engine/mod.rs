@@ -24,6 +24,7 @@ mod small;
 mod tables;
 mod textures;
 pub mod threads;
+mod uploads;
 pub mod view_angle;
 mod weather;
 
@@ -82,6 +83,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         textures::install(base)?;
         small::install(base, hooks)?;
         jobs::install(base)?;
+        uploads::install(base)?;
         batches::install(base)?;
         order::install(base, hooks)?;
         halves::install(base)?;

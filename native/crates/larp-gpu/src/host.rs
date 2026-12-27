@@ -1997,20 +1997,24 @@ pub fn require_gameplay_device() -> Result<(), &'static str> {
 struct DeviceFailure {
     error: windows::core::Error,
     missing_barriers: bool,
+    /// What the native renderer needs and the adapter does not offer, as `capabilities.rs` words it.
+    lacking: Vec<&'static str>,
 }
 
 impl From<windows::core::Error> for DeviceFailure {
     fn from(error: windows::core::Error) -> Self {
-        Self { error, missing_barriers: false }
+        Self { error, missing_barriers: false, lacking: Vec::new() }
     }
 }
 
 impl DeviceFailure {
     // A bad process-wide Agility SDK configuration remains actionable even
-    // if the next adapter fails a separate feature check. A usable adapter
-    // still wins over any previous errors.
+    // if the next adapter fails a separate feature check. So does what the
+    // first adapter measured against the list lacks: it is the preferred
+    // one. A usable adapter still wins over any previous errors.
     fn remember(self, last: &mut Option<Self>) {
-        if !last.as_ref().is_some_and(|e| e.error.code().0 as u32 == 0x887e_0003) {
+        let sdk = |e: &Self| e.error.code().0 as u32 == 0x887e_0003;
+        if !last.as_ref().is_some_and(|e| sdk(e) || (!e.lacking.is_empty() && !sdk(&self))) {
             *last = Some(self);
         }
     }
@@ -2020,6 +2024,8 @@ impl DeviceFailure {
             0x887e_0003 => "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)".into(),
             0x887a_0004 if self.missing_barriers =>
                 "VODKA requires Direct3D 12 enhanced barriers (0x887A0004).".into(),
+            0x887a_0004 if !self.lacking.is_empty() =>
+                format!("The graphics card does not offer what VODKA needs: {} (0x887A0004).", self.lacking.join(", ")),
             code => format!("VODKA could not initialize Direct3D 12 (0x{code:08X})."),
         }
     }
@@ -2075,6 +2081,21 @@ mod device_startup_tests {
             failure(0x887e_0003).startup_message(),
             "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)"
         );
+    }
+
+    #[test]
+    fn the_message_names_what_the_preferred_adapter_lacks() {
+        let lacking = |what| DeviceFailure { lacking: vec![what], ..failure(0x887a_0004) };
+        let mut last = None;
+        lacking("mesh shaders").remember(&mut last);
+        lacking("enhanced barriers").remember(&mut last);
+        failure(0x8000_4005).remember(&mut last);
+        assert_eq!(
+            last.as_ref().unwrap().startup_message(),
+            "The graphics card does not offer what VODKA needs: mesh shaders (0x887A0004)."
+        );
+        failure(0x887e_0003).remember(&mut last);
+        assert_eq!(last.unwrap().error.code().0 as u32, 0x887e_0003);
     }
 
     #[test]
@@ -2248,7 +2269,8 @@ fn checked_device(
         if usage == HostUse::ShaderPreparation {
             let missing = native_capabilities::missing(&device);
             if !missing.is_empty() {
-                return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, missing.join(", ")).into());
+                let error = windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, missing.join(", "));
+                return Err(DeviceFailure { lacking: missing, ..DeviceFailure::from(error) });
             }
         }
         let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
@@ -2667,6 +2689,7 @@ fn check_barrier_support(query: windows::core::Result<bool>) -> Result<(), Devic
              the layer requires",
         ),
         missing_barriers: true,
+        lacking: Vec::new(),
     })
 }
 

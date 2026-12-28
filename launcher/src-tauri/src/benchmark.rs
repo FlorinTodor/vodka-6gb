@@ -796,7 +796,8 @@ fn execute_run(
     if meta.status == "cancelled" {
         return Ok(());
     }
-    if result.is_err() || meta.status == "failed" {
+    // A clean process exit cannot make a contaminated run usable for the series.
+    if result.is_err() || matches!(meta.status.as_str(), "failed" | "contaminated") {
         anyhow::bail!("{}", meta.message.as_deref().unwrap_or("VIrage run failed"));
     }
     Ok(())
@@ -1180,6 +1181,13 @@ mod tests {
         let error = contaminated_exit(r#""Background CPU load too high""#, 19);
         assert!(error.contains("Background CPU load too high"), "{error}");
         assert!(error.contains("19"), "{error}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn contaminated_report_stops_the_series_even_on_successful_exit() {
+        assert_eq!(contaminated_exit(r#""Focus lost""#, 0), "Focus lost");
+        assert_eq!(contaminated_exit("null", 0), DISTURBED);
     }
 
     #[cfg(windows)]

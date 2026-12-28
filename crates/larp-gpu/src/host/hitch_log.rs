@@ -30,6 +30,10 @@ impl HitchLog {
     /// Called every frame: what to say of the window that is over, if anything was left out.
     pub(super) fn over(&mut self, now: Instant) -> Option<Rest> {
         self.since.filter(|&since| now.saturating_duration_since(since) >= WINDOW)?;
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Option<Rest> {
         let rest = std::mem::take(self).rest;
         (rest.frames != 0).then_some(rest)
     }
@@ -51,6 +55,23 @@ impl HitchLog {
     }
 }
 
+impl crate::device::Device {
+    /// Report the last partial window before logging stops. Never start a
+    /// device or wait for a present that may be stuck during shutdown.
+    pub fn flush_hitch_log() {
+        let Some(Ok(host)) = super::HOST.get() else { return };
+        let Ok(mut slot) = host.presenter.try_lock() else { return };
+        let Some(rest) = slot.as_mut().and_then(|p| p.meter.hitches.finish()) else { return };
+        drop(slot);
+        tracing::warn!(
+            frames = rest.frames,
+            longest_ms = format_args!("{:.1}", f64::from(rest.longest_us) / 1e3),
+            average_ms = format_args!("{:.1}", rest.total_us as f64 / f64::from(rest.frames) / 1e3),
+            "hitches: more slow frames in the final window without a line each"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +89,22 @@ mod tests {
         assert_eq!(lines, 120 * MOST);
         assert_eq!(sums.len(), 119);
         assert_eq!(sums[0], Rest { frames: 37, longest_us: 125_000, total_us: 37 * 125_000 });
+        assert_eq!(log.finish(), Some(sums[0]));
+        assert_eq!(log.finish(), None);
+    }
+
+    #[test]
+    fn shutdown_sums_only_unreported_frames() {
+        let (now, mut log) = (Instant::now(), HitchLog::default());
+        assert_eq!(log.finish(), None);
+        assert!((0..MOST).all(|_| log.admits(now, 80_000)));
+        assert!(log.admits(now, FREEZE_US));
+        assert!(!log.admits(now, 90_000));
+        assert!(!log.admits(now, 110_000));
+        assert_eq!(log.finish(), Some(Rest { frames: 2, longest_us: 110_000, total_us: 200_000 }));
+        assert_eq!(log.over(now + WINDOW), None);
+        assert!(log.admits(now + WINDOW, 80_000));
+        assert_eq!(log.finish(), None);
     }
 
     #[test]

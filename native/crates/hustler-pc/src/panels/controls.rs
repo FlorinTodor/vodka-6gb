@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Show the active prompt override in Native F10.
 // VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
 // VODKA Continued, 2026-12-27. Port dsh38 and skuzadev's optional pilot controls (9aee8837, ec6b44f7).
 // VODKA Continued, 2026-12-27. Adapt ash's keyboard gas ramp via skuzadev (bcf39640).
@@ -179,6 +180,10 @@ pub(super) fn leaf() -> Leaf {
     let mut items = Vec::new();
     if mnk::enabled() {
         items.extend(CONTROLS.iter().map(|c| {
+            if c.key == "Prompts" && let Some(mode) = PromptMode::from_env() {
+                let is = Is::Fixed { value: mode.as_str().into(), by: "LARP_PROMPTS" };
+                return Item { key: c.key, label: c.label, about: c.about.into(), when: None, is };
+            }
             let (of, at) = (c.now)();
             let when = (c.key == "Prompts").then_some("From the next start on.");
             let about = match (c.key, mnk::panel_key()) {

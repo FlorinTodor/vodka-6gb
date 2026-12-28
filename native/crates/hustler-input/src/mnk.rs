@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuzadev's binding reset and prompt overrides (47fa12ac).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
@@ -406,6 +407,19 @@ impl PromptMode {
             Self::Keys => "keys",
             Self::Xbox => "xbox",
             Self::PlayStation => "playstation",
+        }
+    }
+
+    pub fn from_env() -> Option<Self> {
+        Self::parse_env(&std::env::var("LARP_PROMPTS").ok()?)
+    }
+
+    pub(crate) fn parse_env(s: &str) -> Option<Self> {
+        let value = s.trim();
+        if ["0", "off", "none"].iter().any(|alias| value.eq_ignore_ascii_case(alias)) {
+            Some(Self::Xbox)
+        } else {
+            Self::parse(value)
         }
     }
 
@@ -1207,7 +1221,6 @@ fn parse(file: &str) -> Result<Bindings, String> {
     parse_bindings(file, false)
 }
 
-#[cfg(test)]
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
     let (b, wrong) = understood(file, live)?;
     wrong.into_iter().next().map_or(Ok(b), Err)
@@ -1627,6 +1640,7 @@ fn keys_of(input: &str) -> (Vec<u8>, bool) {
 }
 
 struct LiveStore {
+    started: (PromptMode, AutoCenterMode),
     path: PathBuf,
     shared: bool,
     // Serialize writers separately. Frames refreshing their snapshot never wait on file I/O.
@@ -1754,7 +1768,10 @@ fn store() -> Option<&'static LiveStore> {
             );
             trouble.extend(not_understood(&wrong));
             watch_bindings();
-            Some(LiveStore { path, shared, raw_text: Mutex::new(raw_text), bindings: Mutex::new(Arc::new(b)), wrong: Mutex::new(trouble), unread })
+            Some(LiveStore {
+                started: (b.prompts, b.vehicle.auto_center), path, shared,
+                raw_text: Mutex::new(raw_text), bindings: Mutex::new(Arc::new(b)), wrong: Mutex::new(trouble), unread,
+            })
         })
         .as_ref()
 }
@@ -1977,6 +1994,11 @@ pub fn enabled() -> bool {
     store().is_some()
 }
 
+/// Icon and vehicle settings from the first binding load, before any live edits.
+pub fn started_with() -> Option<(PromptMode, AutoCenterMode)> {
+    store().map(|live| live.started)
+}
+
 pub fn prompt_mode() -> PromptMode {
     if let Some(b) = load_bindings() {
         return b.prompts;
@@ -1995,6 +2017,9 @@ pub fn prompt_mode() -> PromptMode {
 }
 
 pub fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
+    if PromptMode::from_env().is_some() {
+        return Err("LARP_PROMPTS fixes the icon style for this launch.".into());
+    }
     mutate_key("Prompts", &[], mode.as_str())
 }
 
@@ -2414,6 +2439,21 @@ pub fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, String>
     edit_binding(control_key, aliases, &val)
 }
 
+/// Map the logical mouse button to its physical switch even with Windows left-handed mode.
+pub fn os_button_down(vk: u8) -> bool {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging as wm};
+    // SAFETY: read-only queries of the physical button and system settings.
+    unsafe {
+        let physical = if matches!(vk, 1 | 2) && wm::GetSystemMetrics(wm::SM_SWAPBUTTON) != 0 { 3 - vk } else { vk };
+        GetAsyncKeyState(i32::from(physical)) < 0
+    }
+}
+
+/// Restore the entire binding, including multi-key defaults, through the normal validation path.
+pub fn reset_binding(meta: &ControlMeta) -> Result<PathBuf, String> {
+    edit_binding(meta.key, meta.aliases, meta.default_text)
+}
+
 fn edit_binding(control_key: &str, aliases: &[&str], val: &str) -> Result<PathBuf, String> {
     save_edit(|text| {
         // Older files infer layout from the entire map. Keep the mode of the
@@ -2437,9 +2477,23 @@ fn edit_binding(control_key: &str, aliases: &[&str], val: &str) -> Result<PathBu
 
 /// Everything as in the beginning. What the file said before stays beside it.
 pub fn reset_defaults() -> Result<PathBuf, String> {
-    change(|live, _, disk| {
+    change(|live, raw, disk| {
+        // The environment only selects the icons for this session. Keep the
+        // latest saved choice even if the watcher has not reloaded it yet.
+        let reset = if PromptMode::from_env().is_some() {
+            // Startup accepts files with bad lines or just preferences. An
+            // external edit must be complete before reset can replace it.
+            let saved = if disk == raw {
+                understood(raw, false)?.0.prompts
+            } else {
+                parse_bindings(disk, true)?.prompts
+            };
+            upsert_ini_key(DEFAULT_BINDINGS_INI, "Prompts", &[], saved.as_str())
+        } else {
+            DEFAULT_BINDINGS_INI.to_owned()
+        };
         keep_old(&live.path, disk).map_err(|e| format!("what bindings.ini says now cannot be kept: {e}"))?;
-        Ok(DEFAULT_BINDINGS_INI.to_owned())
+        Ok(reset)
     })
 }
 
@@ -3867,6 +3921,81 @@ mod tests {
         }
         std::fs::remove_file(ini).unwrap();
         None
+    }
+
+    #[test]
+    fn every_binding_resets_to_its_displayed_keys_without_resetting_other_rows() {
+        let this = concat!(module_path!(), "::every_binding_resets_to_its_displayed_keys_without_resetting_other_rows");
+        let Some(path) = alone_with_bindings(this, false) else { return };
+        set_panel_key(0);
+        set_first_person_key(0);
+        set_invert_y(true).unwrap();
+        for meta in CONTROLS {
+            let default = if meta.default_text == "none" { "(unbound)" } else { meta.default_text };
+            set_binding(meta.key, Some(b'Z')).unwrap();
+            assert_eq!(format_binding(meta.key), "Z", "editing {}", meta.key);
+            reset_binding(meta).unwrap();
+            assert_eq!(format_binding(meta.key), default, "resetting {}", meta.key);
+            let reloaded = parse(&text_of(&path).unwrap()).unwrap();
+            assert!(reloaded.aim.invert_y, "resetting {} changed invert Y", meta.key);
+        }
+    }
+
+    #[test]
+    fn pinned_prompts_survive_reset_with_the_latest_saved_style() {
+        let this = concat!(module_path!(), "::pinned_prompts_survive_reset_with_the_latest_saved_style");
+        let ini = std::env::temp_dir().join(format!("hustler-prompt-{}.ini", std::process::id()));
+        if !crate::alone(this, &[
+            ("LARP_MNK", &"1"), ("LARP_PROMPTS", &" OFF "), ("LARP_MNK_BINDINGS", &ini),
+            ("VODKA_NATIVE_CONTROLLER_ONLY", &"0"), (UNWATCHED, &"1"),
+        ]) {
+            return;
+        }
+        let path = PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap());
+        assert!(path.starts_with(std::env::temp_dir()));
+        let first = "MoveUp = Z
+Prompts = keys
+Horn = Qx
+";
+        save_first(&path, first).unwrap();
+        assert_eq!(started_with().unwrap().0, PromptMode::Keys);
+        assert_eq!(PromptMode::from_env(), Some(PromptMode::Xbox));
+        assert!(!crate::pad_look_playstation());
+        assert!(set_prompt_mode(PromptMode::Auto).is_err());
+        assert_eq!(text_of(&path).unwrap(), first);
+        assert_eq!(format_binding("MoveUp"), "Z");
+        assert_eq!(trouble().len(), 1);
+        reset_defaults().unwrap();
+        assert_eq!(prompt_mode(), PromptMode::Keys);
+        assert_eq!(format_binding("MoveUp"), "W");
+        assert!(trouble().is_empty());
+        assert_eq!(text_of(&path.with_extension("ini.old")).unwrap(), first);
+        std::fs::remove_file(path.with_extension("ini.old")).unwrap();
+
+        let action = CONTROLS.iter().find(|m| m.key == "A").unwrap();
+        set_binding(action.key, Some(b'Z')).unwrap();
+        assert_eq!(format_binding(action.key), "Z");
+        reset_binding(action).unwrap();
+        assert_eq!(format_binding(action.key), action.default_text);
+        set_binding("MoveUp", Some(b'Z')).unwrap();
+        let latest = upsert_ini_key(&text_of(&path).unwrap(), "Prompts", &[], "playstation");
+        for partial in ["Prompts = playst", "MoveUp = W\nPrompts = playst"] {
+            save_atomic(&path, partial).unwrap();
+            assert!(reset_defaults().is_err());
+            assert_eq!(text_of(&path).unwrap(), partial);
+            assert_eq!(prompt_mode(), PromptMode::Keys);
+            assert_eq!(format_binding("MoveUp"), "Z");
+            assert!(!path.with_extension("ini.old").exists());
+        }
+        save_atomic(&path, &latest).unwrap();
+        reset_defaults().unwrap();
+        assert_eq!(format_binding("MoveUp"), "W");
+        assert_eq!(prompt_mode(), PromptMode::PlayStation);
+        assert_eq!(parse(&text_of(&path).unwrap()).unwrap().prompts, PromptMode::PlayStation);
+        assert_eq!(started_with().unwrap().0, PromptMode::Keys);
+        assert_eq!(text_of(&path.with_extension("ini.old")).unwrap(), latest);
+        std::fs::remove_file(path.with_extension("ini.old")).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

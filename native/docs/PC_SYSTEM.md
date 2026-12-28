@@ -101,6 +101,7 @@ given one change at a time: while a former one still waits, the next one does to
 | `threads` | eight recording threads instead of five |
 | `jobs` | workers look a moment longer for the next job before they sleep (below) |
 | `batches` | room for four times as many batches of jobs at once: when there is none left the engine stops itself, and on a busy PC batches last longer. `LARP_JOBPOOL_SCALE=<0 to 64>` says how many times (0 or 1: as the engine has it) |
+| `uploads` | a job that waits for loading work ends once its own list is empty: it went by a count all threads share, and could move memory past the end of its stack |
 | `order` | the longest recording job goes first (below) |
 | `halves` | two threads record the lighting (below) |
 | `beside` | dispatches run beside the drawing, though there are eight recording threads (below) |

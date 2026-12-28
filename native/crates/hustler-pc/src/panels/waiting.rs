@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Show skuzadev's worker limit warning (47fa12ac) during Native preparation.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's cache check and preparation stages (2c71b272, 47fa12ac).
 // VODKA Continued, 2026-12-27. Use ClemEsBot1's shared overlay widgets (6ada08ad) during Native startup.
 //! What the player sees while something takes minutes before the game's own window is there (docs/PC_RENDER.md, "Pipelines before play"): what is being
@@ -36,13 +37,28 @@ pub(crate) enum Wish {
     End,
 }
 
+/// Slots left open by the preparation worker, from the same sample that limited it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pressure {
+    pub(crate) commit: bool,
+    pub(crate) slots: u32,
+    pub(crate) workers: u32,
+}
+
+impl Pressure {
+    fn warning(self) -> String {
+        let resource = if self.commit { "virtual memory" } else { "free RAM" };
+        format!("Low on {resource}, {} of {} workers", self.slots, self.workers)
+    }
+}
+
 /// Keep startup separate from a completed meter. The player may have
 /// chosen Play now before the worker reached the end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Stage {
     First,
-    Checking(u64),
-    Preparing { part: f32, left: Option<Duration> },
+    Checking(u64, Option<Pressure>),
+    Preparing { part: f32, left: Option<Duration>, pressure: Option<Pressure> },
     Finishing,
     Starting,
 }
@@ -55,10 +71,10 @@ impl Stage {
     fn update(self, next: Stage, elapsed: Option<Duration>) -> Self {
         match (self, next) {
             (Self::Starting, _) => Self::Starting,
-            (Self::Preparing { left: Some(left), .. }, Self::Preparing { part, .. })
+            (Self::Preparing { left: Some(left), .. }, Self::Preparing { part, pressure, .. })
                 if elapsed.is_some_and(|d| d < Duration::from_secs(3)) =>
             {
-                Self::Preparing { part, left: Some(left) }
+                Self::Preparing { part, left: Some(left), pressure }
             }
             _ => next,
         }
@@ -77,7 +93,7 @@ enum Spot {
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static WISH: AtomicU8 = AtomicU8::new(Wish::Wait as u8);
 /// What stands there, and since when it says how long it takes.
-static NOW: Mutex<(Stage, Option<Instant>)> = Mutex::new((Stage::Checking(0), None));
+static NOW: Mutex<(Stage, Option<Instant>)> = Mutex::new((Stage::Checking(0, None), None));
 static OVER: AtomicU8 = AtomicU8::new(Spot::None as u8);
 static DOWN: AtomicU8 = AtomicU8::new(Spot::None as u8);
 /// It is to be painted anew, and has been told so.
@@ -97,7 +113,7 @@ fn now() -> MutexGuard<'static, (Stage, Option<Instant>)> {
 
 /// Shows it. Whether it is there: without it all goes on the same, only nobody sees it.
 pub(crate) fn open() -> bool {
-    opens(Stage::Checking(0))
+    opens(Stage::Checking(0, None))
 }
 
 /// The same, to say what a first start is like. [`Wish::GoOn`]: it may begin.
@@ -188,6 +204,7 @@ struct Prompt {
     title: &'static str,
     detail: &'static str,
     progress: Option<f32>,
+    warning: Option<String>,
     status: String,
     eta: String,
     action: Option<(&'static str, &'static str)>,
@@ -200,22 +217,25 @@ fn page(stage: Stage) -> Prompt {
             title: "Before you play for the first time",
             detail: "The game opens once to find the shaders it needs. Start the story from the menu. When the world starts to load, the game closes by itself.",
             progress: None,
+            warning: None,
             status: "The game opens again once the shaders are ready.".into(),
             eta: String::new(),
             action: Some(("Open the game", "Your settings are kept. This happens only once.")),
         },
-        Stage::Checking(seconds) => Prompt {
+        Stage::Checking(seconds, pressure) => Prompt {
             title: "Checking the shader cache",
             detail: "The game checks which shaders are ready for your graphics driver and which ones still need work.",
             progress: None,
+            warning: pressure.map(Pressure::warning),
             status: format!("{}:{:02}, this can take over a minute", seconds / 60, seconds % 60),
             eta: String::new(),
             action: play,
         },
-        Stage::Preparing { part, left } => Prompt {
+        Stage::Preparing { part, left, pressure } => Prompt {
             title: "Preparing shaders",
             detail: "This happens on first start and after a graphics driver update. It helps prevent stutters while you play.",
             progress: Some(part),
+            warning: pressure.map(Pressure::warning),
             status: format!("{} %", (part * 100.0) as u32),
             eta: how_long(left),
             action: play,
@@ -224,6 +244,7 @@ fn page(stage: Stage) -> Prompt {
             title: "Finishing up",
             detail: "Waiting for the graphics driver to finish its work.",
             progress: Some(1.0),
+            warning: None,
             status: String::new(),
             eta: String::new(),
             action: Some(("Play now", "Skip the wait for the graphics driver.")),
@@ -232,6 +253,7 @@ fn page(stage: Stage) -> Prompt {
             title: "The game is starting\u{2026}",
             detail: "This window will close when the game opens.",
             progress: None,
+            warning: None,
             status: String::new(),
             eta: String::new(),
             action: None,
@@ -267,6 +289,9 @@ fn draw(prompt: &Prompt, over: Spot, em: f32, theme: &Theme) -> super::Pane {
     c.text(at(left, 62.0, HEADING), prompt.title, HEADING, theme.fg);
     for (i, line) in text::wrap(prompt.detail, BODY, room, 3).iter().enumerate() {
         c.text(at(left, 90.0 + 20.0 * i as f32, BODY), line, BODY, theme.muted);
+    }
+    if let Some(warning) = &prompt.warning {
+        c.text(at(left, 129.0, SMALL), warning, SMALL, theme.fg);
     }
     if let Some(fraction) = prompt.progress {
         widgets::meter(&mut c, theme, Rect::new(left, 143.0, room, 6.0), fraction, true);
@@ -461,7 +486,7 @@ mod tests {
 
     #[test]
     fn it_says_how_far_it_is_and_how_long_it_takes() {
-        let is = Stage::Preparing { part: 0.439, left: Some(Duration::from_secs(341)) };
+        let is = Stage::Preparing { part: 0.439, left: Some(Duration::from_secs(341)), pressure: None };
         let text = page(is).text().join("|");
         for part in ["43 %", "about 6 minutes left", "Play now"] {
             assert!(text.contains(part), "{part}: {text}");
@@ -471,10 +496,10 @@ mod tests {
         let text = page(Stage::Starting).text().join("|");
         assert!(text.contains("is starting") && !text.contains("Play now") && !text.contains('%'), "{text}");
         assert!(page(Stage::Starting).progress.is_none());
-        assert!(page(Stage::Preparing { part: 0.0, left: None }).text().contains(&"0 %"));
+        assert!(page(Stage::Preparing { part: 0.0, left: None, pressure: None }).text().contains(&"0 %"));
         let text = page(Stage::First).text().join("|");
         assert!(text.contains("closes by itself") && text.contains("Open the game") && !text.contains('%'), "{text}");
-        let checking = page(Stage::Checking(67));
+        let checking = page(Stage::Checking(67, None));
         assert!(checking.progress.is_none() && checking.eta.is_empty());
         assert_eq!(checking.status, "1:07, this can take over a minute");
         let finishing = page(Stage::Finishing);
@@ -485,22 +510,38 @@ mod tests {
 
     #[test]
     fn eta_settles_without_holding_back_progress_or_reviving_a_skipped_batch() {
-        let sample = |part, seconds| Stage::Preparing { part, left: Some(Duration::from_secs(seconds)) };
+        let sample = |part, seconds| Stage::Preparing { part, left: Some(Duration::from_secs(seconds)), pressure: None };
         let initial = sample(0.1, 300);
         let later = sample(0.2, 250);
         let recent = Some(Duration::from_secs(2));
         assert_eq!(initial.update(later, recent), sample(0.2, 300));
         assert_eq!(initial.update(later, Some(Duration::from_secs(3))), later);
         assert_eq!(later.update(Stage::Finishing, recent), Stage::Finishing);
-        for stage in [Stage::Checking(8), later, Stage::Finishing] {
+        for stage in [Stage::Checking(8, None), later, Stage::Finishing] {
             assert_eq!(Stage::Starting.update(stage, recent), Stage::Starting);
         }
     }
 
     #[test]
+    fn startup_limit_changes_without_waiting_for_a_new_eta() {
+        let mut limit = Pressure { commit: true, slots: 1, workers: 8 };
+        let check = page(Stage::Checking(71, Some(limit)));
+        assert_eq!(check.warning.as_deref(), Some("Low on virtual memory, 1 of 8 workers"));
+        limit.commit = false;
+        limit.slots = 2;
+        let phase = |seconds, pressure| Stage::Preparing { part: 0.43, left: Some(Duration::from_secs(seconds)), pressure };
+        let within = Some(Duration::from_secs(1));
+        let limited = phase(40, None).update(phase(20, Some(limit)), within);
+        assert_eq!(limited, phase(40, Some(limit)));
+        assert_eq!(page(limited).warning.as_deref(), Some("Low on free RAM, 2 of 8 workers"));
+        assert_eq!(limited.update(phase(20, None), within), phase(40, None));
+        assert!(page(Stage::Starting.update(limited, within)).warning.is_none());
+    }
+
+    #[test]
     fn startup_draws_at_the_windows_scale_with_the_same_hit_targets() {
-        let part = Stage::Preparing { part: 0.43, left: None };
-        for state in [Stage::First, Stage::Checking(67), part, Stage::Finishing, Stage::Starting] {
+        let part = Stage::Preparing { part: 0.43, left: None, pressure: None };
+        for state in [Stage::First, Stage::Checking(67, None), part, Stage::Finishing, Stage::Starting] {
             let prompt = page(state);
             let room = (SIZE_OF[0] - 2.0 * MARGIN) * EM;
             assert_eq!(text::wrap(prompt.detail, TextStyle::new(Face::Regular, 16.0), room, 3).join(" "), prompt.detail);
@@ -551,7 +592,7 @@ mod tests {
         assert!(open());
         let window = WINDOW.load(Acquire) as HWND;
         assert!(!window.is_null() && wish() == Wish::Wait);
-        at(Stage::Preparing { part: 0.43, left: Some(Duration::from_secs(341)) });
+        at(Stage::Preparing { part: 0.43, left: Some(Duration::from_secs(341)), pressure: None });
         let em = em(window);
         let middle = |[[x, y], [w, h]]: [[f32; 2]; 2]| (((y + h / 2.0) * em) as isize) << 16 | ((x + w / 2.0) * em) as isize;
         // SAFETY: messages for a window of this process; they are answered before this goes on.
@@ -592,7 +633,7 @@ mod tests {
         }
         assert!(!there() && WINDOW.load(Acquire) == 0);
         // (Nobody is there to hear it.)
-        at(Stage::Preparing { part: 0.5, left: None });
+        at(Stage::Preparing { part: 0.5, left: None, pressure: None });
         over();
     }
 }

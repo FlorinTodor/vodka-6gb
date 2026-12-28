@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's offline compile budget and hodenbaer's polling (0585b408) for Native preparation.
 // VODKA Continued, 2026-12-28. Map the Native preparation worker to skuzadev's shader progress stages (47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-27. Forward desktop Stop to the early preparation wait.
@@ -24,7 +25,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicU8, AtomicU32};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,7 @@ use super::pack::Pack;
 use super::pipelines::{Missing, Pipelines};
 use super::start::{Places, folder, kept, known};
 use super::{card, collect, created, driver, trial};
-use crate::panels::waiting::{self, Wish};
+use crate::panels::waiting::{self, Pressure, Wish};
 use crate::system::{gone, roomy};
 
 static PREPARED: OnceLock<LUID> = OnceLock::new();
@@ -197,17 +198,18 @@ struct Far {
     /// with that what the rest will, by what others like them took here ([`Costs`]).
     work: u32,
     done: u32,
+    pressure: Option<Pressure>,
 }
 
 impl Far {
     fn stage(self, elapsed: Duration, part: f32, left: Option<Duration>) -> waiting::Stage {
         if self.missing == 0 {
-            waiting::Stage::Checking(elapsed.as_secs())
+            waiting::Stage::Checking(elapsed.as_secs(), self.pressure)
         } else if self.made >= self.missing {
             waiting::Stage::Finishing
         } else {
             // The cost estimate can run out before the last job returns.
-            waiting::Stage::Preparing { part: part.clamp(0.0, 0.99), left }
+            waiting::Stage::Preparing { part: part.clamp(0.0, 0.99), left, pressure: self.pressure }
         }
     }
 }
@@ -216,7 +218,7 @@ impl Far {
 #[repr(C)]
 struct Sheet {
     /// [`Far`], in its order.
-    far: [AtomicU32; 5],
+    far: [AtomicU32; 6],
     /// The game wants to begin now.
     stop: AtomicU32,
     /// Everything is kept that can be.
@@ -228,13 +230,17 @@ struct Sheet {
 
 impl Sheet {
     fn is(&self, far: Far) {
-        let Far { looked, missing, made, work, done } = far;
-        self.far.iter().zip([looked, missing, made, work, done]).for_each(|(to, n)| to.store(n, Release));
+        let Far { looked, missing, made, work, done, pressure } = far;
+        // Publish the whole limit in one word. Zero means unrestricted.
+        // The low bits distinguish commit from RAM and one slot from two.
+        let limit = pressure.map_or(0, |p| (p.workers << 2) | (u32::from(p.commit) << 1) | (p.slots - 1));
+        self.far.iter().zip([looked, missing, made, work, done, limit]).for_each(|(to, n)| to.store(n, Release));
     }
 
     fn far(&self) -> Far {
-        let [looked, missing, made, work, done] = std::array::from_fn(|i| self.far[i].load(Acquire));
-        Far { looked, missing, made, work, done }
+        let [looked, missing, made, work, done, limit] = std::array::from_fn(|i| self.far[i].load(Acquire));
+        let pressure = (limit != 0).then_some(Pressure { workers: limit >> 2, commit: limit & 2 != 0, slots: 1 + (limit & 1) });
+        Far { looked, missing, made, work, done, pressure }
     }
 
     /// (As many of them as there is room for.)
@@ -418,7 +424,7 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
     other.env(COMPILES, "1");
     other.env("LARP_SHADOW_SMOOTHING", if shadows { "on" } else { "off" });
     let came = by_another(other, &mut look);
-    let (Far { looked, missing, made, work, done }, minutes) = (last, began.elapsed().as_secs_f64() / 60.0);
+    let (Far { looked, missing, made, work, done, .. }, minutes) = (last, began.elapsed().as_secs_f64() / 60.0);
     match came {
         Ok((true, names)) => {
             tracing::info!("PC renderer: everything is compiled before play: {missing} pipelines, {minutes:.1} minutes");
@@ -497,7 +503,8 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
             }
         }
         let far = sheet.far();
-        if far != last {
+        // A changing memory limit alone does not prove the cache check is moving.
+        if far.looked != last.looked {
             (heard, last) = (Instant::now(), far);
         }
         if !look(far) && stopped.is_none() {
@@ -666,7 +673,7 @@ fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
     }
     let wanted = in_order(listed, drawn);
     let (failed, missing) = (Mutex::new(Vec::<String>::new()), Mutex::new(Vec::<(usize, Missing)>::new()));
-    let mut looks = |n: usize| look(Far { looked: n as u32, ..Far::default() });
+    let mut looks = |n: usize, pressure| look(Far { looked: n as u32, pressure, ..Far::default() });
     let looked = each(wanted.len(), threads, &mut looks, &|i| match pipelines.missing(&wanted[i].1.0, wanted[i].1.1) {
         Ok(Missing::Nothing) => {}
         Ok(what) => lock(&missing).push((i, what)),
@@ -692,14 +699,14 @@ fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
         )
     };
     let (mut last, mut at) = (Instant::now(), 0);
-    let mut looks = |made: usize| {
+    let mut looks = |made: usize, pressure| {
         at = made;
         if last.elapsed() >= SAID {
             last = Instant::now();
             tracing::info!("PC renderer: compiling before play: {}", said(made));
         }
         let (done, left) = costs.far();
-        let far = Far { looked: wanted.len() as u32, missing: turn.len() as u32, made: made as u32, work: done + left, done };
+        let far = Far { looked: wanted.len() as u32, missing: turn.len() as u32, made: made as u32, work: done + left, done, pressure };
         look(far) && pipelines.not_kept() < LOST
     };
     let whole = looked
@@ -714,7 +721,7 @@ fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
     if whole && !turn.is_empty() {
         // (What it gives Windows it betters behind everybody's back.)
         let since = Instant::now();
-        driver::quiet(&mut |_| since.elapsed() < BETTERED && looks(turn.len()));
+        driver::quiet(&mut |_| since.elapsed() < BETTERED && looks(turn.len(), None));
     }
     if pipelines.not_kept() >= LOST {
         tracing::warn!("PC renderer: what is compiled cannot be written: is the disk full?");
@@ -749,31 +756,109 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Does something for every number below `n`, on so many threads. Meanwhile `look` gets how many are done and says whether to go on; if not, what
-/// is begun is brought to its end. Whether all were done.
-fn each(n: usize, threads: usize, look: &mut dyn FnMut(usize) -> bool, does: &(dyn Fn(usize) + Sync)) -> bool {
-    let (next, done, goes_on) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(true));
+/// Normal's offline compile budget (skuzadev, 0585b408). A running driver call
+/// finishes even if a later sample admits fewer workers.
+fn pressure(workers: usize, sample: Option<(u64, u64)>) -> Option<Pressure> {
+    let (commit, ram) = sample?;
+    let slots = match commit.min(ram) {
+        n if n < 1 << 30 => 1,
+        n if n < 2 << 30 => 2,
+        _ => return None,
+    };
+    (slots < workers).then_some(Pressure { commit: commit < ram, slots: slots as u32, workers: workers as u32 })
+}
+
+fn headroom() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    // SAFETY: a writable status structure with its size filled in.
+    unsafe {
+        let mut all: MEMORYSTATUSEX = std::mem::zeroed();
+        all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&mut all) != 0).then_some((all.ullAvailPageFile, all.ullAvailPhys))
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    next: usize,
+    done: usize,
+    stopped: bool,
+    sampled: Option<Instant>,
+    pressure: Option<Pressure>,
+}
+
+impl Batch {
+    fn admits(&mut self, workers: usize, sample: &dyn Fn() -> Option<(u64, u64)>) -> bool {
+        let now = Instant::now();
+        if self.sampled.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(100)) {
+            let reading = sample();
+            self.pressure = pressure(workers, reading);
+            self.sampled = reading.map(|_| now);
+        }
+        self.pressure.is_none_or(|limit| self.next - self.done < limit.slots as usize)
+    }
+}
+
+fn each(n: usize, threads: usize, look: &mut dyn FnMut(usize, Option<Pressure>) -> bool, does: &(dyn Fn(usize) + Sync)) -> bool {
+    run_batch(n, threads, look, does, &headroom)
+}
+
+fn run_batch(
+    n: usize,
+    threads: usize,
+    look: &mut dyn FnMut(usize, Option<Pressure>) -> bool,
+    does: &(dyn Fn(usize) + Sync),
+    sample: &(dyn Fn() -> Option<(u64, u64)> + Sync),
+) -> bool {
+    // A stop can arrive while the missing pipelines are being sorted.
+    if !look(0, None) || n == 0 {
+        return n == 0;
+    }
+    let workers = threads.max(1).min(n);
+    let queue = Mutex::new(Batch::default());
     std::thread::scope(|s| {
-        let work = || {
-            while goes_on.load(Relaxed) {
-                let i = next.fetch_add(1, Relaxed);
-                if i >= n {
+        let work = || loop {
+            let mut batch = lock(&queue);
+            if batch.stopped || batch.next == n {
+                break;
+            }
+            if !batch.admits(workers, sample) {
+                drop(batch);
+                // As in Normal's offline queue (hodenbaer #1201), allow
+                // recovery even if every active worker is still in the driver.
+                std::thread::sleep(LOOK);
+                continue;
+            }
+            let i = batch.next;
+            batch.next += 1;
+            drop(batch);
+            does(i);
+            lock(&queue).done += 1;
+        };
+        let all: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
+        loop {
+            let (done, limit) = {
+                let mut batch = lock(&queue);
+                if all.iter().all(|t| t.is_finished()) {
                     break;
                 }
-                does(i);
-                done.fetch_add(1, Relaxed);
-            }
-        };
-        let all: Vec<_> = (0..threads.max(1)).map(|_| s.spawn(work)).collect();
-        while all.iter().any(|t| !t.is_finished()) {
-            if !look(done.load(Relaxed)) {
-                goes_on.store(false, Relaxed);
+                // An early exit before the last assignment means a worker
+                // unwound. Do not strand parked workers behind its slot.
+                if batch.next < n && all.iter().any(|t| t.is_finished()) {
+                    batch.stopped = true;
+                }
+                (batch.done, batch.pressure.filter(|_| batch.next < n && !batch.stopped))
+            };
+            if !look(done, limit) {
+                lock(&queue).stopped = true;
             }
             std::thread::sleep(LOOK);
         }
     });
-    look(done.load(Relaxed));
-    done.load(Relaxed) == n
+    let done = lock(&queue).done;
+    look(done, None);
+    done == n
 }
 
 #[cfg(test)]

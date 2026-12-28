@@ -1,5 +1,6 @@
 """Build the optional native folder on Windows. Never read an installed game."""
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Include the shared F9 sources and Outfit license.
 # VODKA Continued, 2026-12-28. Ship the NIS license and check shared sources for build identification.
 # VODKA Continued, 2026-12-27. Identify native packages in the existing startup log.
 # VODKA Continued, 2026-12-28. Track resolution inputs and ship VI-Ultrawide credits.
@@ -24,6 +25,7 @@ NOTICES = {
     "licenses/D3D12MA.txt": "crates/larp-gpu/d3d12ma/LICENSE.txt",
     "licenses/D3D12MA-NOTICES.txt": "crates/larp-gpu/d3d12ma/NOTICES.txt",
     "licenses/NIS-LICENSE.txt": "../crates/larp-gpu/src/nis/LICENSE.txt",
+    "licenses/Outfit-OFL.txt": "../launcher/src/fonts/OFL.txt",
     "licenses/VI-Ultrawide-CREDITS.txt": "../crates/larp-ultrawide/CREDITS.txt",
     "licenses/libdeflate.txt": "../third-party/libdeflate-1.27/COPYING",
     "licenses/opus.txt": "../third-party/opus-1.5.2/COPYING",
@@ -73,7 +75,8 @@ def source_revision():
                      "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
                      "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
                      "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl",
-                     "crates/larp-gpu/src/dlss/nr")
+                     "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",
+                     "launcher/src/fonts", "apps/larp/Cargo.toml", "Cargo.toml")
     except (OSError, subprocess.SubprocessError):
         return None
     # Porcelain v2 puts branch metadata in # headers. Never copy names,

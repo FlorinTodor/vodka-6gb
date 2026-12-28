@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -102,6 +103,7 @@ pub(super) fn observed(shown: u32) {
     SHOWN.store(shown, Relaxed);
 }
 
+#[cfg(test)]
 pub(crate) fn shown_for_one() -> Option<f32> {
     let each = SHOWN.load(Relaxed);
     if each > 1 { Some(each as f32) } else { streamline::shown_for_one() }

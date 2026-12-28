@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Include the shared F9 sources and Outfit license.
 # VODKA Continued, 2026-12-28. Check the shipped DualSense and NIS notices and shared inputs.
 # VODKA Continued, 2026-12-27. Match standalone diagnostics to this launch.
 # VODKA Continued, 2026-12-27. Exercise native session ownership across restarts.
@@ -42,6 +43,8 @@ class Package(unittest.TestCase):
             self.assertIn("opus-pure", (dest / "NOTICE.md").read_text(encoding="utf-8"))
             self.assertEqual((dest / "licenses/NIS-LICENSE.txt").read_bytes(),
                              (package.ROOT.parent / "crates/larp-gpu/src/nis/LICENSE.txt").read_bytes())
+            self.assertEqual((dest / "licenses/Outfit-OFL.txt").read_bytes(),
+                             (package.ROOT.parent / "launcher/src/fonts/OFL.txt").read_bytes())
             self.assertEqual((dest / "licenses/VI-Ultrawide-CREDITS.txt").read_bytes(),
                              (package.ROOT.parent / "crates/larp-ultrawide/CREDITS.txt").read_bytes())
             self.assertEqual(
@@ -69,7 +72,8 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
                                "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
                                "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl",
-                               "crates/larp-gpu/src/dlss/nr"):
+                               "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",
+                               "launcher/src/fonts", "apps/larp/Cargo.toml", "Cargo.toml"):
                     self.assertIn(source, paths[paths.index("--") + 1:])
                 for status in (b"", b"# branch.oid (initial)\n", b"# branch.oid private-value\n",
                                header + b"1 M. staged\n", header + b"1 .M changed\n",

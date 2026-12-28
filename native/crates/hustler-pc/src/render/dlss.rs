@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The title's FidelityFX entry points, shared by DLSS, FSR and XeSS.
@@ -558,6 +559,7 @@ pub(crate) fn request_at(address: usize) {
 
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
+    DISPATCH_SIZE.store(0, Relaxed);
     let wanted = choice();
     super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
     crate::engine::reflections::reset();
@@ -1064,6 +1066,35 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
 static MADE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 
+// VODKA Continued, 2026-12-27. Feed the shared F9 resolution badge from the actual dispatch.
+// Pack the four D3D12 texture dimensions together so a resize never tears the reading.
+static DISPATCH_SIZE: AtomicU64 = AtomicU64::new(0);
+
+fn packed_size([rw, rh]: [u32; 2], [ow, oh]: [u32; 2]) -> u64 {
+    let sizes = [rw, rh, ow, oh];
+    if sizes.iter().any(|&n| n == 0 || n > u32::from(u16::MAX)) {
+        return 0;
+    }
+    sizes.into_iter().fold(0, |packed, n| (packed << 16) | u64::from(n))
+}
+
+fn unpacked_size(packed: u64) -> Option<([u32; 2], [u32; 2])> {
+    let [rw, rh, ow, oh] = [48, 32, 16, 0].map(|shift| (packed >> shift) as u16 as u32);
+    (packed != 0).then_some(([rw, rh], [ow, oh]))
+}
+
+pub(crate) fn dispatch_sizes() -> Option<([u32; 2], [u32; 2])> {
+    active().then(|| unpacked_size(DISPATCH_SIZE.load(Relaxed))).flatten()
+}
+
+#[test]
+fn the_hud_keeps_each_resolution_pair_together() {
+    let (render, output) = ([1280, 720], [1920, 1080]);
+    assert_eq!(unpacked_size(packed_size(render, output)), Some((render, output)));
+    assert_eq!(unpacked_size(packed_size([0, 720], output)), None);
+    assert_eq!(unpacked_size(packed_size(render, [1 << 16, 1080])), None);
+}
+
 /// What the log says of it now and then; nothing: it is not in use.
 pub(crate) fn line() -> Option<String> {
     if !any() && !framewarp::wants_inputs() { return None; }
@@ -1224,11 +1255,13 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
         Ok(()) => {
             history.valid = true;
             if taken() != NATIVE_CAPTURE {
+                DISPATCH_SIZE.store(packed_size(render, output), Relaxed);
                 MADE.fetch_add(1, Relaxed);
             }
             FFX_OK
         }
         Err(why) => {
+            DISPATCH_SIZE.store(0, Relaxed);
             ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr = None;
             if id == 0 { framewarp::failed(); } else { unavailable(id, &why); }
             FFX_ERROR

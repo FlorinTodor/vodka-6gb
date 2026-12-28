@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 //! What a panel says and where: words, boxes and columns, measured in the height of its text. Nothing of texels or of Windows.
 
 /// Red, green, blue.
@@ -62,9 +63,6 @@ impl How {
 pub(super) enum Mark {
     Box { at: [f32; 2], size: [f32; 2], colour: Colour },
     Words { at: [f32; 2], size: [f32; 2], text: String, how: How },
-    /// Numbers side by side, the last at the right, each as a column as high as it is large: one of `top` fills the room. Each of `lines` is a
-    /// line across.
-    Columns { at: [f32; 2], size: [f32; 2], numbers: Vec<f32>, top: f32, lines: Vec<f32>, colour: fn(f32) -> Colour },
 }
 
 /// How much a panel covers of the picture under it.

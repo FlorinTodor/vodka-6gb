@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-26. Revisit a low startup count after actual generation.
 // VODKA Continued, 2026-12-26. Distinguish reported, accepted and shown frame counts for F10.
@@ -18,11 +19,13 @@
 //! `streamline` beside the program (`LARP_PC_STREAMLINE_PATH`). What is missing is said in the log, and the game runs without it.
 #![allow(dead_code, clippy::not_unsafe_ptr_arg_deref)]
 
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LUID;
@@ -1392,6 +1395,7 @@ pub fn shown_each() -> u32 {
 
 /// So many frames the window shows for one of the engine's, by what the driver said in about the last second; nothing while none are generated.
 /// (For one caller, who comes several times a second.)
+#[cfg(test)]
 pub(crate) fn shown_for_one() -> Option<f32> {
     static SEEN: Mutex<VecDeque<(Instant, u64, u64)>> = Mutex::new(VecDeque::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Synchronize once before painting CPU-only backgrounds.
 // VODKA Continued, 2026-12-27. Keep solid text over translucent backgrounds, after skuzadev 678d3eda.
 //! A page as texels. Windows draws the words (GDI, in the letters of its own windows); the rest is done here.
@@ -128,7 +129,7 @@ fn texel([r, g, b]: Colour) -> u32 {
     u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
 }
 
-/// Direct writes to one bitmap between GDI calls. All boxes and columns
+/// Direct writes to one bitmap between GDI calls. All boxes
 /// precede text, so they can share a single synchronized borrow.
 struct Background<'a> {
     size: [usize; 2],
@@ -164,19 +165,6 @@ pub(super) fn paint(page: &Page, em: f32) -> Result<([u32; 2], Vec<u32>), String
     for mark in &page.marks {
         match *mark {
             Mark::Box { at, size, colour } => background.fill(px(at), far(at, size), colour),
-            Mark::Columns { at, size, ref numbers, top, ref lines, colour } => {
-                let ([left, up], [right, down]) = (px(at), far(at, size));
-                let height = |n: f32| (n / top).clamp(0.0, 1.0) * (down - up);
-                let each = (right - left) / numbers.len().max(1) as f32;
-                for (i, &n) in numbers.iter().enumerate() {
-                    let x = left + each * i as f32;
-                    background.fill([x, down - height(n)], [x + each, down], colour(n));
-                }
-                for &n in lines {
-                    let y = down - height(n);
-                    background.fill([left, y], [right, y], super::page::EDGE);
-                }
-            }
             Mark::Words { .. } => {}
         }
     }
@@ -321,19 +309,12 @@ mod tests {
         page.fill([1.0, 1.0], [4.0, 2.0], ACCENT);
         page.words([6.0, 1.0], [12.0, 2.0], "Settings", How::of(TEXT).em(1.5).bold());
         page.words([6.0, 5.0], [12.0, 1.0], "in the middle", How::of(TEXT).at(Side::Middle));
-        let numbers = vec![1.0, 2.0, 4.0, 40.0];
-        page.marks.push(Mark::Columns { at: [1.0, 5.0], size: [4.0, 4.0], numbers, top: 4.0, lines: vec![3.0], colour: |n| if n > 3.0 { WARN } else { GOOD } });
         let ([w, h], texels) = paint(&page, 10.0).unwrap();
         assert_eq!(([w, h], texels.len()), ([200, 100], 20_000));
         let at = |x: usize, y: usize| texels[y * 200 + x];
         let over = |c: Colour| laid(texel(c), 50.0, page.covers);
         assert_eq!(over([255, 255, 255]), 0xf0f0_f0f0, "the colours are multiplied by how much it covers");
         assert_eq!((at(100, 2), at(30, 20), at(9, 20), at(50, 20)), (over(GROUND), over(ACCENT), over(GROUND), over(GROUND)));
-        // Columns: a quarter, a half, all, and no higher than all; the line lies over them.
-        let column = |x: usize| (50..90).filter(|&y| at(x, y) != over(GROUND) && at(x, y) != over(EDGE)).count();
-        assert_eq!([15, 25, 35, 45].map(column), [10, 20, 39, 39]);
-        assert_eq!([at(15, 60), at(35, 60)], [over(EDGE); 2]);
-        assert_eq!((at(15, 85), at(35, 85), at(45, 55)), (over(GOOD), over(WARN), over(WARN)));
         // The corner is round, with nothing outside and a line along the edge.
         assert_eq!((at(0, 0), at(199, 99)), (0, 0));
         assert_eq!(at(100, 0) >> 24, 240);

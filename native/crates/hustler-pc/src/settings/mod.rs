@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
@@ -710,7 +711,7 @@ pub(crate) struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { position: 1, opacity: 0.94, scale: 1.0, menu: 1.0 }
+        Self { position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 }
     }
 }
 
@@ -730,9 +731,9 @@ fn appearance_of(opts: &[Opt], preview: Option<(&str, Option<usize>)>) -> Appear
             Target::PanelPosition => {
                 appearance.position = o.env.or_else(|| side.and_then(|s| s.env))
                     .or_else(|| pick.map(choice)).or_else(|| side.and_then(Opt::value))
-                    .or(value).unwrap_or(1.0) as u8;
+                    .or(value).unwrap_or(0.0) as u8;
             }
-            Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.94) as f32,
+            Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.8) as f32,
             Target::PanelScale => appearance.scale = value.unwrap_or(1.0) as f32,
             Target::MenuScale => appearance.menu = value.unwrap_or(1.0) as f32,
             _ => {}
@@ -1367,6 +1368,20 @@ mod tests {
         o.pick = choice(o.def, "default").unwrap();
         assert_eq!(o.value(), Some(2.0));
         assert_eq!(opt(&mut all, "perf_overlay").value(), Some(2.0));
+    }
+
+    #[test]
+    fn standalone_f9_reset_shows_the_defaults_it_uses() {
+        let mut all = opts("panel_position=bottom-right\noverlay_opacity=40%\n");
+        assert_eq!(appearance_of(&all, None).position, 3);
+        for (name, label) in [("panel_position", "top-left"), ("panel_side", "left"), ("overlay_opacity", "80%")] {
+            let o = opt(&mut all, name);
+            o.pick = choice(o.def, "default").unwrap();
+            assert_eq!(o.usual(), label);
+        }
+        let reset = appearance_of(&all, None);
+        assert_eq!((reset.position, reset.opacity), (0, 0.8));
+        assert_eq!(reset, appearance_of(&opts(""), None));
     }
 
     #[test]

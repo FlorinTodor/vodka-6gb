@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Show both the effective limit and Windows budget in the overlays.
 // VODKA Continued, 2026-12-27. Apply the desktop startup restriction before device setup.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-27. Log which DRED settings the native renderer requested.
@@ -149,6 +150,18 @@ pub(super) fn memory_line([used, room, beside]: [u64; 3]) -> String {
 
 /// What this process has of one kind of memory, and what Windows gives it.
 fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
+    let [used, budget] = queried_memory(kind)?;
+    let room = if kind == DXGI_MEMORY_SEGMENT_GROUP_LOCAL { pretended(budget) } else { budget };
+    Some([used, room])
+}
+
+/// One DXGI reading, with the live limit reported separately from Windows' own budget.
+pub(crate) fn hud_memory() -> Option<[u64; 3]> {
+    let [used, budget] = queried_memory(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    Some([used, local_budget(pretended(budget)), budget])
+}
+
+fn queried_memory(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
     static ADAPTER: OnceLock<Option<IDXGIAdapter3>> = OnceLock::new();
     let device = &get()?.device;
     // SAFETY: plain creations and questions.
@@ -159,8 +172,7 @@ fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
     let mut said = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: as above.
     unsafe { adapter.as_ref()?.QueryVideoMemoryInfo(0, kind, &mut said) }.ok()?;
-    let room = if kind == DXGI_MEMORY_SEGMENT_GROUP_LOCAL { pretended(said.Budget) } else { said.Budget };
-    Some([said.CurrentUsage, room])
+    Some([said.CurrentUsage, said.Budget])
 }
 
 /// The cards of this PC, the one Windows (or the player, in its settings) wants for a game first.

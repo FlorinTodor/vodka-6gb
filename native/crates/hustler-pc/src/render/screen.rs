@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Qualify the generation sample with the host present result.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
@@ -433,7 +434,8 @@ impl State {
         }
         if let Some(intel) = &mut chain.intel {
             match intel.after_present() {
-                Ok(each) => shown = each,
+                Ok(each) if intel.enabled => shown = each,
+                Ok(_) => {}
                 Err(why) => {
                     intel.warn(why);
                     intel.disable()?;
@@ -448,9 +450,35 @@ impl State {
         framegen::observed(shown);
         self.covered += u64::from(over.is_some());
         self.shown += 1;
-        frames::shown(if dlss != 0 { streamline::shown_each().max(1) } else { shown });
+        let dlss = sample.then(|| (streamline::generating(), streamline::shown_each()));
+        let (each, source) = displayed(dlss, generator, fsr, chain.intel.as_ref().is_some_and(|i| i.enabled), shown);
+        frames::shown(each, source);
         Ok(())
     }
+}
+
+/// A failed Off leaves DLSS in control of this present, even if the
+/// requested generator has already changed. Never estimate the frame count.
+fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, intel: bool, shown: u32) -> (u32, Option<Generator>) {
+    if let Some((applied, count)) = dlss && applied != 0 {
+        return (count.max(1), Some(Generator::Dlss(applied)));
+    }
+    let source = match wanted {
+        Some(Generator::Fsr) if fsr => wanted,
+        Some(Generator::Xess(_)) if intel => wanted,
+        _ => None,
+    };
+    (shown, source)
+}
+
+#[test]
+fn the_generator_that_actually_presented_wins_when_off_is_refused() {
+    use Generator::*;
+    assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, false, 1), (4, Some(Dlss(3))));
+    assert_eq!(displayed(Some((3, 0)), None, false, false, 1), (1, Some(Dlss(3))));
+    assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, false, 2), (2, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Xess(3)), false, true, 3), (3, Some(Xess(3))));
+    assert_eq!(displayed(Some((0, 0)), None, false, false, 1), (1, None));
 }
 
 impl Drop for State {

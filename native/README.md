@@ -116,7 +116,7 @@ Desktop native Play uses the active profile’s mode when the native choice is D
 
 In **Picture**, preview **Performance overlay position** in any corner or centered at the top or bottom. Change **Performance overlay size** from 50% to 250% and **Settings menu size** from 75% to 115%. **Overlay opacity** changes both backgrounds from 40% to 100%. Text stays solid and the preparation screen stays opaque. The panels shrink to fit small windows.
 
-Native `settings.ini` stores `panel_position`, `panel_scale`, `menu_scale` and `overlay_opacity`. Desktop **Play native** takes the saved position, overlay size and opacity from the active title settings when native choices are Default. Desktop defaults are top left and 80% opacity. Direct native launches default to top right and 94%. Both sizes default to 100%. An older native `panel_side` still selects a top corner until you pick a position. Returning to Default restores it.
+Native `settings.ini` stores `panel_position`, `panel_scale`, `menu_scale` and `overlay_opacity`. Desktop **Play native** takes the saved position, overlay size and opacity from the active title settings when native choices are Default. Desktop and direct native launches default to top left and 80% opacity. Both sizes default to 100%. An older native `panel_side` still selects a top corner until you pick a position. Returning to Default restores it.
 
 The runtime also accepts `LARP_PANEL_POSITION`, `LARP_PANEL_SCALE`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`. An explicit position override wins over the older `LARP_HUD_SIDE`. The native launcher clears inherited overrides. `--launcher-config` alone does not load the desktop title settings.
 

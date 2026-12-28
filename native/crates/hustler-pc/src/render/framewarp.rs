@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Experimental NVIDIA Reflex 2 Frame Warp (`nvngx_latewarp.dll`, NGX Feature ID 15).
 //!
@@ -221,7 +222,8 @@ pub(super) fn wants_inputs() -> bool {
     active() && installed() && !NGX_FAILED.load(Ordering::Relaxed)
 }
 
-pub(crate) fn status() -> Option<String> {
+/// In words, and whether something is wrong. (The words of the normal renderer.)
+pub(crate) fn status() -> Option<(String, bool)> {
     if !active() {
         return None;
     }
@@ -232,26 +234,22 @@ pub(crate) fn status() -> Option<String> {
     } else {
         WarpState::from_u8(STATE.load(Ordering::Relaxed))
     };
-    Some(
-        match state {
-            WarpState::Ready => "ready",
-            WarpState::Active => {
-                return Some(format!(
-                    "{:.1} deg   +{:.1} ms",
-                    LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
-                    LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0
-                ));
-            }
-            WarpState::MissingDll => "missing DLL",
-            WarpState::NgxFailed => "NGX failed",
-            WarpState::BlockedByFg => "blocked by FG",
-            WarpState::FieldRefused => "field refused",
-            WarpState::Stretched => "stretched",
-            WarpState::CalibratingMouse => "calibrating",
-            WarpState::NoUiPlane => "no UI plane",
+    let (text, problem) = match state {
+        WarpState::Ready => ("Ready", false),
+        WarpState::Active => {
+            let degrees = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
+            let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
+            return Some((format!("{degrees:.1}°, {age:.1} ms"), false));
         }
-        .to_owned(),
-    )
+        WarpState::MissingDll => ("Missing Frame Warp library", true),
+        WarpState::NgxFailed => ("NVIDIA feature failed", true),
+        WarpState::BlockedByFg => ("Off with frame generation", false),
+        WarpState::FieldRefused => ("Warp rejected", true),
+        WarpState::Stretched => ("Off while stretched", false),
+        WarpState::CalibratingMouse => ("Calibrating mouse", false),
+        WarpState::NoUiPlane => ("Off without UI plane", false),
+    };
+    Some((text.to_owned(), problem))
 }
 
 static BLOCK_LOCKED: AtomicBool = AtomicBool::new(false);

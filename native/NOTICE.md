@@ -12,6 +12,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 * Resolution selection and the host interface adapt Sinkleberg's [#446](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/446) at 2b9d225b. The shared VI-Ultrawide credits accompany the package. The Native mod loader stays separate.
 * DualSense input and haptics follow twinsticks via skuzadev (9cc2bd79, 8cb94504 and fb5e9039), Chris346logo/dualsense-ps5-parity 1.3 and lobomfz/VIctory-xmem#273. The speaker and audio device checks use skuzadev's de3a1dfa, d958b287, 6dd7de21 and a0bcfc07. The Bluetooth implementation credits vingt-2/dualsense-companion (MIT) for measurements and egormanga/SAxense for the haptics report. The Bluetooth speaker uses opus-pure 0.2.4 (BSD-3-Clause). See THIRD-PARTY-LICENSES.txt for its license.
+* The Native F9 panel and its advice adapt [ClemEsBot1’s panel](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/a0c9b4d9afe4934e7dfcd994f702eecb8f8c3020) and [limiter fix](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/0f4c4eb43c41ffc5fd314592b7de2b9451b565e4), both co-authored with Claude Opus 5.6. The shared renderer uses Outfit (SIL OFL 1.1). See licenses/Outfit-OFL.txt and THIRD-PARTY-LICENSES.txt.
 * Native sharpening includes the NVIDIA Image Scaling SDK 1.0.3 (MIT). Its license ships as licenses/NIS-LICENSE.txt.
 
 ## VODKA Continued changes on 2026-12-27

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -553,7 +554,7 @@ impl Panels {
         };
         let notice_changed = another || opacity_changed || menu != self.painted[0].is_some()
             || old.banner_changed(self.view) || (!menu && progress_changed);
-        let move_panel = notice_changed || before.position != self.style.position || before.scale != self.style.scale;
+        let move_panel = notice_changed || menu_changed || before.position != self.style.position || before.scale != self.style.scale;
         let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && !notice_changed && figures == self.figures {
             return;
@@ -582,15 +583,19 @@ impl Panels {
             self.next = Some(now + Self::FIGURES);
             let all = figures == 2;
             let load = self.load.get_or_insert_with(Load::default);
-            let mut numbers = Figures::of_frames(&render::frames::last_minute());
-            numbers.shown = render::framegen::shown_for_one();
+            let (times, presented, count) = render::frames::hud();
+            let mut numbers = Figures::of_interval(&times, count);
+            numbers.shown = presented;
+            numbers.sizes = render::dlss::dispatch_sizes();
             if all {
                 numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
             }
-            let mut page = numbers.page(all);
-            self.view.figures(&mut page, all);
-            self.painted[1] = self.paint(page, self.style.scale, Place::Figures(self.style.position));
+            self.painted[1] = {
+                let mut view = numbers.view(all, None);
+                view.limiter = self.view.limiter(all, presented.is_some());
+                self.hud(&view)
+            };
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
         let any = !panes.is_empty();
@@ -598,19 +603,31 @@ impl Panels {
         ANY.store(any, Release);
     }
 
+    /// The figures for the picture as it is: beside the notice at the top, or below it where both do not fit.
+    fn hud(&self, view: &larp_overlay::PerfView) -> Option<Arc<Pane>> {
+        static THEME: OnceLock<larp_overlay::Theme> = OnceLock::new();
+        let theme = THEME.get_or_init(|| larp_overlay::Theme::parse(&std::env::var("LARP_OVERLAY_THEME").unwrap_or_default()));
+        let fit = |top| figures::fit(self.picture, top, view.size(), self.style.scale, self.style.position);
+        let covers = |f: &figures::Fit, p: &Pane| (0..2).all(|i| f.at[i] < p.at[i] + p.size[i] && p.at[i] < f.at[i] + f.size[i]);
+        let mut fitted = fit(0)?;
+        if let Some(notice) = self.painted[2].as_deref().filter(|p| covers(&fitted, p)) {
+            fitted = fit(notice.at[1] + notice.size[1])?;
+        }
+        if self.painted[0].as_deref().is_some_and(|menu| covers(&fitted, menu)) {
+            return None;
+        }
+        let opacity = (self.style.opacity * 100.0).round() as u32;
+        let picture = view.draw_native(&theme.for_opacity(opacity), fitted.scale, opacity);
+        Some(Arc::new(Pane { at: fitted.at, size: [picture.width, picture.height], texels: figures::texels(&picture) }))
+    }
+
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
     fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
         page.covers = self.style.opacity;
-        let (room, top) = if matches!(place, Place::Figures(_)) {
-            below_notice(self.picture, self.painted[2].as_deref().map(|p| (p.at[1], p.size[1])))?
-        } else {
-            (self.picture, 0)
-        };
-        let em = fit(room, page.size, scale);
+        let em = fit(self.picture, page.size, scale);
         match paint::paint(&page, em) {
             Ok((size, texels)) => {
-                let mut at = place.at(room, size, em.round() as u32);
-                at[1] += top;
+                let at = place.at(self.picture, size, em.round() as u32);
                 Some(Arc::new(Pane { at, size, texels }))
             }
             Err(why) => {
@@ -627,15 +644,6 @@ impl Panels {
 enum Place {
     Middle,
     Panel(u8),
-    Figures(u8),
-}
-
-// The top notice and figures must never cover each other. Reserve its
-// actual raster height before sizing even a 250% top-center panel.
-fn below_notice([width, height]: [u32; 2], notice: Option<(u32, u32)>) -> Option<([u32; 2], u32)> {
-    let top = notice.map_or(0, |(y, h)| y.saturating_add(h));
-    let remaining = height.checked_sub(top)?;
-    (remaining > 0).then_some(([width, remaining], top))
 }
 
 // Apply the minimum text size before fitting, so even small outputs contain
@@ -648,7 +656,7 @@ fn fit(picture: [u32; 2], page: [f32; 2], scale: f32) -> f32 {
 impl Place {
     fn at(self, picture: [u32; 2], size: [u32; 2], margin: u32) -> [u32; 2] {
         let [w, h] = [0, 1].map(|i| picture[i].saturating_sub(size[i]));
-        let (Place::Panel(position) | Place::Figures(position)) = self else { return [w / 2, h / 2] };
+        let Place::Panel(position) = self else { return [w / 2, h / 2] };
         let x = match position {
             1 | 3 => w.saturating_sub(margin),
             4 | 5 => w / 2,
@@ -693,19 +701,45 @@ mod tests {
     }
 
     #[test]
+    fn f9_uses_the_native_header_in_the_same_raster_and_keeps_the_menu_clear() {
+        let style = settings::Appearance { opacity: 0.6, ..Default::default() };
+        let mut panels = Panels { picture: [1920, 1080], style, ..Default::default() };
+        let theme = larp_overlay::Theme::parse(&std::env::var("LARP_OVERLAY_THEME").unwrap_or_default()).for_opacity(60);
+        for full in [false, true] {
+            let view = Figures::of_frames(&[20.0; 120]).view(full, None);
+            let f = figures::fit(panels.picture, 0, view.size(), 1.0, 0).unwrap();
+            let raster = panels.hud(&view).unwrap();
+            let normal = view.draw_with_opacity(&theme, f.scale, 60);
+            assert_eq!(raster.at, f.at);
+            assert_eq!(raster.size, [normal.width, normal.height]);
+            assert_eq!(raster.texels, figures::texels(&view.draw_native(&theme, f.scale, 60)));
+            let other = figures::texels(&normal);
+            assert_ne!(raster.texels, other);
+            let below = raster.size[0] as usize * (64.0 * f.scale).ceil() as usize;
+            assert_eq!(raster.texels[below..], other[below..]);
+            panels.painted[0] = Some(raster);
+            assert!(panels.hud(&view).is_none());
+            panels.painted[0] = None;
+            assert!(panels.hud(&view).is_some());
+        }
+    }
+
+    #[test]
     fn the_top_notice_and_figures_never_overlap() {
-        assert_eq!(below_notice([4, 1], Some((0, 1))), None);
-        for picture in [[320, 180], [1080, 1920], [1920, 1080], [3440, 1440]] {
-            for position in 0..=5 {
-                for scale in [0.5, 1.0, 2.5] {
-                    let (room, top) = below_notice(picture, Some((7, 60))).unwrap();
-                    let page = [19.0, 28.0];
-                    let em = fit(room, page, scale);
-                    let size = page.map(|n| (n * em).ceil() as u32);
-                    let [x, y] = Place::Figures(position).at(room, size, em.round() as u32);
-                    assert!(y + top >= 67 && y + top + size[1] <= picture[1]);
-                    assert!(x + size[0] <= picture[0]);
-                }
+        let numbers = Figures::of_frames(&[20.0; 200]);
+        for picture in [[1080, 1920], [1280, 720], [1920, 1080], [3440, 1440]] {
+            // A notice in the middle of the top, as wide as ours.
+            let notice = Pane { at: [picture[0] / 4, 7], size: [picture[0] / 2, 60], texels: Vec::new() };
+            for (position, scale) in (0..=5).flat_map(|p| [0.5, 1.0, 2.5].map(|s| (p, s))) {
+                let style = settings::Appearance { position, scale, ..Default::default() };
+                let mut panels = Panels { picture, style, ..Default::default() };
+                let view = numbers.clone().view(false, None);
+                let alone = panels.hud(&view).unwrap();
+                assert_eq!(alone.texels.len(), alone.size.map(|n| n as usize).iter().product::<usize>());
+                panels.painted[2] = Some(Arc::new(Pane { texels: Vec::new(), ..notice }));
+                let beside = panels.hud(&view).unwrap();
+                let apart = (0..2).any(|i| beside.at[i] + beside.size[i] <= notice.at[i] || notice.at[i] + notice.size[i] <= beside.at[i]);
+                assert!(apart && (0..2).all(|i| beside.at[i] + beside.size[i] <= picture[i]), "{picture:?} {position} {scale}");
             }
         }
     }

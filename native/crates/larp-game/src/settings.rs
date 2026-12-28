@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
@@ -209,10 +210,8 @@ impl Target {
             Target::AnisotropicFiltering => Some("16x"),
             Target::FullReflections => Some("off"),
             Target::RainFix => Some("launcher"),
-            Target::PanelSide => Some("right"),
-            // Direct native launches retain their original geometry and coverage.
-            // Desktop Play supplies the launcher's defaults instead.
-            Target::PanelPosition => Some("top-right"),
+            Target::PanelSide => Some("left"),
+            Target::PanelPosition => Some("top-left"),
             Target::DualSense(key) => crate::normal::Target::Controller(key).layer_default(),
             Target::Touch(key) => Some(match key {
                 TouchOption::Touchpad => "map and swipes",
@@ -227,7 +226,7 @@ impl Target {
             Target::StickSensitivity(_) => Some("100%"),
             Target::StickCurve(_) => Some("linear"),
             Target::MenuScale => Some("100%"),
-            Target::OverlayOpacity => Some("94%"),
+            Target::OverlayOpacity => Some("80%"),
             Target::VramLimit => Some("off"),
         }
     }
@@ -1804,7 +1803,12 @@ mod tests {
         let def = &SETTINGS[at("panel_side")];
         assert_eq!(def.page, Page::Picture);
         assert_eq!(def.target, Target::PanelSide);
-        assert_eq!(def.target.layer_default(), Some("right"));
+        assert_eq!(def.target.layer_default(), Some("left"));
+        for (key, expected) in [("panel_position", "top-left"), ("overlay_opacity", "80%")] {
+            let def = &SETTINGS[at(key)];
+            assert_eq!(def.target.layer_default(), Some(expected));
+            assert!(def.choices.iter().any(|choice| choice.text == expected));
+        }
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert_eq!(def.when, When::Now);
         assert_eq!(def.env, Some("LARP_HUD_SIDE"));

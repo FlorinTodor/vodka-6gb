@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -474,6 +475,11 @@ fn rr_hint(value: Option<f64>) -> u32 {
     }
 }
 
+/// As in Normal, an unknown release cannot establish that F is unsupported.
+fn rr_for_driver(preset: u32, driver: Option<u32>) -> u32 {
+    if preset == 6 && matches!(driver, Some(1..=57_999)) { 5 } else { preset }
+}
+
 pub(crate) fn choose_rr_preset(value: Option<f64>) {
     RR_PRESET.store(rr_hint(value), Relaxed);
 }
@@ -831,7 +837,7 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     let folders = model_dirs();
     // Pin every NR model before the first capability probe. Absence of the
     // optional model does not prevent Super Resolution from initializing.
-    let nr = nr::discover(device, &folders);
+    let (driver, nr) = nr::discover(device, &folders);
     // The core also searches these folders during delayed loads.
     let paths: &'static [*const u16] = Box::leak(folders.iter().map(|folder| {
         Box::leak(wide(folder).into_boxed_slice()).as_ptr()
@@ -882,7 +888,11 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     }
     let preset = preset();
     let dlaa_preset = if std::env::var_os("LARP_DLSS_PRESET").is_some() { preset } else { PRESET_K };
-    let rr_preset = RR_PRESET.load(Relaxed);
+    let requested = RR_PRESET.load(Relaxed);
+    let rr_preset = rr_for_driver(requested, driver);
+    if rr_available && rr_preset != requested && let Some(version) = driver {
+        tracing::warn!("DLSS RR: NVIDIA driver {}.{:02} is below 580.00, using preset E instead of F", version / 100, version % 100);
+    }
     tracing::info!("DLSS RR: available {rr_available}, preset {}", preset_name(rr_preset));
     let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset, rr_available, rr_preset });
     if warp { framewarp::arm(); }
@@ -1684,6 +1694,18 @@ pub(super) mod tests {
     pub(in crate::render) fn finish(mut context: *mut c_void) {
         assert_eq!(destroy_context(&mut context, std::ptr::null()), FFX_OK);
         assert!(context.is_null());
+    }
+
+    #[test]
+    fn rr_f_uses_e_only_on_known_nvidia_drivers_before_580() {
+        for driver in [None, Some(0), Some(57_999), Some(58_000), Some(62_147)] {
+            for preset in [0, 4, 5] {
+                assert_eq!(rr_for_driver(preset, driver), preset);
+            }
+            assert_eq!(rr_for_driver(6, driver), if driver == Some(57_999) { 5 } else { 6 });
+        }
+        assert_eq!(rr_for_driver(rr_hint(Some(6.0)), Some(53_900)), 5);
+        assert_eq!(rr_for_driver(rr_hint(None), Some(53_900)), 4);
     }
 
     #[test]

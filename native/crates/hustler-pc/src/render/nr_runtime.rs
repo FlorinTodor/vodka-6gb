@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Device-specific routing. File pins, map ownership and the direct ABI are
 //! shared with the original renderer so both enforce the same checks.
@@ -48,10 +49,22 @@ pub(super) fn blackwell(device: &ID3D12Device) -> bool {
     adapter(device).is_ok_and(|desc| architecture(&String::from_utf16_lossy(&desc.Description)) == Some(Card::Blackwell))
 }
 
-pub(in crate::render::dlss) fn discover(device: &ID3D12Device, dirs: &[String]) -> Result<Models, &'static str> {
-    let desc = adapter(device)?;
-    let card = architecture(&String::from_utf16_lossy(&desc.Description)).ok_or("Requires RTX 20 through 50")?;
+/// Share the native NVIDIA driver release with Ray Reconstruction, even
+/// when no Neural Rendering model is installed or the driver is too old for it.
+pub(in crate::render::dlss) fn discover(
+    device: &ID3D12Device,
+    dirs: &[String],
+) -> (Option<u32>, Result<Models, &'static str>) {
+    let desc = match adapter(device) {
+        Ok(desc) => desc,
+        Err(why) => return (None, Err(why)),
+    };
     let driver = driver_profile::version();
+    (driver, models(&desc, driver, dirs))
+}
+
+fn models(desc: &DXGI_ADAPTER_DESC1, driver: Option<u32>, dirs: &[String]) -> Result<Models, &'static str> {
+    let card = architecture(&String::from_utf16_lossy(&desc.Description)).ok_or("Requires RTX 20 through 50")?;
     if driver.is_some_and(|v| v < MIN_DRIVER) {
         return Err(UPDATE);
     }

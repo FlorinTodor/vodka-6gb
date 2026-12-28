@@ -776,6 +776,8 @@ Enable DLSS in the native launcher (or set `LARP_PC_DLSS=1`) and select DLSS as 
 install the optional RR model. F10 exposes Ray Reconstruction when NGX reports support and the model is present.
 Use `ray_reconstruction = on` in settings.ini or `LARP_RR=1`. The default is off. The startup hint `ray_reconstruction_preset`
 (also `rr_preset`) or `LARP_RR_PRESET` accepts D, E, F or auto. Auto uses D to avoid the night lighting flicker reported in #380.
+If you select F on a native NVIDIA driver older than 580.00, Native uses E for that session and keeps the saved choice.
+An unknown driver version leaves the requested preset unchanged.
 
 `render/rr.rs` tracks the six color views bound with depth. Override the layout with `LARP_RR_GBUFFER`, for example
 `pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss`. Only matching live textures at render size

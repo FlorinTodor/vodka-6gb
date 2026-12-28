@@ -105,6 +105,10 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
     } else {
         child.env_remove("LARP_CARD_BUDGET_MB");
     }
+    child.env_remove("VODKA_NATIVE_VISE");
+    if kind == Kind::Play && !launch.disable_native_mods && crate::mods::native_vise_enabled(root) {
+        child.env("VODKA_NATIVE_VISE", "1");
+    }
     child.env("VODKA_NATIVE_ROOT", config.paths.cache_dir.join(FOLDER));
     child
         .arg(if kind == Kind::Play { "play" } else { "prepare" })
@@ -182,6 +186,33 @@ mod tests {
             let budget = args.find(|a| *a == "--card-budget").and_then(|_| args.next());
             assert_eq!(budget, (kind == Kind::Play).then_some(std::ffi::OsStr::new("6144")));
             assert!(child.get_envs().any(|(k,v)| k == "LARP_STREAM_BUDGET_MB" && v == Some(std::ffi::OsStr::new("4096"))));
+        }
+    }
+
+    #[test]
+    fn only_play_with_mods_can_forward_the_verified_vise_adapter() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("vise_core.dll"), []).unwrap();
+        let mut proxy = b"MZ...vise_core_bootstrap\0".to_vec();
+        proxy.extend("VISE_XINPUT_NO_BOOTSTRAP\0".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(root.join("xinput1_4.dll"), proxy).unwrap();
+        let exe = root.join(FOLDER).join(EXE);
+        let mut normal = Command::new("normal");
+        normal.env("VODKA_NATIVE_VISE", "1").env("LARP_MODS_DIR", "custom")
+            .env("LARP_MODS_DIR_ONLY", "1").env("LARP_ULTRAWIDE", "1");
+        for (kind, disabled, expected) in [(Kind::Play, false, true), (Kind::Play, true, false), (Kind::Shaders, false, false)] {
+            config.launch.disable_native_mods = disabled;
+            let child = command_for(&exe, &normal, &config, &root, kind, false);
+            let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
+            assert_eq!(envs[OsStr::new("VODKA_NATIVE_VISE")], expected.then_some(OsStr::new("1")));
+            assert_eq!(envs[OsStr::new("LARP_MODS_DIR")], Some(OsStr::new("custom")));
+            for key in ["LARP_MODS_DIR_ONLY", "LARP_ULTRAWIDE"] {
+                assert_eq!(envs[OsStr::new(key)], Some(OsStr::new("1")));
+            }
         }
     }
 

@@ -203,13 +203,20 @@ fn set_up() -> Result<Option<usize>, String> {
         tracing::info!("the player closed the game before it was prepared");
         return Ok(None);
     }
-    if !render::only_collects() {
+    let ultrawide = if render::only_collects() {
+        None
+    } else {
         render::check_drawn(&places, None)?;
         render::before_the_card(&places);
-    }
-    // (Others' changes go into the program as it is, before ours.)
-    mods::load_mods();
+        // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
+        let started = unsafe { mods::start_ultrawide(&at.game, &own.info) };
+        mods::load_mods();
+        started
+    };
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
+    if let Some(started) = ultrawide {
+        mods::settle_ultrawide(started);
+    }
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
     crashes(&at, base);

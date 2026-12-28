@@ -32,7 +32,7 @@ pub mod restart;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
 const DEFAULT_DSTORAGE_GB: u64 = 15;
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|1280x720|1664x936|1920x1080|2560x1440|3840x2160] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|WIDTHxHEIGHT] [--mods] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.\nStandalone play loads DLL and ASI mods beside the generated program only with --mods. Use a launcher resolution preset.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -62,6 +62,7 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    mods: bool,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
     desktop_stop: Option<String>,
@@ -197,7 +198,6 @@ fn is_launchers(key: &OsStr) -> bool {
             "LARP_D3D12_",
             "LARP_CACHE_DIR",
             "LARP_GAME_DIR",
-            "LARP_MODS_DIR",
         ]
         .iter()
         .any(|p| key.starts_with(p))
@@ -427,6 +427,7 @@ impl Session {
         let mut card_budget = None;
         let mut stream_budget = None;
         let mut dstorage_gb = None;
+        let mut mods = false;
         let (mut nvidia, mut fetch, mut hosted) = (false, false, false);
         let mut args = options.iter().map(String::as_str);
         while let Some(arg) = args.next() {
@@ -438,6 +439,7 @@ impl Session {
                     }
                     desktop_stop = Some(id.to_owned());
                 }
+                "--mods" if !mods && action != Action::Prepare => mods = true,
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--launcher-config" if config.is_none() && action != Action::Prepare => {
@@ -502,14 +504,15 @@ impl Session {
                 }
                 "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
-                "--resolution" if resolution.is_none() => {
-                    resolution = Some(args.next().ok_or(USAGE)?);
-                }
+                "--resolution" if resolution.is_none() => match args.next() {
+                    Some(value) if value == "auto" || larp_game::settings::output_choice(value).is_some() => resolution = Some(value),
+                    _ => return Err(USAGE.into()),
+                },
                 _ => return Err(USAGE.into()),
             }
         }
         if (profile && !nvidia)
-            || (hosted && fetch)
+            || (hosted && (fetch || mods))
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
             || !root.is_absolute()
@@ -574,6 +577,7 @@ impl Session {
             card_budget,
             stream_budget,
             dstorage_gb,
+            mods,
             fetch,
             hosted,
             windows_10: windows_10(),
@@ -667,8 +671,21 @@ impl Session {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
-            .env("LARP_CACHE_DIR", self.root.join("cache"))
-            .env("LARP_NO_MODS", "1");
+            .env("LARP_CACHE_DIR", self.root.join("cache"));
+        // Standalone isolation strips LARP_* overrides. Keep an explicit
+        // request to disable third-party code even when --mods was passed.
+        let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+        if check || (!self.hosted && (!self.mods || disabled)) {
+            cmd.env("LARP_NO_MODS", "1");
+        }
+        let installation = self.bin.parent().filter(|_| self.hosted);
+        cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
+        if let Some(dir) = installation {
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
+            if !check && env::var_os("VODKA_NATIVE_VISE").as_deref() == Some(OsStr::new("1")) {
+                cmd.env("VODKA_NATIVE_VISE", "1");
+            }
+        }
         let limit = if check {
             DEFAULT_DSTORAGE_GB
         } else {

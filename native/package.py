@@ -21,6 +21,7 @@ NOTICES = {
     "THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt",
     "licenses/D3D12MA.txt": "crates/larp-gpu/d3d12ma/LICENSE.txt",
     "licenses/D3D12MA-NOTICES.txt": "crates/larp-gpu/d3d12ma/NOTICES.txt",
+    "licenses/VI-Ultrawide-CREDITS.txt": "../crates/larp-ultrawide/CREDITS.txt",
     "licenses/libdeflate.txt": "../third-party/libdeflate-1.27/COPYING",
     "licenses/opus.txt": "../third-party/opus-1.5.2/COPYING",
     "licenses/opus-authors.txt": "../third-party/opus-1.5.2/AUTHORS",

@@ -9,6 +9,9 @@
 //! at +0x4E0 and its video part at +0x628. Offsets here are of the
 //! block, as read in the title's code.
 
+/// The title's own 30 FPS cap stays overridden even without an explicit preference.
+pub const DEFAULT_FRAME_RATE: u32 = 60;
+
 /// The size of a settings block.
 pub const BLOCK_SIZE: usize = 0x6F8;
 

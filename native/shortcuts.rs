@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -96,7 +97,9 @@ const WITH_DUALSENSE: usize = WITH_TOUCH + DUALSENSE.len();
 // Append the settings in their own units, including peaks above 255 nits.
 // A zeroed or absent tail from an older launcher carries no HDR preferences.
 pub(crate) const HDR: [&str; 5] = ["hdr", "hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"];
-const SIZE: usize = WITH_DUALSENSE + 2 * HDR.len();
+const WITH_HDR: usize = WITH_DUALSENSE + 2 * HDR.len();
+// Store the rate in FPS. Zero or an absent tail leaves Native at the shared default.
+const SIZE: usize = WITH_HDR + 2;
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -147,6 +150,7 @@ pub(crate) struct Defaults {
     pub(crate) touch: [u8; TOUCH.len()],
     pub(crate) dualsense: [u8; DUALSENSE.len()],
     pub(crate) hdr: [Option<u16>; HDR.len()],
+    pub(crate) frame_rate: Option<u16>,
 }
 
 impl Default for Defaults {
@@ -165,6 +169,7 @@ impl Default for Defaults {
             touch: [UNSET; TOUCH.len()],
             dualsense: [UNSET; DUALSENSE.len()],
             hdr: [None; HDR.len()],
+            frame_rate: None,
         }
     }
 }
@@ -231,6 +236,7 @@ impl Channel {
             touch,
             dualsense,
             hdr,
+            frame_rate,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -256,11 +262,14 @@ impl Channel {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 // These pairs are written once before spawning the game.
-                for (pair, value) in bytes[WITH_DUALSENSE..].chunks_exact(2).zip(hdr) {
+                for (pair, value) in bytes[WITH_DUALSENSE..WITH_HDR].chunks_exact(2).zip(hdr) {
                     let encoded = value.and_then(|v| v.checked_add(1)).unwrap_or(0);
                     for (byte, part) in pair.iter().zip(encoded.to_le_bytes()) {
                         byte.store(part, Ordering::Release);
                     }
+                }
+                for (byte, part) in bytes[WITH_HDR..].iter().zip(frame_rate.unwrap_or(0).to_le_bytes()) {
+                    byte.store(part, Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
@@ -359,8 +368,14 @@ impl Channel {
         }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
-    pub(crate) fn hdr(&self) -> [Option<u16>; HDR.len()] {
+    pub(crate) fn frame_rate(&self) -> Option<u16> {
         self.with_bytes::<SIZE, _>(|bytes| {
+            u16::from_le_bytes(std::array::from_fn(|i| bytes[WITH_HDR + i].load(Ordering::Acquire)))
+        }).ok().filter(|&fps| fps > 0)
+    }
+
+    pub(crate) fn hdr(&self) -> [Option<u16>; HDR.len()] {
+        self.with_bytes::<WITH_HDR, _>(|bytes| {
             std::array::from_fn(|i| {
                 let start = WITH_DUALSENSE + 2 * i;
                 let pair = std::array::from_fn(|j| bytes[start + j].load(Ordering::Acquire));
@@ -426,6 +441,7 @@ mod tests {
             edge: [1, 16, 0, UNSET],
             touch: [3, 60, 1, 0, 1, 2, 3, 16, UNSET, 7, 8],
             hdr: [Some(1), Some(4000), Some(0), None, Some(500)],
+            frame_rate: Some(25),
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -445,6 +461,7 @@ mod tests {
             assert_eq!(game.touch(), defaults.touch);
             assert_eq!(game.dualsense(), defaults.dualsense);
             assert_eq!(game.hdr(), defaults.hdr);
+            assert_eq!(game.frame_rate(), defaults.frame_rate);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -460,6 +477,7 @@ mod tests {
         assert_eq!(game.touch(), [UNSET; TOUCH.len()]);
         assert_eq!(game.dualsense(), [UNSET; DUALSENSE.len()]);
         assert_eq!(game.hdr(), [None; HDR.len()]);
+        assert_eq!(game.frame_rate(), None);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

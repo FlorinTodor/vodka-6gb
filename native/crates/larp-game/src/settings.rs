@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
@@ -329,6 +330,7 @@ pub const MIP_BIAS_AUTO_SOFT: f64 = -101.0;
 const FRAME_RATES: &[Choice] = &[
     c("auto", AUTO_RATE),
     c("20", 20.0),
+    c("25", 25.0),
     c("30", 30.0),
     c("40", 40.0),
     c("60", 60.0),
@@ -1921,6 +1923,18 @@ mod tests {
         let panel = SETTINGS.iter().find(|s| s.key == "panel_key").unwrap();
         for (alias, vk) in [("PgUp", 0x21), ("Page Down", 0x22), ("Ins", 0x2d), ("PrtSc", 0x2c), ("ScrLk", 0x91), ("None", 0)] {
             assert_eq!(panel.choices[panel.choice_index(alias).unwrap()].value as u8, vk);
+        }
+    }
+
+    #[test]
+    fn normal_frame_caps_and_their_default_are_native_choices() {
+        let normal = crate::normal::SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let native = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        assert_eq!(normal.layer_default().unwrap().parse::<u32>().unwrap(), crate::normal::DEFAULT_FRAME_RATE);
+        assert_eq!(native.env, normal.env);
+        for choice in normal.choices {
+            let index = native.choice_index(choice.text).unwrap();
+            assert_eq!(native.choices[index].value, choice.value);
         }
     }
 

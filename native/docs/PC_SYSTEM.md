@@ -76,7 +76,12 @@ such as the high range. The log names those that are set.
 gets the lowest of the menu's rates that is no lower than the screen's, 60 at the least: its clock moves on by one such frame at the least, so frames
 that come faster would make its time run too fast. What is shown is held just below the screen's rate, `r - r * r / 3600` (116 of 120, 138 of 144,
 224 of 240), so a screen of variable refresh stays in its range. On a screen of fixed refresh one picture is shown twice now and then; there a number
-does better. The rule is the earlier layer's (`framecap.rs`, `frame.rs`). Without the option nothing changes: the engine's own rate counts.
+does better. The rule is the earlier layer's (`framecap.rs`, `frame.rs`). With no explicit cap, both the engine and the renderer
+use 60 FPS, matching Normal. Selecting 30 restores the original title cap. The 25 FPS preset is also available.
+For separate **Play native**, an explicit rate in the active desktop profile is the default for that session.
+A Native selection takes priority, and **Default** returns to the profile value or 60 FPS. Use the desktop frame rate control
+to set this value. The launcher clears inherited `LARP_FRAME_RATE` and rejects it under **Environment variables**.
+For a direct runtime launch or a manual helper launch with `--hosted`, a valid `LARP_FRAME_RATE` overrides the file.
 
 **While the game runs** the player changes them in the menu (F10, `src/panels/`). Ours change by themselves. For the engine's own, the function its
 keeper of settings is asked by once a frame, whether there is anything to do (+0x4F6C90), gets a step before it: a copy of what is current with the

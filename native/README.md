@@ -48,6 +48,10 @@ On Windows with the matching optional package beside the launcher, finish setup,
 
 **Stop game** requests normal shutdown, including after an in-game restart. Wait for the game to close before starting another session. Stop also cancels the first-run prompt and reaches the interactive pipeline collector. During startup the request can wait for initialization or a compiler to finish. With a matching helper and runtime, the helper starts each replacement after the previous game exits and reports a failure from any launch in the chain. The waiting game also checks the last first-run collector if it restarts. Direct launches and older runtimes keep their original restart path. The helper can only report the initial exit status on that path. If Stop is unavailable, close the game window normally. Check the native play log for game errors. If the game never starts, verify the package version, the selected folder and native preparation.
 
+### Frame-rate cap
+
+With no rate selected, Native uses 60 FPS. In **Play native (Series X)** the active desktop profile can supply the default. For example, save 25 FPS on the desktop, choose 30 in F10 and restart. The Native choice stays at 30. Select **Default** to return to 25. Direct launches without a profile return to 60. **Auto** still follows the current display.
+
 ### Keyboard and mouse
 
 For **Play native (Series X)**, save your desktop key bindings first. With a matching launcher, helper and prepared runtime, the confirmation offers to use that file for this session. Choose it only if you want to share edits. The box starts unchecked on every launch. Leave it unchecked to keep your separate native bindings. The normal **Renderer** route already uses the desktop file.

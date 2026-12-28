@@ -74,7 +74,7 @@ fn definitions() -> impl Iterator<Item = &'static Setting> {
 }
 
 /// The frame rate limit with none chosen ([`Setting::layer_default`]).
-const DEFAULT_FRAME_RATE: f64 = 60.0;
+const DEFAULT_FRAME_RATE: f64 = larp_game::settings::DEFAULT_FRAME_RATE as f64;
 
 fn layer_default(def: &Setting) -> Option<&'static str> {
     def.layer_default()

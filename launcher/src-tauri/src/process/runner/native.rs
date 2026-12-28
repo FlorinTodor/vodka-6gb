@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
@@ -187,6 +188,11 @@ fn profile_defaults(data: &Path) -> Defaults {
             .or_else(|| if inherit { def.layer_default() } else { None })?;
         Some((def.choices[def.choice_index(value)?].value * unit).round() as u8)
     };
+    let integer = |key: &str| {
+        let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
+        let index = def.choice_index(values.get(key)?)?;
+        Some(def.choices[index].value as u16)
+    };
     Defaults {
         hide_pipeline_banner: false,
         keys: KEYS.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
@@ -198,11 +204,8 @@ fn profile_defaults(data: &Path) -> Defaults {
         sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         edge: EDGE.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
         dualsense: DUALSENSE.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
-        hdr: HDR.map(|key| {
-            let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
-            let index = def.choice_index(values.get(key)?)?;
-            Some(def.choices[index].value as u16)
-        }),
+        hdr: HDR.map(integer),
+        frame_rate: integer("frame_rate"),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
@@ -395,6 +398,25 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn native_frame_cap_uses_the_active_profile_in_fps() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).frame_rate, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (text, expected) in [
+            ("25", Some(25)), ("30", Some(30)), ("60", Some(60)), ("120", Some(120)),
+            ("default", None), ("0", None), ("-1", None),
+        ] {
+            let ini = format!("[picture]\nframe_rate = {text}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).frame_rate, expected, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
     }
 
     #[test]

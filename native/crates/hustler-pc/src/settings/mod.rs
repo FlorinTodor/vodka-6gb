@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
@@ -75,12 +76,17 @@ impl Opt {
     fn usual(&self) -> String {
         self.profile.map(|i| self.def.choices[i].text.to_owned())
             .or_else(|| self.def.target.layer_default().map(str::to_owned))
+            .or_else(|| self.default_limit().map(|v| self.text(v)))
             .or_else(|| self.own.map(|v| self.text(v))).unwrap_or_default()
     }
 
     fn shortcut(&self, pick: Option<usize>) -> u8 {
         let default = || self.def.choice_index(self.def.target.layer_default().unwrap()).unwrap();
         self.env.unwrap_or_else(|| self.def.choices[pick.or(self.profile).unwrap_or_else(default)].value) as u8
+    }
+
+    fn default_limit(&self) -> Option<f64> {
+        (self.def.key == "frame_rate").then_some(f64::from(larp_game::normal::DEFAULT_FRAME_RATE))
     }
 
     /// The rate of frames is to be the screen's.
@@ -90,7 +96,7 @@ impl Opt {
 
     /// What of it goes into the engine's settings, on a screen that shows `refresh` pictures a second.
     fn given(&self, refresh: Option<u32>) -> Option<f64> {
-        if self.by_screen() { Some(auto_frame_rate(refresh).into()) } else { self.value() }
+        if self.by_screen() { Some(auto_frame_rate(refresh).into()) } else { self.value().or_else(|| self.default_limit()) }
     }
 
     /// A value as the file would have it.
@@ -488,6 +494,7 @@ pub fn load(path: PathBuf) {
     if let Some(keys) = desktop::keys() {
         appearance_defaults(&mut opts, keys.appearance());
         hdr_defaults(&mut opts, keys.hdr());
+        frame_rate_default(&mut opts, keys.frame_rate());
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
@@ -535,7 +542,7 @@ fn tell(o: &Opt) {
             }
             crate::render::frames::limit(Some(most));
         }
-        Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(value.map(|v| v.round() as u32)),
+        Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(o.given(None).map(|v| v.round() as u32)),
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::Hdr => crate::render::hdr::enable(value == Some(1.0)),
         Target::HdrPaperWhite => crate::render::hdr::set_white(value.map(|v| v as f32)),
@@ -707,6 +714,12 @@ fn pad_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], value
 
 // Only choices offered by this runtime can become defaults. Saved Native picks
 // and environment overrides retain their usual precedence through Opt::value.
+fn frame_rate_default(opts: &mut [Opt], fps: Option<u16>) {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate") {
+        o.profile = fps.and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
+    }
+}
+
 fn hdr_defaults(opts: &mut [Opt], values: [Option<u16>; HDR.len()]) {
     for (key, value) in HDR.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
@@ -1997,6 +2010,61 @@ mod tests {
     }
 
     #[test]
+    fn frame_limit_reaches_the_title_and_resets_to_the_profile() {
+        let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = Block(storage.as_mut_ptr().cast());
+        let key = "frame_rate";
+        let mut s = State { path: PathBuf::new(), unread: None, opts: opts(""),
+            output: None, changed: Vec::new(), buttons: Default::default() };
+        let rate = setting(key);
+        let Target::Field { at, kind: Kind::U32 } = rate.target else { panic!("expected a frame cap") };
+        // SAFETY: the test owns this aligned title settings block.
+        unsafe {
+            block.put(at, Kind::U32, 30.0);
+            applying(&mut s, block);
+            assert_eq!(block.get(at, Kind::U32), 60.0);
+            assert_eq!(opt(&mut s.opts, key).own, Some(30.0));
+
+            frame_rate_default(&mut s.opts, Some(25));
+            assert_eq!(opt(&mut s.opts, key).usual(), "25");
+            for (value, expected) in [("default", 25.0), ("120", 120.0), ("default", 25.0)] {
+                opt(&mut s.opts, key).pick = choice(rate, value).unwrap();
+                s.changed.push(key);
+                changing(&mut s, block);
+                assert_eq!(block.get(at, Kind::U32), expected);
+            }
+            frame_rate_default(&mut s.opts, Some(999));
+            assert_eq!(opt(&mut s.opts, key).given(None), Some(60.0));
+        }
+        for def in rate.choices {
+            let mut all = opts(&format!("frame_rate = {}\n", def.text));
+            frame_rate_default(&mut all, Some(25));
+            let cap = opt(&mut all, key);
+            assert_eq!(cap.value(), Some(def.value));
+            if def.value == AUTO_RATE {
+                assert_eq!(cap.given(Some(143)), Some(144.0));
+                assert_eq!(cap.given(Some(60)), Some(60.0));
+            } else {
+                assert_eq!(cap.given(Some(143)), Some(def.value));
+            }
+        }
+    }
+
+    #[test]
+    fn normal_frame_limit_applies_to_the_game_without_a_saved_override() {
+        let mut all = opts("frame_rate = default\n");
+        let rate = opt(&mut all, "frame_rate");
+        rate.own = Some(30.0);
+        assert_eq!(rate.value(), None);
+        assert_eq!(rate.usual(), "60");
+        assert_eq!(rate.given(Some(144)), Some(60.0));
+        rate.pick = rate.def.choice_index("30");
+        assert_eq!(rate.given(None), Some(30.0));
+        rate.env = Some(90.0);
+        assert_eq!(rate.given(None), Some(90.0));
+    }
+
+    #[test]
     fn the_log_names_what_cannot_be_done_yet() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
@@ -2343,7 +2411,7 @@ right_stick_curve = default";
             s.changed.push(key);
         };
         pick(&mut s, "frame_rate", "default");
-        assert_eq!((turn(&mut s).as_str(), get("frame_rate")), ("frame_rate = 30", 30.0));
+        assert_eq!((turn(&mut s).as_str(), get("frame_rate")), ("frame_rate = 60", 60.0));
         // The screen's own rate is one the engine can count with.
         pick(&mut s, "frame_rate", "auto");
         assert!(turn(&mut s).starts_with("frame_rate = ") && get("frame_rate") >= 60.0, "{}", get("frame_rate"));

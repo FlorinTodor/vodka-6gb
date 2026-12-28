@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Mouse cursor on the weapon wheel:** hold Tab and point at a weapon. The arrow now shows there, as it already did on the menus, and the box you point at is picked. With a controller in hand it stays hidden until you move the mouse. In both renderers. The idea and the measured boxes are from **PengVIn** by **joshdude**.
+- **Native, F10 as in the normal renderer:** the same seven tabs, key bindings, controller buttons and mouse control. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **Native, settings that now work:** all Neural Rendering, HDR and DualSense options, Frame Warp and smooth lamp shadows without a restart, DLSS and Ray Reconstruction presets, first-person view in vehicles, and the choices you made in the launcher. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **Native, frame generation and latency:** 5x and 6x where the graphics card reports them, generation pauses on pictures it cannot use, and several fixes for Reflex and XeLL. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **Native, raw reflections** for Ray Reconstruction, as an option. By **Ibn_razzi**, from **Beer** by **Foxhound** and the port by **tomk134** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **The first start of native prepares its shaders again**, which takes several minutes.
+
 ## 1.1.4 Beta 2 - The native renderer catches up
 
 This beta is about the native renderer. It is still an option under **Settings → Graphics → Experimental → Renderer**, and **Normal** stays the default. The plan is that native replaces it one day, so please test it and report what breaks.

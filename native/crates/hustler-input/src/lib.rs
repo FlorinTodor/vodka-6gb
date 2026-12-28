@@ -56,6 +56,8 @@ mod speaker;
 pub mod sticks;
 pub mod touchpad;
 mod vehicle;
+#[path = "../../../../crates/larp-hle/src/modules/gameinput/wheelpointer.rs"]
+mod wheelpointer;
 mod xinput;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

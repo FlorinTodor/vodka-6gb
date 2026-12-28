@@ -524,8 +524,46 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 pub fn open() -> Result<(), String> {
     FOLDER.get_or_init(|| {
         let dir = folder()?;
-        read(&dir, bundled_dir(&dir))
+        let own = std::env::current_exe().ok().map(|exe| exe.with_file_name("shader-replace"));
+        usable(&dir, bundled_dir(&dir), own.as_deref())
     }).as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+/// What is in `dir`; or in `own`, the folder beside the program, if the ray
+/// tracing programs are missing from `dir`. A chosen folder outlives every
+/// update: one of shader sources, or of another project, left rooms white and
+/// floors with the sky in them, and only the log said why.
+fn usable(dir: &Path, bundled: bool, own: Option<&Path>) -> Result<Replacements, String> {
+    let found = read(dir, bundled);
+    if bundled || found.as_ref().is_ok_and(Replacements::traces) || (found.is_err() && dir.is_dir()) {
+        return found;
+    }
+    let before = REFUSED.swap(0, Relaxed);
+    if let Some(own) = own.filter(|own| own.is_dir())
+        && let Ok(ours) = read(own, true)
+        && ours.traces()
+    {
+        tracing::warn!(
+            chosen = %dir.display(),
+            used = %own.display(),
+            "shader replacements: the chosen folder has no ray tracing programs; the one beside the program is used"
+        );
+        return Ok(ours);
+    }
+    REFUSED.store(before, Relaxed);
+    found
+}
+
+/// Whether the ray tracing programs are there. Without them the title's walk
+/// structures that nothing builds.
+pub(crate) fn traces() -> bool {
+    FOLDER.get().and_then(|f| f.as_ref().ok()).is_none_or(Replacements::traces)
+}
+
+impl Replacements {
+    fn traces(&self) -> bool {
+        self.files.values().any(|file| !file.views.is_empty())
+    }
 }
 
 // The launcher sets LARP_SHADER_REPLACE even for the default folder.
@@ -2289,6 +2327,24 @@ mod tests {
             assert!(file.validate_contract().is_err());
             assert!(file.validate_sidecars(false).is_ok());
         }
+    }
+
+    #[test]
+    fn a_folder_without_ray_tracing_programs_gives_way_to_the_one_beside_the_program() {
+        let Some(own) = std::env::var_os("VODKA_SHADER_REPLACE_DIR").map(std::path::PathBuf::from) else { return };
+        let dir = std::env::temp_dir().join(format!("larp-sources-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Sources and declarations, as in a checkout: nothing usable.
+        std::fs::write(dir.join("6d7fe7745ab9c6d8.compute.hlsl"), "").unwrap();
+        std::fs::write(dir.join("6d7fe7745ab9c6d8.compute.views"), "0 1 8\n").unwrap();
+        assert!(super::usable(&dir, false, Some(&own)).unwrap().traces());
+        assert!(super::usable(&dir.join("deleted"), false, Some(&own)).unwrap().traces());
+        // Nothing better is there: as before.
+        assert!(!super::usable(&dir, false, None).unwrap().traces());
+        assert!(super::usable(&dir.join("deleted"), false, None).is_err());
+        // A complete folder of the player's own stays.
+        assert!(super::usable(&own, false, Some(&dir)).unwrap().traces());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

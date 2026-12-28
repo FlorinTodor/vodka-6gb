@@ -218,6 +218,9 @@ pub(crate) enum Lighting {
 }
 
 pub(crate) fn lighting() -> Lighting {
+    if !off() && !crate::shader_replace::traces() {
+        return Lighting::Warning("Ray tracing shaders are missing");
+    }
     lighting_status(
         off(),
         matches!(READY.get(), Some(None)),

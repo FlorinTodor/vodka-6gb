@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
@@ -108,6 +109,7 @@ pub(super) struct Menu {
     capture: Option<Capture>,
     /// What there is to say of the last change, and whether it went wrong.
     said: Option<(String, Notice)>,
+    hdr_peak: u32,
     generation: Option<Generation>,
     next_generation: Option<Instant>,
 }
@@ -115,7 +117,7 @@ pub(super) struct Menu {
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = vec![(0, 0); leaves.len()];
-        Menu { leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, generation: None, next_generation: None }
+        Menu { leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, hdr_peak: 0, generation: None, next_generation: None }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -157,6 +159,10 @@ impl Menu {
         self.next_generation = Some(now + Duration::from_millis(250));
         let Some(state) = read() else { return false };
         self.generation.replace(state) != Some(state)
+    }
+
+    pub(super) fn refresh_hdr(&mut self, peak: u32) -> bool {
+        std::mem::replace(&mut self.hdr_peak, peak) != peak
     }
 
     /// How it went with a change.
@@ -407,6 +413,9 @@ impl Menu {
             let kept = if said.is_some() { "Kept.   " } else { "" };
             let line = format!("{kept}DLSS-G   Driver max {}   Accepted {accepted}   Last shown {}", rate(g.limit), rate(g.shown));
             p.words([MARGIN, y], [INSIDE, 1.5], line, How::of(QUIET).em(0.9));
+        } else if !wrong && let Some(line) = item.and_then(|i| crate::render::hdr::calibration_status(i.key, self.hdr_peak)) {
+            let kept = if said.is_some() { "Kept.   " } else { "" };
+            p.words([MARGIN, y], [INSIDE, 1.5], format!("{kept}{line}"), How::of(QUIET).em(0.9));
         } else if let Some((text, colour)) = said.or_else(when) {
             p.words([MARGIN, y], [INSIDE, 1.5], text, How::of(colour));
         }
@@ -465,6 +474,25 @@ mod tests {
         assert_eq!(m.due(t + RESTS), Some(Act::Set { key, to: 1 }));
         assert!(m.connection_changed(key, || Some("No Edge report")));
         assert!(!menu().connection_changed(key, || panic!("unrelated page")));
+    }
+
+    #[test]
+    fn calibration_status_tracks_the_output_and_yields_to_save_errors() {
+        let key = "hdr_peak_brightness";
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![one(key, 3)] }]);
+        let has = |text: &str, m: &Menu| m.page().marks.iter().any(|mark| {
+            matches!(mark, Mark::Words { text: t, .. } if t.contains(text))
+        });
+        assert!(has("No effect while HDR10 is inactive.", &menu));
+        assert!(menu.refresh_hdr(950));
+        assert!(!menu.refresh_hdr(950));
+        assert!(has("950 nits", &menu));
+        menu.went(key, Ok(()));
+        assert!(has("950 nits", &menu) && has("Kept.", &menu));
+        assert!(menu.refresh_hdr(0));
+        assert!(has("HDR10 is inactive", &menu) && !has("950 nits", &menu));
+        menu.went(key, Err("read only".into()));
+        assert!(has("read only", &menu) && !has("HDR10 is inactive", &menu));
     }
 
     #[test]

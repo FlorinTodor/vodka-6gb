@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
@@ -670,6 +671,25 @@ const fn untested(
     Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
+/// The HDR calibrations occupy the same U32 fields in the graphics block on both hosts.
+/// Import the exact range from Normal and fail the build if the layout ever changes.
+const fn hdr_field(offset: usize) -> Setting {
+    let mut i = 0;
+    while i < crate::normal::SETTINGS.len() {
+        let def = &crate::normal::SETTINGS[i];
+        if let crate::normal::Target::Field { at, kind: crate::normal::Kind::U32 } = def.target
+            && at == offset && matches!(def.when, crate::normal::When::Now)
+        {
+            return Setting {
+                key: def.key, page: Page::Picture, label: def.label, about: def.about,
+                target: Target::Field { at, kind: Kind::U32 }, choices: def.choices, when: When::Now, env: def.env,
+            };
+        }
+        i += 1;
+    }
+    panic!("missing HDR field")
+}
+
 /// Take controller choices and their text from the same version as Normal.
 /// Native still dispatches through its own input worker.
 const fn dualsense(option: crate::normal::ControllerOption) -> Setting {
@@ -695,8 +715,7 @@ pub use crate::normal::{ControllerOption, HAPTICS_BOOSTS, RESOLUTIONS};
 /// the one given at the launch alone. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
-/// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields of the engine.
+/// resolutions, refresh rate, the window, triple buffering).
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -759,6 +778,9 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_HDR"),
     },
+    hdr_field(0x484),
+    hdr_field(0x488),
+    hdr_field(0x474),
     Setting {
         key: "hdr_paper_white",
         page: Page::Picture,
@@ -1792,6 +1814,28 @@ mod tests {
         for (i, label) in ["off", "auto", "always"].iter().enumerate() {
             assert_eq!(s.choice_index(label), Some(i));
             assert_eq!(s.choices[i].value, i as f64);
+        }
+    }
+
+    #[test]
+    fn hdr_calibration_keeps_the_normal_fields_and_every_choice() {
+        for (key, offset, count) in [
+            ("hdr_peak_brightness", 0x484, 20),
+            ("hdr_black_level", 0x488, 21),
+            ("hdr_brightness", 0x474, 21),
+        ] {
+            let native = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let normal = crate::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert_eq!(native.target, Target::Field { at: offset, kind: Kind::U32 });
+            assert_eq!((native.page, native.when), (Page::Picture, When::Now));
+            assert!(native.target.in_block() && !native.at_launch() && !native.ini_only());
+            assert_eq!((native.label, native.about, native.env), (normal.label, normal.about, normal.env));
+            assert_eq!(native.choices.len(), count);
+            assert_eq!(native.choices.len(), normal.choices.len());
+            for (i, choice) in normal.choices.iter().enumerate() {
+                assert_eq!(native.choice_index(choice.text), Some(i));
+                assert_eq!(native.choices[i].value, choice.value);
+            }
         }
     }
 

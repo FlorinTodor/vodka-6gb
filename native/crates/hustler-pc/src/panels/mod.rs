@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
@@ -526,6 +527,7 @@ impl Panels {
                 self.menu = None;
             } else {
                 menu_changed |= menu.refresh_generation(now, render::streamline::generation);
+                menu_changed |= menu.refresh_hdr(render::hdr::active_peak());
             }
         }
         let figures = FIGURES.load(Relaxed);

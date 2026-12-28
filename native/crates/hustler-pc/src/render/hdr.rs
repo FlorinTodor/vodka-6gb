@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! The display the title asks about and the colour space the window actually accepted.
 use std::sync::Mutex;
@@ -15,6 +16,23 @@ static ON: AtomicBool = AtomicBool::new(false);
 static WHITE: AtomicU32 = AtomicU32::new(150.0f32.to_bits());
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
+// A positive peak means the window actually accepted PQ for a ten-bit frame.
+// F10 reads this snapshot without taking the display lock or calling DXGI.
+static ACTIVE_PEAK: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn active_peak() -> u32 {
+    ACTIVE_PEAK.load(Relaxed)
+}
+
+pub(crate) fn calibration_status(key: &str, peak: u32) -> Option<String> {
+    match key {
+        "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white" if peak == 0 => {
+            Some("No effect while HDR10 is inactive.".into())
+        }
+        "hdr_peak_brightness" => Some(format!("HDR10 display peak used by the game is {peak} nits.")),
+        _ => None,
+    }
+}
 
 pub(crate) fn changed() {
     GENERATION.fetch_add(1, Relaxed);
@@ -167,6 +185,14 @@ pub(super) struct Colour {
     active: bool,
 }
 
+impl Drop for Colour {
+    fn drop(&mut self) {
+        if self.active {
+            ACTIVE_PEAK.store(0, Relaxed);
+        }
+    }
+}
+
 impl Colour {
     pub(super) fn update(&mut self, swap: &IDXGISwapChain3, window: usize, format: DXGI_FORMAT) -> Result<f32, String> {
         let (generation, info) = display(Some(window)).unwrap_or_default();
@@ -208,8 +234,11 @@ impl Colour {
                     tracing::warn!("the window refused HDR10, returning to SDR");
                 }
             }
-            self.active = result?;
-            send(info.filter(|_| self.active));
+            self.active = matches!(result, Ok(true));
+            let accepted = info.filter(|_| self.active);
+            ACTIVE_PEAK.store(accepted.map_or(0, |[_, peak, _]| peak.round() as u32), Relaxed);
+            result?;
+            send(accepted);
             self.applied = Some((generation, want));
         }
         Ok(if self.active { paper_white() } else { 0.0 })
@@ -279,18 +308,35 @@ mod tests {
         let mut sent = Vec::new();
         let mut apply = |generation, format, accept| colour.apply(generation, nits, format, |space| space == SDR || accept, |info| sent.push(info)).unwrap();
         assert_eq!(apply(4, ten, false), 0.0);
+        assert_eq!(active_peak(), 0);
+        for key in ["hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"] {
+            assert_eq!(calibration_status(key, active_peak()).as_deref(), Some("No effect while HDR10 is inactive."));
+        }
+        assert_eq!(calibration_status("gamma", active_peak()), None);
         assert_eq!(apply(4, ten, true), 0.0);
         assert_eq!(apply(4, eight, true), 0.0);
         assert_eq!(advertised(nits, 4, REFUSED.load(Relaxed)), None);
         assert_eq!(advertised(nits, 5, REFUSED.load(Relaxed)), nits);
         set_white(Some(50.0));
         assert_eq!(apply(5, ten, true), 80.0);
+        assert_eq!(active_peak(), 800);
+        assert_eq!(calibration_status("hdr_peak_brightness", active_peak()).as_deref(),
+            Some("HDR10 display peak used by the game is 800 nits."));
+        assert_eq!(calibration_status("hdr_black_level", active_peak()), None);
         set_white(Some(600.0));
         assert_eq!(apply(5, ten, true), 500.0);
         set_white(None);
         assert_eq!(apply(5, ten, true), 150.0);
         assert_eq!(apply(5, eight, true), 0.0);
+        assert_eq!(active_peak(), 0);
         assert_eq!(sent, [None, None, nits, None]);
+        colour.apply(6, nits, ten, |_| true, |_| {}).unwrap();
+        assert_eq!(active_peak(), 800);
+        assert!(colour.apply(7, nits, ten, |_| false, |_| {}).is_err());
+        assert_eq!(active_peak(), 0);
+        colour.apply(8, nits, ten, |_| true, |_| {}).unwrap();
+        drop(colour);
+        assert_eq!(active_peak(), 0);
     }
 
     #[test]

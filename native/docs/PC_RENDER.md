@@ -572,6 +572,13 @@ buffers are ours, three of them. With `hdr = on` and Windows HDR active on the w
 The last draw brings the interface and panels to `hdr_paper_white` (150 nits by default). Both options respond to F10. The title may need
 a restart to begin sending PQ pictures. The environment can fix either option with `LARP_HDR` or `LARP_HDR_PAPER_WHITE` (80 to 500 nits).
 `LARP_HDR_MAX_NITS` overrides the display peak (200 to 10000 nits). On an SDR display or after a refusal, the shader converts remaining PQ pictures to SDR.
+
+With HDR requested, F10 shows the title's peak brightness (400 to 4000 nits), black level and picture brightness (both 0 to 100)
+alongside HUD brightness. Native reads `hdr_peak_brightness`, `hdr_black_level` and `hdr_brightness` from `[picture]`.
+These three controls update the title's settings immediately. Default restores the title's original value for that field.
+While the window is sending SDR, the calibration rows report that HDR10 is inactive. On active HDR10 output,
+the peak brightness row shows the display peak used by the game. Switching HDR off reveals Gamma and preserves the saved values.
+
 A present that fails costs its picture only: a list it left open is closed and used again, and buffers that could not be had in another size are asked for
 again with the next one.
 

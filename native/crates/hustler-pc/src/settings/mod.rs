@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
@@ -789,8 +790,20 @@ fn blocked(target: Target) -> Option<crate::render::Unavailable> {
 
 pub(crate) fn shown() -> Vec<Shown> {
     let guard = state();
-    let side = guard.iter().flat_map(|s| &s.opts).find(|o| o.def.target == Target::PanelSide);
-    let all = guard.iter().flat_map(|s| &s.opts).filter_map(|o| {
+    shown_for(guard.as_ref().map_or(&[], |s| s.opts.as_slice()))
+}
+
+fn shown_for(opts: &[Opt]) -> Vec<Shown> {
+    let side = opts.iter().find(|o| o.def.target == Target::PanelSide);
+    // Visibility follows the requested HDR mode, even before the display switches.
+    // Preserve the other mode's saved choices for the next switch.
+    let hdr = opts.iter().find(|o| o.def.target == Target::Hdr).and_then(Opt::value) == Some(1.0);
+    let all = opts.iter().filter_map(|o| {
+        match o.def.key {
+            "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white" if !hdr => return None,
+            "gamma" if hdr => return None,
+            _ => {}
+        }
         // Present the legacy left/right choices in the same position selector.
         if o.def.target == Target::PanelSide {
             return None;
@@ -808,7 +821,7 @@ pub(crate) fn shown() -> Vec<Shown> {
                 C::VibrationStrength => Some(f64::from(dualsense::default_vibration_strength())),
                 C::TriggerStrength => Some(f64::from(dualsense::default_trigger_strength())),
                 C::AimTrigger | C::ShootTrigger | C::BrakeTrigger | C::GasTrigger => {
-                    let shared = guard.iter().flat_map(|s| &s.opts)
+                    let shared = opts.iter()
                         .find(|o| o.def.target == Target::DualSense(C::TriggerStrength)).and_then(Opt::value);
                     Some(shared.unwrap_or_else(|| f64::from(dualsense::default_trigger_strength())))
                 }
@@ -2029,6 +2042,78 @@ right_stick_curve = default";
             assert_eq!(run_size(output, None), listed(output.0, output.1));
             assert_ne!(run_size(output, None), output);
         }
+    }
+
+    #[test]
+    fn hdr_picture_controls_follow_the_requested_mode_without_losing_values() {
+        let mut all = opts("[picture]\nhdr=off\nhdr_black_level=25\nhdr_paper_white=203\ngamma=15\n");
+        let check = |all: &[Opt], hdr: bool| {
+            let visible = shown_for(all);
+            let has = |key: &str| visible.iter().any(|o| o.def.key == key);
+            assert!(has("hdr"));
+            assert_eq!(has("gamma"), !hdr);
+            for key in ["hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"] {
+                assert_eq!(has(key), hdr, "{key}");
+            }
+        };
+        check(&all, false);
+        opt(&mut all, "hdr").env = Some(1.0);
+        check(&all, true);
+        opt(&mut all, "hdr").env = None;
+        opt(&mut all, "hdr").pick = named("hdr", "on").unwrap();
+        check(&all, true);
+        opt(&mut all, "hdr").env = Some(0.0);
+        check(&all, false);
+        assert_eq!(opt(&mut all, "hdr_black_level").value(), Some(25.0));
+        assert_eq!(opt(&mut all, "hdr_paper_white").value(), Some(203.0));
+    }
+
+    #[test]
+    fn hdr_calibration_round_trips_and_restores_the_titles_fields() {
+        let fields = [("hdr_peak_brightness", 0x484), ("hdr_black_level", 0x488), ("hdr_brightness", 0x474)];
+        let mut storage = vec![0u8; BLOCK_SIZE];
+        let block = Block(storage.as_mut_ptr());
+        let original = [1000.0, 50.0, 50.0];
+        // SAFETY: this test owns the entire settings block, including these three U32 fields.
+        let read = || fields.map(|(_, at)| unsafe { block.get(at, Kind::U32) });
+        for ((_, at), value) in fields.into_iter().zip(original) {
+            // SAFETY: same private block.
+            unsafe { block.put(at, Kind::U32, value) };
+        }
+        let text = "[picture]\n; keep\nhdr=on\nhdr_peak_brightness=2000\nhdr_black_level=20\nhdr_brightness=75\n";
+        let mut file = file::File::parse(text);
+        let mut s = State { path: PathBuf::new(), unread: None, opts: opts(text), output: None,
+            changed: Vec::new(), buttons: Default::default() };
+        // SAFETY: all writes remain within the private block.
+        unsafe { applying(&mut s, block) };
+        let mut expected = [2000.0, 20.0, 75.0];
+        assert_eq!(read(), expected);
+        for (index, (key, _)) in fields.into_iter().enumerate() {
+            let def = setting(key);
+            for choice in def.choices {
+                file.set(key, choice.text, def.page);
+                let mut saved = opts(&file.text());
+                let pick = opt(&mut saved, key).pick;
+                assert_eq!(pick, named(key, choice.text).unwrap());
+                opt(&mut s.opts, key).pick = pick;
+                s.changed.push(key);
+                // SAFETY: same private block.
+                unsafe { changing(&mut s, block) };
+                expected[index] = choice.value;
+                assert_eq!(read(), expected, "{key} = {}", choice.text);
+            }
+            file.set(key, "default", def.page);
+            let mut saved = opts(&file.text());
+            assert_eq!(opt(&mut saved, key).value(), None);
+            opt(&mut s.opts, key).pick = None;
+            s.changed.push(key);
+            // SAFETY: same private block.
+            unsafe { changing(&mut s, block) };
+            expected[index] = original[index];
+            assert_eq!(read(), expected, "{key} reset");
+        }
+        assert!(file.text().contains("; keep\n"));
+        assert_eq!(read(), original);
     }
 
     #[test]

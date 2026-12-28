@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -89,9 +90,6 @@ pub(super) const LATER: &[&str] = &[
     "controller_remap_touchpad_click",
     "controller_remap_triangle",
     "controller_remap_up",
-    "hdr_black_level",
-    "hdr_brightness",
-    "hdr_peak_brightness",
     "neural_rendering_auto_mask",
     "neural_rendering_detail",
     "neural_rendering_local_tone",

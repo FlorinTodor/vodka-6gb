@@ -588,7 +588,10 @@ impl Panels {
                 numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
             }
-            self.painted[1] = self.hud(&numbers.view(all, self.view.limiter(all)));
+            self.painted[1] = {
+                let generating = numbers.shown.is_some();
+                self.hud(&numbers.view(all, self.view.limiter(all, generating)))
+            };
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
         let any = !panes.is_empty();

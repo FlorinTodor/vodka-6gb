@@ -379,7 +379,7 @@ impl View {
     }
 
     /// The same advice on F9, in the words of the normal renderer. The small panel only has what is wrong with memory.
-    pub(super) fn limiter(self, full: bool) -> Option<larp_overlay::Limiter> {
+    pub(super) fn limiter(self, full: bool, generating: bool) -> Option<larp_overlay::Limiter> {
         let limit = self.limit.filter(|&l| l != Limit::Unknown)?;
         let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
         if !full && (!memory || (self.mode == Mode::Auto && self.dismissed == Some(limit))) {
@@ -391,6 +391,7 @@ impl View {
             Limit::Shared => ("Shared GPU memory is low".into(), "Close background apps"),
             Limit::Shaders => ("Preparing shaders".into(), "Stutters should ease when this finishes"),
             Limit::Cap(fps) => (format!("Capped at {fps} FPS"), "Raise the frame rate limit in Settings"),
+            Limit::Gpu if generating => ("GPU is the limit".into(), "Lower the upscaling mode"),
             Limit::Gpu => ("GPU is the limit".into(), "Turn on frame generation or lower the upscaling mode"),
             Limit::Cpu => ("CPU is the limit".into(), "Lower draw distance and traffic. Close background apps"),
             Limit::Unknown => return None,
@@ -616,9 +617,11 @@ mod tests {
                 ..Default::default()
             };
             let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
-            assert_eq!(v.limiter(false).is_some(), memory);
+            assert_eq!(v.limiter(false, false).is_some(), memory);
             // "Measuring" is no advice.
-            let full = v.limiter(true);
+            let full = v.limiter(true, false);
+            // What is on already is not advised.
+            assert!(!v.limiter(true, true).and_then(|l| l.tip).unwrap_or_default().contains("frame generation"));
             assert_eq!(full.is_some(), limit != Limit::Unknown);
             assert!(full.is_none_or(|l| l.urgent == memory && l.tip.is_some()));
         }
@@ -653,8 +656,8 @@ mod tests {
         a.press(v);
         let v = a.view(Mode::Auto, 0x71, false);
         assert!(!v.takes_key() && v.notice().is_none());
-        assert_eq!(v.limiter(false), None);
-        assert_eq!(v.limiter(true).unwrap().headline, "VRAM is full");
+        assert_eq!(v.limiter(false, false), None);
+        assert_eq!(v.limiter(true, false).unwrap().headline, "VRAM is full");
         let mut menu = Page::wide(46.0);
         v.menu(&mut menu);
         assert!(menu.text().iter().any(|s| s.contains("dismissed")));

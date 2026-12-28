@@ -36,7 +36,7 @@ function fixture() {
     syncDropdowns() {}, dropdownTarget: field => field,
     calls, config, boot: { config, platform, appVersion: '1' }, t, structuredClone, icons: {},
     values: { frame_generation: '2x' }, pendingSettingWrites: {}, savingCount: 0, configQueue: Promise.resolve(),
-    updateSyncPill() {}, flashSaved() {}, updateChrome() {}, redraw() {}, flushPendingWrites() {}, startOnQuality() {},
+    updateSyncPill() {}, flashSaved() {}, updateChrome() {}, redraw() {}, flushPendingWrites() {}, startOnQuality() {}, handOverServer() {},
     reportSaveFailure(error) { calls.push(['failure', error]) },
     bindingDefaults: {}, definitions: new Map(), search: '', settingsTab: 'launcher', launchAfter: false, focusAfterStart: false,
     playWhenDone: () => false, updateTopbarLiveChip() {}, updateShaderDrawer() {}, mirrorHome() {}, renderPane() {}, fixedPages: () => false, playPageOn: () => true, keepNews: () => false, noteNews() {},

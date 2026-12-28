@@ -18,17 +18,17 @@ export async function setFasterMp(enabled: boolean): Promise<void> {
   if (!now || changing) return
   if (profileEditBlocked()) {
     setNotice(t('Stop the current operation before changing mods.'), true)
-    return views.renderPane('Mods')
+    return views.renderPane('Multiplayer', 'Mods')
   }
-  if (now.enabled === enabled) return views.renderPane('Mods')
+  if (now.enabled === enabled) return views.renderPane('Multiplayer', 'Mods')
   if (enabled && !now.installed && (!await confirmAction(t('Download FasterMP?'), question(), t('Download')) || profileEditBlocked())) {
-    return views.renderPane('Mods')
+    return views.renderPane('Multiplayer', 'Mods')
   }
   changing = true
   state.modsBusy = true
   // Shown until the folder is read again.
   state.mods!.fasterMp = { ...now, enabled, changing: true }
-  views.renderPane('Mods')
+  views.renderPane('Multiplayer', 'Mods')
   try {
     await invoke('set_faster_mp', { config: state.config, enabled })
     flashSaved(t('Saved'))

@@ -32,7 +32,7 @@ async function refreshMods(): Promise<void> {
     next.profiles = profiles
     if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
     state.mods = next
-    views.renderPane('Mods')
+    views.renderPane('Mods', 'Multiplayer')
     redrawQuitGame()
   } catch (error) {
     if (id === state.modsRequest && state.tab === 'Mods') setNotice(error, true)

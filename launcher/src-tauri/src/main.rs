@@ -1003,6 +1003,26 @@ async fn set_faster_mp(state: State<'_, Launcher>, config: Config, enabled: bool
 }
 
 #[tauri::command]
+fn multiplayer_name() -> Option<String> {
+    mods::fastermp::name()
+}
+
+#[tauri::command]
+fn set_multiplayer_name(name: String) -> Reply<()> {
+    reply(mods::fastermp::set_name(&name))
+}
+
+#[tauri::command]
+async fn multiplayer_servers() -> Reply<Vec<mods::fastermp::Server>> {
+    async_runtime::spawn_blocking(|| reply(mods::fastermp::servers())).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn join_at_start(server: Option<mods::fastermp::Choice>) -> Reply<()> {
+    reply(mods::fastermp::join_at_start(server.as_ref()))
+}
+
+#[tauri::command]
 fn open_mods_folder(state: State<'_, Launcher>, config: Config, kind: String) -> Reply<()> {
     let dir = {
         let _settings = settings_write(&state.settings_io)?;
@@ -1218,6 +1238,10 @@ fn main() {
             toggle_vise_item,
             set_quit_game,
             set_faster_mp,
+            multiplayer_name,
+            set_multiplayer_name,
+            multiplayer_servers,
+            join_at_start,
             mods::updates::link_mod,
             mods::updates::check_mod_update,
             open_link,

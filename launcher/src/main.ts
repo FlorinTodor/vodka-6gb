@@ -624,7 +624,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   const wasPreparing = !!state.process?.preparing
   state.process = payload
-  if (wasActive !== state.process.active) renderPane('Mods')
+  if (wasActive !== state.process.active) renderPane('Mods', 'Multiplayer')
   if (payload.native) {
     if (payload.active) void refreshNativeMenuKey()
     // Native owns its saves, telemetry and logs. Leave the regular run history alone.

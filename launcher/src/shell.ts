@@ -19,6 +19,7 @@ import { resetRemap } from './pages/remap'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
+import { handOverServer, multiplayerPage, openMultiplayer, playOnline } from './pages/multiplayer'
 import { gameFileWarning, launchNotices, playHeading, playPage, shaderDrawer, updateFactsBar, updateHomeFacts, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
@@ -81,6 +82,7 @@ const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
+  Multiplayer: { label: 'Multiplayer', icon: icons.multiplayer, page: multiplayerPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
@@ -160,6 +162,8 @@ function getTopbarSubtitle(tab: Tab = 'Settings'): string {
       }
       return state.settingsTab === 'advanced' && !state.search && !state.changedOnly
         ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
+    case 'Multiplayer':
+      return ''
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Benchmark':
@@ -413,7 +417,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Play', 'Settings', 'Saves', 'Mods', 'System']
+const primary: Tab[] = ['Play', 'Settings', 'Multiplayer', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
@@ -613,6 +617,7 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
           edit !== state.cacheEdit || revision !== state.updateRevision || !pathsReady(kind, state.pathStates)) return
     }
     if (kind === 'shaders') setPlayWhenDone(playAfter)
+    if (kind === 'play') await handOverServer()
     await invoke<void>('start_process', { config: state.config, kind, changes: {} })
   } catch (error) {
     if (kind === 'shaders') setPlayWhenDone(false)
@@ -657,6 +662,7 @@ function normalizeTab(value: string): Tab {
     case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
     case 'Play': return playShown() ? 'Play' : 'Settings'
     case 'Settings':
+    case 'Multiplayer':
     case 'Saves':
     case 'Mods':
     case 'System':
@@ -694,6 +700,7 @@ function goTo(next: Tab, sub: string, focus: boolean, smooth: boolean): void {
     }
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
+    if (state.tab === 'Multiplayer') void openMultiplayer()
   }
   showPage(primaryTab(), smooth)
   if (turned) {
@@ -882,6 +889,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'prepare-play':
       if (!state.ready || isBusyProcess()) return
       await launchProcess('shaders', true)
+      break
+    case 'play-online':
+      await playOnline(() => launchProcess('play'))
       break
     case 'hero-play':
     case 'topbar-launch':
@@ -1186,6 +1196,10 @@ function mountShell(): void {
           <section class="page" id="page-Settings" data-page="Settings" role="tabpanel" aria-labelledby="tab-Settings">
             <div class="page-title" aria-hidden="true">${tx('Settings')}</div>
             <div class="pane" id="pane-Settings"></div>
+          </section>
+          <section class="page" id="page-Multiplayer" data-page="Multiplayer" role="tabpanel" aria-labelledby="tab-Multiplayer">
+            <div class="page-title" aria-hidden="true">${tx('Multiplayer')}</div>
+            <div class="pane" id="pane-Multiplayer"></div>
           </section>
           <section class="page" id="page-Saves" data-page="Saves" role="tabpanel" aria-labelledby="tab-Saves">
             <div class="page-title" aria-hidden="true">${tx('Saves')}</div>

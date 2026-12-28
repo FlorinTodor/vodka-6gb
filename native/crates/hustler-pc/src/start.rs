@@ -253,6 +253,7 @@ fn set_up() -> Result<Option<usize>, String> {
     system::census::install(&programs)?;
     // Last, because its helper changes the game's code as soon as it finds it,
     // and ours is checked against the original while it is installed.
+    mods::load_late_mods();
     if hustler_input::fastermp_takes_f8() {
         // SAFETY: none of the program's code has run.
         match unsafe { larp_loader::show_as_mapped(&image) } {

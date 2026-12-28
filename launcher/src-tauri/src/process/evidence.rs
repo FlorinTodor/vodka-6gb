@@ -392,6 +392,8 @@ pub(super) struct Diagnostics {
     pub(super) image_error: Option<crash::ImageError>,
     /// File names of the native mods the runtime loaded, in lower case.
     pub(super) mods: Vec<String>,
+    /// How the native renderer's game ended, as its starter says.
+    pub(super) native_exit: Option<u32>,
     /// The runtime printed that it does not know the selected executable.
     pub(super) unknown_build: bool,
     pub(super) shader_pack_error: Option<String>,
@@ -468,6 +470,9 @@ impl Diagnostics {
         let trimmed = lower.trim();
         if let Some(file) = loaded_mod(trimmed) {
             self.mods.push(file.to_owned());
+        }
+        if let Some(code) = trimmed.strip_prefix("native game exited with exit code: 0x") {
+            self.native_exit = u32::from_str_radix(code, 16).ok();
         }
         let import_trap = kind == Kind::Play && trapped_import(&line.text).is_some();
         let gpu_failure = trimmed.starts_with("larp: host gpu failure:");

@@ -2567,4 +2567,7 @@ export default {
   "This server cannot be joined from here.": "このサーバーにはここから参加できません。",
   "FasterMP": "FasterMP",
   "This run was measured with another version of VIrage.": "この測定は別のバージョンの VIrage によるものです。",
+  "A mod crashed the game.": "MOD が原因でゲームがクラッシュしました。",
+  "Turn off this mod on the Mods page, or look for an update of it.": "MOD ページでこの MOD をオフにするか、更新を探してください。",
+  "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Legacy 用の MOD はネイティブで動かない場合があります。Legacy は 設定 → グラフィックス → レンダラー にあります。",
 } satisfies Record<string, string>

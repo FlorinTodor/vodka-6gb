@@ -1473,6 +1473,32 @@ fn a_loaded_mod_on_the_crash_stack_is_named_as_a_possible_cause() {
 }
 
 #[test]
+fn a_crash_inside_a_mod_names_it_also_when_natives_starter_ends_with_1() {
+    // As a player had it on 2026-12-28, with a mod that took a library for the title.
+    let lines = [
+        "Mod Achievements loaded (D:\\mods\\Achievements.dll).",
+        "larp: first-chance exception 0xc0000005 at Achievements.dll+0x6fd3a (read 0x7ffdc77a4070: nothing mapped there)",
+        "larp: unhandled exception 0xc0000005 at Achievements.dll+0x6fd3a (read 0x7ffdc77a4070: nothing mapped there)",
+        "  #0  Achievements.dll+0x6fd3a",
+        "  #1  KERNEL32.DLL+0x2dda7",
+        "Native game exited with exit code: 0xc0000005",
+        "Native launch stopped. For the other renderer, select Legacy under Settings > Graphics > Renderer in the desktop launcher.",
+    ];
+    let d = diagnostics(&lines);
+    let tail = d.fault.join("\n");
+    // What `diagnose_exit` takes for the starter's own 1.
+    assert_eq!(d.native_exit, Some(0xc000_0005));
+    let code = d.native_exit.map(|code| code as i32);
+    let card = crash::classify(code, &d, &tail, &d.stack, None, None);
+    let card = serde_json::to_value(card).unwrap();
+    assert_eq!((card["id"].as_str(), card["faultingModule"].as_str()), (Some("mod"), Some("achievements.dll")));
+    assert_eq!(card["exitCode"], 0xc000_0005u32);
+    let without = diagnostics(&lines[1..]);
+    let card = serde_json::to_value(crash::classify(code, &without, &tail, &without.stack, None, None)).unwrap();
+    assert_eq!(card["id"], "access");
+}
+
+#[test]
 fn rtss_frames_are_bounded_and_separate_from_title_output() {
     let mut lines = RTSS_AV.to_vec();
     lines.push("  title said: loading");

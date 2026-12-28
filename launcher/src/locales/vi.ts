@@ -2590,4 +2590,7 @@ export default {
   "This server cannot be joined from here.": "Không thể tham gia máy chủ này từ đây.",
   "FasterMP": "FasterMP",
   "This run was measured with another version of VIrage.": "Lượt này được đo bằng phiên bản VIrage khác.",
+  "A mod crashed the game.": "Một mod đã làm game gặp sự cố.",
+  "Turn off this mod on the Mods page, or look for an update of it.": "Tắt mod này trên trang Mod hoặc tìm bản cập nhật của nó.",
+  "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Mod làm cho Legacy có thể không chạy với trình gốc. Legacy nằm trong Cài đặt → Đồ họa → Trình kết xuất.",
 } satisfies Record<string, string>

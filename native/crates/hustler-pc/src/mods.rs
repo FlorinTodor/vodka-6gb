@@ -141,6 +141,20 @@ fn beside_program(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join(name))
 }
 
+/// FasterMP. Its helper gives up if the title is not there five minutes after it
+/// was loaded, and the first start prepares shaders for longer.
+fn waits_for_the_title(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| ["sixm.dll", "sixm_host.dll"].iter().any(|own| name.eq_ignore_ascii_case(own)))
+}
+
+static LATE: std::sync::Mutex<Vec<Vec<PathBuf>>> = std::sync::Mutex::new(Vec::new());
+
+/// Loads what [`load_mods`] left for the moment the title begins.
+pub fn load_late_mods() {
+    let folders = std::mem::take(&mut *LATE.lock().unwrap_or_else(|e| e.into_inner()));
+    load_folders(folders, load_library, report);
+}
+
 fn report(event: ModEvent) {
     match event {
         ModEvent::Loaded(dll) => {
@@ -246,13 +260,28 @@ pub fn load_mods() {
             }
         }
     }
-    load_folders(folders, load_library, report);
+    let (late, now) = split_late(folders);
+    *LATE.lock().unwrap_or_else(|e| e.into_inner()) = late;
+    load_folders(now, load_library, report);
+}
+
+/// (Those that wait for the title, the others.) Each keeps the order of the folders.
+fn split_late(folders: Vec<Vec<PathBuf>>) -> (Vec<Vec<PathBuf>>, Vec<Vec<PathBuf>>) {
+    folders.into_iter().map(|files| files.into_iter().partition(|path| waits_for_the_title(path))).unzip()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ModEvent, load_folders};
+    use super::{ModEvent, load_folders, split_late};
     use std::path::PathBuf;
+
+    #[test]
+    fn only_fastermp_waits_until_the_title_begins() {
+        let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(PathBuf::from).collect() };
+        let (late, now) = split_late(vec![paths(&["a/Sixm.dll", "a/menu.asi"]), paths(&["b/sixm_host.dll", "b/sixm.dll.txt", "b/x.dll"])]);
+        assert_eq!(late, [paths(&["a/Sixm.dll"]), paths(&["b/sixm_host.dll"])]);
+        assert_eq!(now, [paths(&["a/menu.asi"]), paths(&["b/sixm.dll.txt", "b/x.dll"])]);
+    }
 
     #[cfg(all(windows, target_pointer_width = "64"))]
     #[test]

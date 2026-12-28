@@ -2619,4 +2619,7 @@ export default {
   "This server cannot be joined from here.": "여기서는 이 서버에 참가할 수 없습니다.",
   "FasterMP": "FasterMP",
   "This run was measured with another version of VIrage.": "이 측정은 다른 VIrage 버전으로 했습니다.",
+  "A mod crashed the game.": "모드 때문에 게임이 충돌했습니다.",
+  "Turn off this mod on the Mods page, or look for an update of it.": "모드 페이지에서 이 모드를 끄거나 업데이트를 찾아보세요.",
+  "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Legacy용 모드는 네이티브에서 작동하지 않을 수 있습니다. Legacy는 설정 → 그래픽 → 렌더러에 있습니다.",
 } satisfies Record<string, string>

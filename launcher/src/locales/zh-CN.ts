@@ -2627,4 +2627,7 @@ export default {
   "This server cannot be joined from here.": "无法从这里加入该服务器。",
   "FasterMP": "FasterMP",
   "This run was measured with another version of VIrage.": "此次运行由其他版本的 VIrage 测量。",
+  "A mod crashed the game.": "模组导致游戏崩溃。",
+  "Turn off this mod on the Mods page, or look for an update of it.": "请在“模组”页面关闭此模组，或查找它的更新。",
+  "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "为 Legacy 制作的模组可能无法用于原生渲染器。Legacy 位于 设置 → 图形 → 渲染器。",
 } satisfies Record<string, string>

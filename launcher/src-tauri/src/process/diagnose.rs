@@ -170,8 +170,11 @@ pub(super) fn diagnose_exit(
             );
         }
     }
-    let code = guest_code(&tail).or_else(|| report.exit.code());
     let diagnostics = &report.diagnostics;
+    // Native's starter ends with 1, whatever ended the game, and prints the game's own code.
+    let code = guest_code(&tail)
+        .or_else(|| (report.exit.code() == Some(1)).then_some(diagnostics.native_exit).flatten().map(|code| code as i32))
+        .or_else(|| report.exit.code());
     let startup = diagnostics.startup_error(kind, code, &tail);
     let mut crash = (kind == Kind::Play && !report.exit.success())
         .then(|| crash::classify(code, diagnostics, &tail, &stack, startup, vendor));

@@ -2419,4 +2419,7 @@ export default {
   "This server cannot be joined from here.": "No puedes unirte a este servidor desde aquí.",
   "FasterMP": "FasterMP",
   "This run was measured with another version of VIrage.": "Esta prueba se midió con otra versión de VIrage.",
+  "A mod crashed the game.": "Un mod cerró el juego.",
+  "Turn off this mod on the Mods page, or look for an update of it.": "Desactiva este mod en la página Mods o busca una actualización.",
+  "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Los mods hechos para Legacy pueden no funcionar con Nativo. Legacy está en Ajustes → Gráficos → Renderizador.",
 } satisfies Record<string, string>

@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-27. Adapt Normal's live tuning and chained evaluation
+// by amazedturnip via skuzadev, on Sinkleberg's Native integration (#445).
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/src/commit/b2676aa62d760f406d9b7a07502d420ffcee4076/crates/larp-gpu/src/dlss/nr.rs
+// SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! DLSS 5 Neural Rendering of the scene before frame generation and UI.
 #![warn(dead_code)]
@@ -6,8 +10,9 @@ mod runtime;
 use super::{Map, ngx, succeeded};
 use crate::render::framegen::{self, Inputs, SETS, turn};
 pub(super) use runtime::{Models, discover};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
@@ -23,26 +28,223 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
+// Normal's eight F10 controls. Each value has already passed the file/menu
+// choice check. Keep only validated values here, including -1 for auto skin.
+struct Controls {
+    passes: AtomicU32,
+    style: AtomicU32,
+    strength: AtomicU32,
+    detail: AtomicU32,
+    tone: AtomicU32,
+    skin: AtomicU32,
+    mask: AtomicBool,
+    preset: AtomicU32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Model {
+    passes: u32,
+    preset: u32,
+    detail: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tuning {
+    model: Model,
+    style: u32,
+    strength: f32,
+    tone: f32,
+    skin: f32,
+    mask: bool,
+}
+
+impl Controls {
+    const fn new() -> Self {
+        Self {
+            passes: AtomicU32::new(1),
+            style: AtomicU32::new(1),
+            strength: AtomicU32::new(1f32.to_bits()),
+            detail: AtomicU32::new(1f32.to_bits()),
+            tone: AtomicU32::new(0),
+            skin: AtomicU32::new((-1f32).to_bits()),
+            mask: AtomicBool::new(true),
+            preset: AtomicU32::new(0),
+        }
+    }
+
+    fn set(&self, key: &str, value: Option<f64>) {
+        let Some(def) = larp_game::normal::SETTINGS.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let Some(choice) = value
+            .filter(|v| v.is_finite())
+            .and_then(|v| def.choices.iter().find(|c| (c.value - v).abs() < 1e-6))
+            .or_else(|| {
+                def.choices
+                    .iter()
+                    .find(|c| Some(c.text) == def.target.layer_default())
+            })
+        else {
+            return;
+        };
+        let n = choice.value as u32;
+        let bits = (choice.value as f32).to_bits();
+        use larp_game::normal::Target::*;
+        match def.target {
+            NeuralRenderingPasses => self.passes.store(n, Relaxed),
+            NeuralRenderingStyle => self.style.store(n, Relaxed),
+            NeuralRenderingStrength => self.strength.store(bits, Relaxed),
+            NeuralRenderingDetail => self.detail.store(bits, Relaxed),
+            NeuralRenderingLocalTone => self.tone.store(bits, Relaxed),
+            NeuralRenderingSkinDetail => self.skin.store(bits, Relaxed),
+            NeuralRenderingAutoMask => self.mask.store(n != 0, Relaxed),
+            NeuralRenderingPreset => self.preset.store(n, Relaxed),
+            _ => {}
+        }
+    }
+
+    fn read(&self) -> Tuning {
+        let number = |a: &AtomicU32| f32::from_bits(a.load(Relaxed));
+        Tuning {
+            model: Model {
+                passes: self.passes.load(Relaxed),
+                preset: self.preset.load(Relaxed),
+                detail: number(&self.detail),
+            },
+            style: self.style.load(Relaxed),
+            strength: number(&self.strength),
+            tone: number(&self.tone),
+            skin: number(&self.skin),
+            mask: self.mask.load(Relaxed),
+        }
+    }
+}
+
+static CONTROLS: Controls = Controls::new();
+// F10 needs a coherent snapshot of the last evaluation, including
+// the option values that actually reached the model on that frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Report {
+    #[default]
+    Waiting,
+    Paused(u32),
+    Applied {
+        scale: f32,
+        tuning: Tuning,
+        passes: u32,
+    },
+}
+
+static REPORT: Mutex<Report> = Mutex::new(Report::Waiting);
+
+fn publish(value: Report) {
+    *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = value;
+}
+
+impl Report {
+    fn line(self, scale: f32, requested: Tuning) -> String {
+        match self {
+            Self::Waiting => "Waiting for depth and motion vectors from DLSS, FSR or XeSS.".into(),
+            Self::Paused(required) => {
+                format!("Paused for GPU memory. Waiting for {required} stable frames.")
+            }
+            Self::Applied {
+                scale: applied,
+                tuning,
+                passes,
+            } => {
+                let state = if scale == applied && tuning == requested {
+                    "Active"
+                } else {
+                    "Updating"
+                };
+                let style = match tuning.style {
+                    0 => "standard",
+                    2 => "cinematic",
+                    _ => "natural",
+                };
+                let preset = match tuning.model.preset {
+                    1 => "A",
+                    2 => "B",
+                    _ => "auto",
+                };
+                let asked = tuning.model.passes;
+                let count = if passes < asked {
+                    format!("{passes}x ({asked}x set)")
+                } else {
+                    format!("{passes}x")
+                };
+                format!(
+                    "{state}: {:.0}% resolution, {count}, {style}, {preset}, {:.0}% strength.",
+                    applied * 100.0,
+                    tuning.strength * 100.0
+                )
+            }
+        }
+    }
+}
+
+pub(crate) fn configure(key: &str, value: Option<f64>) {
+    CONTROLS.set(key, value);
+}
+
+pub(crate) fn status() -> String {
+    if STOPPED.load(Relaxed) {
+        return "Neural Rendering stopped. See the play log. Restart to retry.".into();
+    }
+    if !ENABLED.load(Relaxed) {
+        return String::new();
+    }
+    let model = ngx().map(|ngx| ngx.nr.as_ref().map(|m| m.blocked()).map_err(|why| *why));
+    if let Some(reason) = inactive_reason(model, upscaling()) {
+        return reason.into();
+    }
+    let snapshot = *REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    snapshot.line(f32::from_bits(SCALE.load(Relaxed)), CONTROLS.read())
+}
+
+// Model discovery is independent of DLSS Super Resolution. FSR and
+// XeSS can also provide guides. An idle upscaler needs a different remedy.
+fn inactive_reason(model: Option<Result<bool, &'static str>>, upscaling: bool) -> Option<&'static str> {
+    match model {
+        Some(Err(reason)) => Some(reason),
+        Some(Ok(true)) => Some("This frame generation mode conflicts with Neural Rendering."),
+        _ if !upscaling => Some("Enable DLSS, FSR or XeSS upscaling to use Neural Rendering."),
+        None => Some("Neural Rendering needs NVIDIA support and a compatible model."),
+        Some(Ok(false)) => None,
+    }
+}
+
 pub(crate) fn choose(on: bool) {
-    ENABLED.store(on, Relaxed);
+    if ENABLED.swap(on, Relaxed) != on {
+        publish(Report::Waiting);
+    }
+}
+
+fn selected_scale(value: Option<f64>) -> f32 {
+    let Some(v) = value.filter(|n| n.is_finite()) else {
+        return 1.0;
+    };
+    // Normal chooses the larger of two equally close scales.
+    [1.0f32, 0.75, 0.5, 0.25]
+        .into_iter()
+        .min_by(|&a, &b| (a - v as f32).abs().total_cmp(&(b - v as f32).abs()))
+        .unwrap_or(1.0)
 }
 
 pub(crate) fn choose_scale(scale: Option<f64>) {
-    let scale = match scale {
-        Some(0.5) => 0.5f32,
-        Some(0.75) => 0.75,
-        _ => 1.0,
-    };
-    SCALE.store(scale.to_bits(), Relaxed);
+    SCALE.store(selected_scale(scale).to_bits(), Relaxed);
 }
 
-pub(crate) fn there() -> bool {
-    !super::switched_off() && !STOPPED.load(Relaxed) && super::there() && ngx().is_none_or(|ngx| ngx.nr.is_ok())
+// Warp can supply depth and motion at native resolution when an
+// upscaler was requested but never became active. Those are not NR guides.
+fn upscaling() -> bool {
+    !super::switched_off() && super::active()
 }
 
 pub(in crate::render) fn active() -> bool {
     ENABLED.load(Relaxed)
-        && !super::switched_off()
+        && upscaling()
         && !STOPPED.load(Relaxed)
         && ngx().is_some_and(|ngx| ngx.nr.as_ref().is_ok_and(|models| !models.blocked()))
 }
@@ -66,8 +268,16 @@ fn scale_or_one(v: f32) -> f32 {
 /// whole texture where the frame did not say (a size of 0).
 fn guide_region(used: [u32; 2], texture: [u32; 2]) -> [u32; 2] {
     [
-        if used[0] == 0 { texture[0] } else { used[0].min(texture[0]) },
-        if used[1] == 0 { texture[1] } else { used[1].min(texture[1]) },
+        if used[0] == 0 {
+            texture[0]
+        } else {
+            used[0].min(texture[0])
+        },
+        if used[1] == 0 {
+            texture[1]
+        } else {
+            used[1].min(texture[1])
+        },
     ]
 }
 
@@ -173,7 +383,10 @@ impl Pass {
             D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)
                 .map_err(|e| format!("its root signature was refused ({e})"))?;
             let blob = blob.ok_or("no root signature blob")?;
-            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+            let bytes = std::slice::from_raw_parts(
+                blob.GetBufferPointer().cast::<u8>(),
+                blob.GetBufferSize(),
+            );
             let root: ID3D12RootSignature = device
                 .CreateRootSignature(0, bytes)
                 .map_err(|e| format!("its root signature was not made ({e})"))?;
@@ -244,10 +457,15 @@ impl Pass {
             for (at, view) in read.iter().enumerate() {
                 let at = cpu(at as u32);
                 match view {
-                    Some((resource, format)) => self.device.CreateShaderResourceView(*resource, Some(&srv(*format)), at),
-                    None => self
-                        .device
-                        .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&srv(PROXY_FORMAT)), at),
+                    Some((resource, format)) => {
+                        self.device
+                            .CreateShaderResourceView(*resource, Some(&srv(*format)), at)
+                    }
+                    None => self.device.CreateShaderResourceView(
+                        None::<&ID3D12Resource>,
+                        Some(&srv(PROXY_FORMAT)),
+                        at,
+                    ),
                 }
             }
             let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -260,8 +478,12 @@ impl Pass {
                     },
                 },
             };
-            self.device
-                .CreateUnorderedAccessView(target.0, None::<&ID3D12Resource>, Some(&uav), cpu(3));
+            self.device.CreateUnorderedAccessView(
+                target.0,
+                None::<&ID3D12Resource>,
+                Some(&uav),
+                cpu(3),
+            );
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetComputeRootSignature(&self.root);
             list.SetPipelineState(&self.pipeline);
@@ -277,25 +499,147 @@ impl Pass {
     }
 }
 
-fn tuning(map: &Map) {
-    map.set_f32(c"DLSSNR.Intensity", 1.0);
-    map.set_u32(c"DLSSNR.Style", 1);
-    map.set_f32(c"DLSSNR.LocalStructureStrength", 1.0);
-    map.set_f32(c"DLSSNR.LocalToneStrength", 0.0);
-    map.set_f32(c"DLSSNR.SkinStructureStrength", -1.0);
-    map.set_u32(c"DLSSNR.UseAutoMask", 1);
+/// Match Normal's dedicated-memory gate and per-pass estimate from
+/// launcher/src/vram-model.json. Unlike Normal, Native retains SETS copies
+/// of the work/output textures and reserves 768 MiB for streaming.
+fn affordable(
+    dedicated: u64,
+    memory: Option<[u64; 2]>,
+    size: [u32; 2],
+    work: [u32; 2],
+    requested: u32,
+) -> u32 {
+    let Some([used, budget]) = memory else {
+        return 1;
+    };
+    if dedicated <= 8 << 30 || requested <= 1 {
+        return 1;
+    }
+    let feature = feature_bytes(work);
+    let surfaces = pixels(size)
+        .saturating_add(pixels(work).saturating_mul(3))
+        .saturating_mul(4 * SETS as u64);
+    (2..=requested.min(3))
+        .rev()
+        .find(|&n| {
+            let peak = used
+                .saturating_add(surfaces)
+                .saturating_add(feature.saturating_mul(u64::from(n)));
+            !crate::render::card::low_memory(peak, budget)
+        })
+        .unwrap_or(1)
 }
 
-fn configure_creation(map: &Map, [width, height]: [u32; 2]) {
+fn pixels([w, h]: [u32; 2]) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+fn feature_bytes(work: [u32; 2]) -> u64 {
+    (260 + (160.0 * pixels(work) as f64 / 2_073_600.0).round() as u64).saturating_mul(1 << 20)
+}
+
+// Normal waits for 300 stable frames after a memory pause and backs off
+// on a relapse within 600 frames. Native reserves a set per flight.
+const STABLE: u32 = 300;
+
+#[derive(Default)]
+struct Pressure {
+    required: u32,
+    good: u32,
+    retry: Option<(u64, u32)>,
+    limit: Option<(u32, u32)>,
+}
+
+impl Pressure {
+    fn allowed(&mut self, asked: u32) -> u32 {
+        if let Some((previous, cap)) = self.limit {
+            if previous == asked {
+                return cap;
+            }
+            self.limit = None;
+        }
+        asked
+    }
+
+    fn observe(&mut self, frame: u64, short: bool, ready: bool) -> bool {
+        if short && self.required == 0 {
+            self.required = match self.retry {
+                Some((at, waited)) if frame.saturating_sub(at) < 600 => {
+                    (waited * 2).min(STABLE * 32)
+                }
+                _ => STABLE,
+            };
+        }
+        if self.required == 0 {
+            return true;
+        }
+        self.good = if !short && ready { self.good + 1 } else { 0 };
+        if self.good < self.required {
+            return false;
+        }
+        self.retry = Some((frame, self.required));
+        self.required = 0;
+        self.good = 0;
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Selection {
+    scale: f32,
+    model: Model,
+}
+
+#[derive(Default)]
+struct SelectionDelay {
+    applied: Option<Selection>,
+    pending: Option<(Selection, Instant)>,
+}
+
+impl SelectionDelay {
+    // Let repeated F10 changes settle before replacing the temporal histories.
+    fn update(&mut self, selected: Selection, now: Instant) -> Selection {
+        match (self.applied, self.pending) {
+            (None, _) => self.applied = Some(selected),
+            (Some(current), _) if selected == current => self.pending = None,
+            (_, Some((value, since))) if selected == value => {
+                if now.duration_since(since) >= Duration::from_millis(250) {
+                    self.applied = Some(selected);
+                    self.pending = None;
+                }
+            }
+            _ => self.pending = Some((selected, now)),
+        }
+        self.applied.unwrap()
+    }
+}
+
+impl Tuning {
+    fn set(self, map: &Map) {
+        map.set_f32(c"DLSSNR.Intensity", 1.0);
+        map.set_u32(c"DLSSNR.Style", self.style);
+        map.set_f32(c"DLSSNR.LocalStructureStrength", self.model.detail);
+        map.set_f32(c"DLSSNR.LocalToneStrength", self.tone);
+        map.set_f32(c"DLSSNR.SkinStructureStrength", self.skin);
+        map.set_u32(c"DLSSNR.UseAutoMask", u32::from(self.mask));
+    }
+}
+
+fn configure_creation(map: &Map, [width, height]: [u32; 2], tuning: Tuning) {
     map.set_u32(c"DLSSNR.Enabled", 1);
     map.set_u32(c"DLSSNR.Width", width);
     map.set_u32(c"DLSSNR.Height", height);
     map.set_u32(c"CreationNodeMask", 1);
     map.set_u32(c"VisibilityNodeMask", 1);
-    map.set_u32(c"DLSSNR.Hint.Render.Preset", 0);
-    tuning(map);
+    map.set_u32(c"DLSSNR.Hint.Render.Preset", tuning.model.preset);
+    tuning.set(map);
     map.set_u32(c"DLSSNR.UICorrection", 1);
-    for name in [c"DLSSNR.ControlMask", c"DLSSNR.UI", c"DLSSNR.UIAlpha", c"DLSSNR.Backbuffer"] {
+    for name in [
+        c"DLSSNR.ControlMask",
+        c"DLSSNR.UI",
+        c"DLSSNR.UIAlpha",
+        c"DLSSNR.Backbuffer",
+    ] {
         map.set_resource(name, std::ptr::null_mut());
     }
     for name in [
@@ -326,7 +670,7 @@ struct Frame<'a> {
 
 /// What the model reads at an evaluation: the frame's resources, the part
 /// of each it uses, and how its guides are encoded.
-fn set_evaluation(map: &Map, frame: &Frame) {
+fn set_evaluation(map: &Map, frame: &Frame, tuning: Tuning) {
     let Frame {
         color,
         output,
@@ -341,7 +685,10 @@ fn set_evaluation(map: &Map, frame: &Frame) {
     map.set_u32(c"DLSSNR.Enabled", 1);
     map.set_u32(c"DLSSNR.Width", size[0]);
     map.set_u32(c"DLSSNR.Height", size[1]);
-    map.set_u32(c"DLSSNR.DepthInverted", u32::from(inputs.said.depth_inverted));
+    map.set_u32(
+        c"DLSSNR.DepthInverted",
+        u32::from(inputs.said.depth_inverted),
+    );
     map.set_u32(c"DLSSNR.Reset", u32::from(*reset));
     let extent = |texture: &ID3D12Resource| {
         // SAFETY: a live resource.
@@ -386,9 +733,15 @@ fn set_evaluation(map: &Map, frame: &Frame) {
         map.set_u32(height, region[1]);
     }
     // The title's own encoding, as its upscaler is told it.
-    map.set_f32(c"DLSSNR.MVecScaleX", scale_or_one(inputs.said.motion_scale[0]));
-    map.set_f32(c"DLSSNR.MVecScaleY", scale_or_one(inputs.said.motion_scale[1]));
-    tuning(map);
+    map.set_f32(
+        c"DLSSNR.MVecScaleX",
+        scale_or_one(inputs.said.motion_scale[0]),
+    );
+    map.set_f32(
+        c"DLSSNR.MVecScaleY",
+        scale_or_one(inputs.said.motion_scale[1]),
+    );
+    tuning.set(map);
 }
 
 fn texture(
@@ -404,7 +757,10 @@ fn texture(
         Format: format,
         MipLevels: 1,
         DepthOrArraySize: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Flags: if state == D3D12_RESOURCE_STATE_COMMON {
             D3D12_RESOURCE_FLAG_NONE
         } else {
@@ -418,8 +774,10 @@ fn texture(
     };
     let mut made = None;
     // SAFETY: plain texture creation, one subresource.
-    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made) }
-        .map_err(crate::d3d::err("a neural rendering texture"))?;
+    unsafe {
+        device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)
+    }
+    .map_err(crate::d3d::err("a neural rendering texture"))?;
     made.ok_or_else(|| "No neural rendering texture".into())
 }
 
@@ -432,7 +790,28 @@ struct Shape {
 }
 
 impl Shape {
-    fn of(source: &ID3D12Resource, size: [u32; 2], format: DXGI_FORMAT, hdr: bool, scale: f32) -> Option<Self> {
+    fn fits(self, memory: Option<[u64; 2]>, resuming: bool) -> bool {
+        let Some([used, budget]) = memory else {
+            return false;
+        };
+        let surfaces = pixels(self.size)
+            .saturating_add(pixels(self.work).saturating_mul(2))
+            .saturating_mul(4 * SETS as u64);
+        let required = if resuming {
+            surfaces.max(feature_bytes(self.work))
+        } else {
+            surfaces
+        };
+        budget.saturating_sub(used) >= required
+    }
+
+    fn of(
+        source: &ID3D12Resource,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+        hdr: bool,
+        scale: f32,
+    ) -> Option<Self> {
         // SAFETY: live scene texture, as described to the compositor.
         let desc = unsafe { source.GetDesc() };
         if !matches!(
@@ -446,7 +825,9 @@ impl Shape {
             || desc.MipLevels != 1
             || desc.DepthOrArraySize != 1
             || desc.SampleDesc.Count != 1
-            || desc.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+            || desc
+                .Flags
+                .contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
         {
             return None;
         }
@@ -467,23 +848,15 @@ impl Shape {
         }
     }
 
-    fn constants(self) -> Constants {
-        static WHITE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        let white = *WHITE.get_or_init(|| {
-            std::env::var("LARP_HDR_PAPER_WHITE")
-                .ok()
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|n| n.is_finite() && *n > 0.0)
-                .unwrap_or(150.0)
-        });
+    fn constants(self, strength: f32) -> Constants {
         Constants {
             hdr: self.hdr.into(),
             same_size: (self.size == self.work).into(),
             src: self.size,
             work: self.work,
-            white,
+            white: crate::render::hdr::paper_white(),
             max_ratio: 2.0,
-            mix: 1.0,
+            mix: strength,
             ..Default::default()
         }
     }
@@ -494,6 +867,7 @@ struct Set {
     shape: Shape,
     proxy: ID3D12Resource,
     model: ID3D12Resource,
+    ping: Option<ID3D12Resource>,
     resolved: ID3D12Resource,
 }
 
@@ -504,12 +878,19 @@ impl Set {
             shape,
             proxy: texture(device, shape.work, PROXY_FORMAT, READ)?,
             model: texture(device, shape.work, PROXY_FORMAT, WRITE)?,
+            ping: None,
             resolved: texture(device, shape.size, shape.store(), SHOW)?,
         })
     }
 
     // The source stays in the engine's COMMON layout, just as for the screen draw.
-    fn encode(&self, pass: &Pass, list: &ID3D12GraphicsCommandList7, source: &ID3D12Resource) {
+    fn encode(
+        &self,
+        pass: &Pass,
+        list: &ID3D12GraphicsCommandList7,
+        source: &ID3D12Resource,
+        constants: &Constants,
+    ) {
         // SAFETY: this set and both tables are exclusive until the flight retires.
         unsafe {
             turn(list, &self.proxy, READ, WRITE);
@@ -518,18 +899,58 @@ impl Set {
                 self.slot,
                 [Some((source, self.shape.format)), None, None],
                 (&self.proxy, PROXY_FORMAT),
-                &self.shape.constants(),
+                constants,
                 self.shape.work,
             );
             turn(list, &self.proxy, WRITE, READ);
         }
     }
 
-    fn resolve(&self, pass: &Pass, list: &ID3D12GraphicsCommandList7, source: &ID3D12Resource) {
+    /// The original proxy is immutable. A second pass reads model, writes ping.
+    /// A third reads ping, writes model. Restore both even on a mid-chain error.
+    fn chain(
+        &self,
+        list: &ID3D12GraphicsCommandList7,
+        count: usize,
+        mut run: impl FnMut(usize, &ID3D12Resource, &ID3D12Resource) -> u32,
+    ) -> Result<&ID3D12Resource, (usize, u32)> {
+        debug_assert!((1..=3).contains(&count));
+        let mut color = &self.proxy;
+        for i in 0..count {
+            let output = if i % 2 == 0 {
+                &self.model
+            } else {
+                self.ping.as_ref().expect("stacking has an extra surface")
+            };
+            if i != 0 {
+                // SAFETY: this slot belongs exclusively to the current list.
+                unsafe { turn(list, color, WRITE, READ) };
+            }
+            let code = run(i, color, output);
+            if i != 0 {
+                // SAFETY: balances the transition immediately above.
+                unsafe { turn(list, color, READ, WRITE) };
+            }
+            if !succeeded(code) {
+                return Err((i, code));
+            }
+            color = output;
+        }
+        Ok(color)
+    }
+
+    fn resolve(
+        &self,
+        pass: &Pass,
+        list: &ID3D12GraphicsCommandList7,
+        source: &ID3D12Resource,
+        output: &ID3D12Resource,
+        constants: Constants,
+    ) {
         // SAFETY: NGX returns the model output in UAV state. Bind the entire
         // pipeline again and leave the result ready for both graphics draws.
         unsafe {
-            turn(list, &self.model, WRITE, READ);
+            turn(list, output, WRITE, READ);
             turn(list, &self.resolved, SHOW, WRITE);
             pass.dispatch(
                 list,
@@ -537,39 +958,51 @@ impl Set {
                 [
                     Some((source, self.shape.format)),
                     Some((&self.proxy, PROXY_FORMAT)),
-                    Some((&self.model, PROXY_FORMAT)),
+                    Some((output, PROXY_FORMAT)),
                 ],
                 (&self.resolved, self.shape.store()),
                 &Constants {
                     mode: 1,
-                    ..self.shape.constants()
+                    ..constants
                 },
                 self.shape.size,
             );
             turn(list, &self.resolved, WRITE, SHOW);
-            turn(list, &self.model, READ, WRITE);
+            turn(list, output, READ, WRITE);
         }
     }
 }
 
 struct Run {
-    feature: runtime::Feature,
+    // Each pass needs its own temporal history. Never feed the model's output
+    // back into the same feature, or overwrite the proxy used for HDR resolve.
+    features: Vec<runtime::Feature>,
+    requested: Model,
     pass: Pass,
     sets: Vec<Arc<Set>>,
 }
 
 // Held by the submitting Flight, including lists on which create or evaluate failed.
+#[derive(Clone)]
 pub(in crate::render) struct Held {
-    _run: Arc<Run>,
-    _copies: Arc<framegen::Copies>,
+    // Drop the slot reference before the run can become uniquely owned.
     _set: Option<Arc<Set>>,
+    _copies: Arc<framegen::Copies>,
+    _run: Arc<Run>,
 }
 
 #[derive(Default)]
 pub(in crate::render) struct State {
+    selection: SelectionDelay,
+    pressure: Pressure,
+    frame: u64,
     run: Option<Arc<Run>>,
     backend: std::sync::Weak<runtime::Backend>,
+    retiring: std::sync::Weak<Run>,
     creating: bool,
+    // A failed optional pass can still be referenced by its creation list.
+    // Shrink only after every flight has released this run.
+    keep: Option<usize>,
     next: usize,
     gap: bool,
     failures: u32,
@@ -585,14 +1018,39 @@ impl State {
         }
         *failures += 1;
         if code == runtime::OUT_OF_DATE || *failures >= GIVE_UP_AFTER {
-            return Err(format!("Feature 18 refused {failures} evaluations (last {code:#x})"));
+            return Err(format!(
+                "Feature 18 refused {failures} evaluations (last {code:#x})"
+            ));
         }
         Ok(false)
     }
 
     pub(in crate::render) fn discard(&mut self) {
-        self.run = None;
+        if let Some(run) = self.run.take() {
+            self.retiring = Arc::downgrade(&run);
+            publish(Report::Waiting);
+        }
+        self.keep = None;
         self.gap = true;
+    }
+
+    fn missing_guides(&mut self, short: bool, passes: u32) {
+        self.gap = true;
+        self.pressure.good = 0;
+        if short && let Some(run) = &self.run {
+            if run.features.len() > 1 {
+                self.pressure.limit = Some((passes, 1));
+            }
+            // No evaluation will arrive to trim this stack. Retire the
+            // entire run, keeping outstanding flights alive through Held.
+            self.pressure.observe(self.frame, true, false);
+            self.discard();
+        }
+        publish(if self.pressure.required > 0 {
+            Report::Paused(self.pressure.required)
+        } else {
+            Report::Waiting
+        });
     }
 
     pub(in crate::render) fn present(
@@ -606,16 +1064,40 @@ impl State {
         inputs: Option<&Inputs>,
         held: &mut Option<Held>,
     ) -> Option<Output> {
+        self.frame = self.frame.saturating_add(1);
         if !active() {
+            if self.selection.applied.is_some() {
+                publish(Report::Waiting);
+            }
+            self.selection = SelectionDelay::default();
+            self.pressure.good = 0;
             self.discard();
             return None;
         }
-        let shape = inputs.and_then(|_| Shape::of(source, size, format, hdr, f32::from_bits(SCALE.load(Relaxed))));
+        let mut tuning = CONTROLS.read();
+        let selection = self.selection.update(
+            Selection {
+                model: tuning.model,
+                scale: f32::from_bits(SCALE.load(Relaxed)),
+            },
+            Instant::now(),
+        );
+        tuning.model = selection.model;
+        let shape = inputs.and_then(|_| Shape::of(source, size, format, hdr, selection.scale));
         let (Some(inputs), Some(shape)) = (inputs, shape) else {
-            self.gap = true;
+            self.missing_guides(crate::render::card::short(), tuning.model.passes);
             return None;
         };
-        match self.record(device, list, source, shape, inputs, held) {
+        match self.record(
+            device,
+            list,
+            source,
+            shape,
+            inputs,
+            held,
+            tuning,
+            selection.scale,
+        ) {
             Ok(result) => result,
             Err(why) => {
                 if !STOPPED.swap(true, Relaxed) {
@@ -635,44 +1117,157 @@ impl State {
         shape: Shape,
         inputs: &Inputs,
         held: &mut Option<Held>,
+        tuning: Tuning,
+        scale: f32,
     ) -> Result<Option<Output>, String> {
+        use crate::render::card;
         if let Some(run) = &self.run
-            && run.sets[0].shape != shape
+            && (run.sets[0].shape != shape || run.requested != tuning.model)
         {
-            // Avoid allocating another model while old presents still own one.
-            if Arc::strong_count(run) > 1 {
-                self.gap = true;
-                return Ok(None);
-            }
             self.discard();
         }
-        let Some(run) = self.run.as_ref() else {
+        // Drop optional passes before pausing the whole model. Only look
+        // up the DXGI budget on creation, under pressure or during recovery.
+        let short = card::short();
+        let shedding = short && self.run.as_ref().is_some_and(|r| r.features.len() > 1);
+        if shedding {
+            self.keep = Some(1);
+            self.pressure.limit = Some((tuning.model.passes, 1));
+        }
+        let memory = if self.run.is_none() || short {
+            card::memory_used()
+        } else {
+            None
+        };
+        let starting = self.run.is_none() && self.retiring.strong_count() == 0;
+        let too_large = starting && card::get().is_some() && !shape.fits(memory, false);
+        let over = short && memory.is_some_and(|[used, budget]| used > budget);
+        if !shedding
+            && !self.pressure.observe(
+                self.frame,
+                over || too_large,
+                starting && shape.fits(memory, true),
+            )
+        {
+            self.discard();
+            publish(Report::Paused(self.pressure.required));
+            return Ok(None);
+        }
+        if self.run.is_none() {
+            publish(Report::Waiting);
+            // A resize, quick Off/On or preset change must not double the live
+            // model allocation while old presents still own their resources.
+            if self.retiring.strong_count() != 0 {
+                return Ok(None);
+            }
             let backend = match self.backend.upgrade() {
                 Some(session) => session,
                 None => Arc::new(runtime::Backend::open(device)?),
             };
             self.backend = Arc::downgrade(&backend);
             let pass = Pass::new(device)?;
-            let sets = (0..SETS)
-                .map(|index| Set::new(device, shape, index).map(Arc::new))
-                .collect::<Result<_, _>>()?;
-            let mut feature = runtime::Feature::prepare(&backend, |map| configure_creation(map, shape.work))?;
-            let code = feature.create(list);
-            let ok = succeeded(code) && feature.created();
-            let run = Arc::new(Run { feature, pass, sets });
+            let mut target = 1;
+            let allowed = self.pressure.allowed(tuning.model.passes);
+            if allowed > 1 && !short {
+                target = affordable(
+                    card::get().map_or(0, |card| card.memory),
+                    memory,
+                    shape.size,
+                    shape.work,
+                    allowed,
+                );
+            }
+            let mut sets = (0..SETS)
+                .map(|index| Set::new(device, shape, index))
+                .collect::<Result<Vec<_>, _>>()?;
+            if target > 1 {
+                for set in &mut sets {
+                    match texture(device, shape.work, PROXY_FORMAT, WRITE) {
+                        Ok(ping) => set.ping = Some(ping),
+                        Err(why) => {
+                            tracing::warn!(
+                                "DLSS NR using one pass, extra surface unavailable: {why}"
+                            );
+                            target = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            // Prepare all maps before recording any commands. Even a failed
+            // create can leave references in the submitted command list.
+            let mut features = Vec::with_capacity(target as usize);
+            for i in 0..target {
+                match runtime::Feature::prepare(&backend, |map| {
+                    configure_creation(map, shape.work, tuning)
+                }) {
+                    Ok(feature) => features.push(feature),
+                    Err(why) if i == 0 => return Err(why.into()),
+                    Err(why) => {
+                        tracing::warn!(i, "DLSS NR optional pass unavailable: {why}");
+                        break;
+                    }
+                }
+            }
+            if features.len() < target as usize || target < tuning.model.passes {
+                self.pressure.limit = Some((tuning.model.passes, features.len() as u32));
+            }
+            if features.len() == 1 {
+                for set in &mut sets {
+                    set.ping = None;
+                }
+            }
+            let mut failed = None;
+            for (i, feature) in features.iter_mut().enumerate() {
+                let code = feature.create(list);
+                if !succeeded(code) || !feature.created() {
+                    failed = Some((i, code));
+                    break;
+                }
+            }
+            let sets = sets.into_iter().map(Arc::new).collect();
+            let run = Arc::new(Run {
+                features,
+                requested: tuning.model,
+                pass,
+                sets,
+            });
             *held = Some(Held {
                 _run: run.clone(),
                 _copies: inputs.copies.clone(),
                 _set: None,
             });
-            if !ok {
-                return Err(format!("Feature 18 creation failed ({code:#x})"));
+            if let Some((i, code)) = failed {
+                if i == 0 {
+                    return Err(format!("Feature 18 creation failed ({code:#x})"));
+                }
+                tracing::warn!(i, "DLSS NR optional pass creation failed ({code:#x})");
+                self.keep = Some(i);
             }
             self.run = Some(run);
             self.creating = true;
             self.gap = true;
             return Ok(None);
-        };
+        }
+        let run = self.run.as_mut().expect("created above");
+        if let Some(keep) = self.keep {
+            let Some(unique) = Arc::get_mut(run) else {
+                publish(Report::Waiting);
+                self.gap = true;
+                return Ok(None);
+            };
+            unique.features.truncate(keep);
+            self.pressure.limit = Some((tuning.model.passes, keep as u32));
+            if keep == 1 {
+                for set in &mut unique.sets {
+                    Arc::get_mut(set)
+                        .expect("a flight holds both run and set")
+                        .ping = None;
+                }
+            }
+            self.keep = None;
+            self.gap = true;
+        }
         // Wait for creation without blocking a present. A busy ring likewise
         // skips a frame instead of overwriting an in-flight descriptor table.
         if self.creating && Arc::strong_count(run) > 1 {
@@ -683,6 +1278,7 @@ impl State {
             .map(|i| (self.next + i) % SETS)
             .find(|&i| Arc::strong_count(&run.sets[i]) == 1)
         else {
+            publish(Report::Waiting);
             self.gap = true;
             return Ok(None);
         };
@@ -693,21 +1289,43 @@ impl State {
             _copies: inputs.copies.clone(),
             _set: Some(set.clone()),
         });
-        set.encode(&run.pass, list, source);
-        let frame = Frame {
-            color: &set.proxy,
-            output: &set.model,
-            inputs,
-            size: shape.work,
-            reset: inputs.said.reset || self.gap,
+        let constants = shape.constants(tuning.strength);
+        set.encode(&run.pass, list, source, &constants);
+        let result = set.chain(list, run.features.len(), |i, color, output| {
+            let frame = Frame {
+                color,
+                output,
+                inputs,
+                size: shape.work,
+                reset: inputs.said.reset || self.gap,
+            };
+            run.features[i].evaluate(list, |map| set_evaluation(map, &frame, tuning))
+        });
+        let color = match result {
+            Ok(color) => color,
+            Err((i, code)) => {
+                publish(Report::Waiting);
+                self.gap = true;
+                if i != 0 && code != runtime::OUT_OF_DATE {
+                    tracing::warn!(
+                        i,
+                        "DLSS NR optional pass failed ({code:#x}), keeping the working passes"
+                    );
+                    self.keep = Some(i);
+                } else {
+                    Self::evaluated(&mut self.failures, code)?;
+                }
+                return Ok(None);
+            }
         };
-        let code = run.feature.evaluate(list, |map| set_evaluation(map, &frame));
-        if !Self::evaluated(&mut self.failures, code)? {
-            self.gap = true;
-            return Ok(None);
-        }
+        self.failures = 0;
         self.gap = false;
-        set.resolve(&run.pass, list, source);
+        set.resolve(&run.pass, list, source, color, constants);
+        publish(Report::Applied {
+            scale,
+            tuning,
+            passes: run.features.len() as u32,
+        });
         Ok(Some((set.resolved.clone(), shape.store())))
     }
 }

@@ -127,6 +127,7 @@ dependencies = [
  "larp-game",
  "larp-loader",
  "larp-pe",
+ "opus-pure",
  "tracing",
  "windows",
  "windows-sys",
@@ -146,6 +147,7 @@ dependencies = [
  "blake3",
  "hustler-input",
  "hustler-sound",
+ "iced-x86",
  "larp-core",
  "larp-deflate",
  "larp-formats",
@@ -427,6 +429,12 @@ checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
+
+[[package]]
+name = "opus-pure"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccd077a3f06e5fc42b04bb59f70d5fe0cdb2c119eef0e240af7e287180ee23ba"
 
 [[package]]
 name = "pin-project-lite"

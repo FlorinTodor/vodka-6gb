@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Zero-copy sharpening of DLSS output. The graphics queue runs each evaluation
@@ -530,6 +531,10 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    pub(super) fn mode(&self) -> Mode {
+        self.filter.mode
+    }
+
     /// Recorder::upscale holds the output in UAV layout across this whole call.
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList7) {
         let [w, h] = self.size;

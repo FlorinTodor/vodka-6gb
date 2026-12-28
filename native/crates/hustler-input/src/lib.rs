@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -14,8 +18,14 @@
 //! No reading waits: whatever can take time (a pad that has gone, motors, looking for new pads) is a thread's of its own.
 
 mod aircraft;
+pub mod dualsense;
 pub mod edge;
 mod engine;
+// Share Normal's endpoint identity checks. The default audio output is
+// selected outside this crate, so only its DualSense output path is used.
+#[allow(dead_code)]
+#[path = "../../../../crates/larp-hle/src/modules/gameinput/endpoint.rs"]
+mod endpoint;
 mod feedback;
 mod frame;
 mod haptics;
@@ -34,18 +44,30 @@ mod prompts;
 mod ps5_trigger;
 mod rumble;
 mod script;
+mod seat;
+// VODKA Continued, 2026-12-27. Share skuzadev's controller speaker mixer
+// and routing, including the USB ownership and headphone checks.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/de3a1dfa6d1deb649a5637aabf7b395628b3e4c7
+use dualsense as options;
+#[cfg(test)]
+use larp_game::normal as speaker_settings;
+#[path = "../../../../crates/larp-hle/src/modules/gameinput/speaker.rs"]
+mod speaker;
 pub mod sticks;
 pub mod touchpad;
 mod vehicle;
 mod xinput;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
 
 use larp_loader::LoadedImage;
 
 use feedback::Feedback;
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
+pub use mouselook::pad_screens_supported;
+pub use prompts::pad_look_playstation;
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
 
 /// The one build of the game that this is made for (BLAKE3).
@@ -62,6 +84,8 @@ pub struct Host {
     /// Pads, keys and mouse are kept from the game: a panel of ours has them. Nothing else may ever do that, no test either: whoever sits there can
     /// always take over. Asked once a frame and for every message.
     pub held_out: fn() -> bool,
+    /// View and Menu on one physical pad. Called on the rising edge only.
+    pub toggle_menu: fn(),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -87,6 +111,19 @@ pub struct WarpCallbacks {
 }
 
 static WARP_CALLBACKS: OnceLock<WarpCallbacks> = OnceLock::new();
+static WARP_TRACKING: AtomicBool = AtomicBool::new(true);
+
+/// Pause or resume input collection without replacing the registered callbacks.
+/// The renderer owns the prediction state and its reset across the transition.
+pub fn set_warp_tracking(on: bool) {
+    if on && !WARP_TRACKING.load(Ordering::Acquire)
+        && let Some(warp) = WARP_CALLBACKS.get()
+    {
+        // The first active frame must publish fresh locks and sticks.
+        mouselook::restart_warp(warp);
+    }
+    WARP_TRACKING.store(on, Ordering::Release);
+}
 
 /// Registers tracking before input installation. The first registration
 /// takes effect for the life of the process.
@@ -98,7 +135,19 @@ pub fn install_warp_callbacks(callbacks: WarpCallbacks) {
 }
 
 fn warp_callbacks() -> Option<&'static WarpCallbacks> {
-    WARP_CALLBACKS.get()
+    WARP_TRACKING.load(Ordering::Acquire).then(|| WARP_CALLBACKS.get()).flatten()
+}
+
+fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn playstation_aside() -> bool {
+    match pad::last_input() {
+        Some(pad::LastInput::KeyboardMouse) => true,
+        Some(pad::LastInput::Pad) => xinput::connected(),
+        _ => false,
+    }
 }
 
 fn held_out() -> bool {
@@ -132,7 +181,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     unsafe {
         prompts::install(&image);
         playstation::install_hook(base, image.info().size_of_image as usize);
-        haptics::install(base);
+        haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
         vehicle::install(base);
         native_actions::install(base);
@@ -165,10 +214,37 @@ pub fn pads_now() -> pad::PadState {
     frame::pads_now()
 }
 
+/// The most recent foreground reading. Background neutral samples must
+/// never release a held button for F10's edge detector.
+pub fn menu_pad() -> Option<pad::PadState> {
+    frame::focused_pad()
+}
+
+fn vehicle_camera(seat: vehicle::Seat) -> bool {
+    !matches!(seat, vehicle::Seat::None | vehicle::Seat::DronePilot)
+}
+
+#[test]
+fn vehicles_only_view_excludes_drone_and_on_foot() {
+    use vehicle::Seat::*;
+    for seat in [None, DronePilot] {
+        assert!(!vehicle_camera(seat));
+    }
+    for seat in [Driver, BoatDriver, AircraftPilot, Passenger] {
+        assert!(vehicle_camera(seat));
+    }
+}
+
+/// Called on the camera thread for the vehicles-only view. The controller
+/// route also works without keyboard hooks and never requires Frame Warp.
+pub fn vehicle_view() -> bool {
+    vehicle_camera(vehicle::controller_seat())
+}
+
 /// The local player's vehicle state at the last gameplay input sample, safe
 /// to read from the render thread when Frame Warp tracking is registered.
 pub fn in_vehicle() -> bool {
-    frame::in_vehicle()
+    WARP_TRACKING.load(Ordering::Acquire) && frame::in_vehicle()
 }
 
 /// How long ago the player last did something in the game's window with a pad, a key or the mouse, in a panel of ours too; `None`: nothing yet. What a script of inputs or a scene presses is nobody's hand.

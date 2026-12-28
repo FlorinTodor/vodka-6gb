@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! The game's window (docs/PC_SYSTEM.md, "The window"): an ordinary one, or one that covers the screen it is on.
 //!
@@ -188,12 +190,16 @@ fn refit(window: HWND) {
     }
 }
 
+fn fullscreen_area(outer: &RECT, picture: [i32; 2], stretch: bool) -> RECT {
+    if stretch { *outer } else { fullscreen_client(outer, picture) }
+}
+
 fn fullscreen_frame(window: HWND, message: u32, lparam: LPARAM, picture: [i32; 2]) -> Option<LRESULT> {
     match message {
         WM_NCCALCSIZE if lparam != 0 => {
             // SAFETY: Windows supplies a RECT, or NCCALCSIZE_PARAMS with the proposed RECT first.
             let area = unsafe { &mut *(lparam as *mut RECT) };
-            *area = fullscreen_client(area, picture);
+            *area = fullscreen_area(area, picture, crate::ultrawide::stretch());
             Some(0)
         }
         WM_NCPAINT => {
@@ -462,6 +468,22 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
     if whole && let Some(answer) = fullscreen_frame(window, message, lparam, picture()) {
         return Some(answer);
     }
+    if crate::panels::open() {
+        match message {
+            WM_KILLFOCUS | WM_CANCELMODE => crate::panels::suspend(),
+            WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
+                // SAFETY: shared system cursor, on the thread owning the client area.
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                return Some(1);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL
+                if !hustler_input::mnk::capturing_rebind() => {
+                crate::panels::pointer::window_message(window, message, wparam, lparam);
+                return Some(0);
+            }
+            _ => {}
+        }
+    }
     if crate::panels::message(message, wparam, lparam) {
         return Some(0);
     }
@@ -511,6 +533,15 @@ pub(crate) fn handle() -> Option<usize> {
 pub(crate) fn lives(window: usize) -> bool {
     // SAFETY: Windows takes any number for a window.
     unsafe { IsWindow(window as HWND) != 0 }
+}
+
+/// A minimized window can keep its old client rectangle. Neither that
+/// rectangle nor a temporarily empty client can show interpolated pictures.
+pub(crate) fn drawable(window: usize) -> bool {
+    let window = window as HWND;
+    let mut client = RECT::default();
+    // SAFETY: Windows checks the handle and writes into our rectangle.
+    !is_small(window) && unsafe { GetClientRect(window, &mut client) != 0 } && size(&client).into_iter().all(|n| n > 0)
 }
 
 /// It shows pictures of this size from here on.
@@ -576,6 +607,55 @@ mod tests {
         assert_eq!(of(rect(0, 0, 1920, 1080), picture), [0, 0, 1920, 1080]);
         assert_eq!(of(rect(0, 0, 1366, 768), picture), [0, 0, 1366, 768]);
         assert_eq!(of(rect(0, 0, 3440, 1440), [0, 0]), [0, 0, 3440, 1440]);
+    }
+
+    #[test]
+    fn matching_presets_use_the_entire_client_including_wide_monitors() {
+        use larp_game::settings::{RESOLUTIONS, size_of};
+        for preset in RESOLUTIONS {
+            let (width, height) = size_of(preset.value);
+            let (w, h) = (width as i32, height as i32);
+            let screen = rect(-w, 0, 0, h);
+            let client = fullscreen_client(&screen, [w, h]);
+            assert_eq!([client.left, client.top, client.right, client.bottom], [-w, 0, 0, h], "{}", preset.text);
+        }
+        let wide = fullscreen_client(&rect(0, 0, 5120, 1440), [3840, 1080]);
+        assert_eq!(size(&wide), [5120, 1440]);
+        let normal = fullscreen_client(&rect(0, 0, 1920, 1080), [5120, 1440]);
+        assert_eq!([normal.left, normal.top, normal.right, normal.bottom], [0, 270, 1920, 810]);
+    }
+
+    #[test]
+    fn only_explicit_stretch_fills_a_different_shape() {
+        let monitor = rect(-1920, 0, 0, 1080);
+        let bounds = |stretch| {
+            let area = fullscreen_area(&monitor, [5120, 1440], stretch);
+            [area.left, area.top, area.right, area.bottom]
+        };
+        assert_eq!(bounds(false), [-1920, 270, 0, 810]);
+        assert_eq!(bounds(true), [-1920, 0, 0, 1080]);
+    }
+
+    #[test]
+    fn interpolation_requires_a_nonempty_unminimized_client() {
+        use windows_sys::w;
+        for (style, width, height, expected) in [
+            (WS_POPUP, 640, 480, true),
+            (WS_POPUP, 0, 480, false),
+            (WS_POPUP, 640, 0, false),
+            (WS_POPUP | WS_MINIMIZE, 640, 480, false),
+        ] {
+            // SAFETY: a hidden system control created and destroyed on this thread.
+            let drawable_now = unsafe {
+                let null = std::ptr::null_mut();
+                let window = CreateWindowExW(0, w!("STATIC"), w!(""), style, 0, 0, width, height, null, null, null, null);
+                assert!(!window.is_null());
+                let result = drawable(window as usize);
+                DestroyWindow(window);
+                result
+            };
+            assert_eq!(drawable_now, expected, "style {style:x}, {width} by {height}");
+        }
     }
 
     #[test]

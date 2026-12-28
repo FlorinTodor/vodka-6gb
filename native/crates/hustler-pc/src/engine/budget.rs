@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 //! The block of memory the engine cuts its back buffers from.
 //!
 //! It asks for one block, as large as a number it has for each kind of console says, cuts every back buffer out of it, and stops the program unless
@@ -31,7 +33,7 @@ fn bytes(width: u32, height: u32, ui: Option<(u32, u32)>) -> Option<u32> {
 /// The program of this build is mapped at `base` and has not made its back buffers yet. (That happens once, after its first settings.)
 pub unsafe fn fit(base: usize, width: u32, height: u32) -> Result<(), String> {
     let sites = super::known(super::places()?.capacities.as_ref(), "the back buffers' block")?.backbuffer_budget;
-    let ui = crate::mods::ultrawide_target().filter(|t| t.output == (width, height)).map(|t| t.ui);
+    let ui = crate::ultrawide::ultrawide_target().filter(|t| t.output == (width, height)).map(|t| t.ui);
     let bytes = bytes(width, height, ui).ok_or_else(|| format!("no back buffers for an output of {width}x{height}"))?;
     for (rva, opcode, stock) in sites {
         let code = |n: u32| {
@@ -43,7 +45,7 @@ pub unsafe fn fit(base: usize, width: u32, height: u32) -> Result<(), String> {
         unsafe { super::change(base, rva, &code(stock), &code(bytes), "the back buffers' block") }?;
     }
     if let Some(ui) = ui {
-        crate::mods::approve_ui_plane(ui);
+        crate::ultrawide::approve_ui_plane(ui);
     }
     tracing::info!("the engine: {} MiB for the back buffers of an output of {width}x{height}", bytes >> 20);
     Ok(())

@@ -1,3 +1,22 @@
+// VODKA Continued, 2026-12-28. Expose the game's sync interval from Normal (ce75e9b6).
+// VODKA Continued, 2026-12-28. Include skuzadev's 25% and 75% colour filter steps (ce38f2db).
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
+// VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
+// VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
+// VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -57,12 +76,14 @@ pub enum Target {
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     RayReconstructionPreset,
+    RawReflections,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
     /// The size its model works at, each side as a part of the picture's
-    /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75 or 0.5.
+    /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75, 0.5 or 0.25.
     NeuralRenderingScale,
+    NeuralTuning(crate::normal::Target),
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -118,14 +139,20 @@ pub enum Target {
     PanelScale,
     AnisotropicFiltering,
     FullReflections,
+    ShadowSmoothing,
     RainFix,
     PanelPosition,
     StickSensitivity(Stick),
     StickCurve(Stick),
     EdgeButton(EdgeButton),
     Touch(TouchOption),
+    DualSense(crate::normal::ControllerOption),
     MenuScale,
     OverlayOpacity,
+    /// Separate overrides adapted from Sinkleberg #455. Both follow the shared
+    /// opacity until an explicit choice is saved.
+    MenuOpacity,
+    PanelOpacity,
     /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
@@ -172,11 +199,12 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("auto"),
-            Target::UpscalerScale => Some("quality"),
+            Target::UpscalerScale => None, // F10 and the renderer use the launch console and optional host override.
             Target::Sharpening => Some("0.2"),
-            Target::RayReconstruction => Some("off"),
+            Target::RayReconstruction | Target::RawReflections => Some("off"),
             Target::RayReconstructionPreset => Some("auto"),
             Target::NeuralRendering => Some("off"),
+            Target::NeuralTuning(target) => target.layer_default(),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
@@ -184,7 +212,7 @@ impl Target {
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("Auto: DLSS, FSR, then XeSS"),
+            Target::FrameGenerator => Some("auto"),
             Target::TextureDetail => Some("full"),
             Target::TextureSharpness => Some("sharp"),
             Target::TextureBias => Some("off"),
@@ -196,6 +224,7 @@ impl Target {
             Target::Exposure => Some("0"),
             Target::DisplayMode => Some("borderless"),
             Target::FramePacing => Some("on"),
+            Target::ShadowSmoothing => Some("on"),
             Target::HdrPaperWhite => Some("150"),
             Target::VSync | Target::Hdr | Target::PerfOverlay | Target::EdgeButton(_) => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
@@ -204,10 +233,9 @@ impl Target {
             Target::AnisotropicFiltering => Some("16x"),
             Target::FullReflections => Some("off"),
             Target::RainFix => Some("launcher"),
-            Target::PanelSide => Some("right"),
-            // Direct native launches retain their original geometry and coverage.
-            // Desktop Play supplies the launcher's defaults instead.
-            Target::PanelPosition => Some("top-right"),
+            Target::PanelSide => Some("left"),
+            Target::PanelPosition => Some("top-left"),
+            Target::DualSense(key) => crate::normal::Target::Controller(key).layer_default(),
             Target::Touch(key) => Some(match key {
                 TouchOption::Touchpad => "map and swipes",
                 TouchOption::TouchSpeed => "5",
@@ -221,7 +249,8 @@ impl Target {
             Target::StickSensitivity(_) => Some("100%"),
             Target::StickCurve(_) => Some("linear"),
             Target::MenuScale => Some("100%"),
-            Target::OverlayOpacity => Some("94%"),
+            Target::OverlayOpacity => Some("80%"),
+            Target::MenuOpacity | Target::PanelOpacity => None,
             Target::VramLimit => Some("off"),
         }
     }
@@ -241,8 +270,10 @@ impl Target {
             | Target::Sharpener
             | Target::RayReconstruction
             | Target::RayReconstructionPreset
+            | Target::RawReflections
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralTuning(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -263,6 +294,7 @@ impl Target {
             | Target::PanelScale
             | Target::AnisotropicFiltering
             | Target::FullReflections
+            | Target::ShadowSmoothing
             | Target::RainFix
             | Target::PerfOverlay
             | Target::PerfAlerts
@@ -271,9 +303,12 @@ impl Target {
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::EdgeButton(_)
+            | Target::DualSense(_)
             | Target::Touch(_)
             | Target::MenuScale
             | Target::OverlayOpacity
+            | Target::MenuOpacity
+            | Target::PanelOpacity
             | Target::PanelSide | Target::VramLimit => false,
         }
     }
@@ -311,9 +346,15 @@ pub const AUTO_RATE: f64 = -1.0;
 pub const MIP_BIAS_AUTO: f64 = -100.0;
 pub const MIP_BIAS_AUTO_SOFT: f64 = -101.0;
 
+/// The NVIDIA default is a zero hint in NGX. The file's zero already means Auto.
+pub const RR_NVIDIA_DEFAULT: f64 = -1.0;
+
 const FRAME_RATES: &[Choice] = &[
     c("auto", AUTO_RATE),
+    // Only the named choice opts in. Old numeric zeroes must not remove a cap.
+    c("sync", 0.0),
     c("20", 20.0),
+    c("25", 25.0),
     c("30", 30.0),
     c("40", 40.0),
     c("60", 60.0),
@@ -441,11 +482,7 @@ pub enum Page {
 /// One value offered: its text in the file and the menu, and the number
 /// stored (as the field's kind; for one of the layer's own options, as its
 /// [`Target`] says).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Choice {
-    pub text: &'static str,
-    pub value: f64,
-}
+pub use crate::normal::Choice;
 
 /// One option: of the file and the menu, or given at the launch alone
 /// ([`Setting::at_launch`]).
@@ -484,13 +521,16 @@ impl Setting {
         };
         self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
             let number = value.parse::<f64>().ok()?;
+            if self.key == "frame_rate" && number.abs() < 1e-4 {
+                return None;
+            }
             self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
         })
     }
 
     /// Parsed and preserved in settings.ini, never listed by either settings UI.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp | Target::FrameWarpReach | Target::RayReconstructionPreset)
+        matches!(self.target, Target::RayReconstructionPreset)
     }
 
 
@@ -571,10 +611,6 @@ const OVERLAY_OPACITIES: &[Choice] = &[
     c("100%", 1.0),
 ];
 
-const MENU_SCALES: &[Choice] = &[
-    c("75%", 0.75), c("80%", 0.80), c("85%", 0.85), c("90%", 0.90), c("95%", 0.95),
-    c("100%", 1.0), c("105%", 1.05), c("110%", 1.10), c("115%", 1.15),
-];
 const PANEL_SCALES: &[Choice] = &[
     c("50%", 0.50),
     c("75%", 0.75),
@@ -660,12 +696,68 @@ const fn untested(
     Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
+/// Preserve the Normal tuning defaults, values, units and order used by the shared controls.
+macro_rules! neural {
+    ($target:ident) => {const {
+        let mut i = 0;
+        loop {
+            let def = &crate::normal::SETTINGS[i];
+            if matches!(def.target, crate::normal::Target::$target) {
+                break Setting {
+                    key: def.key, page: Page::Picture, label: def.label, about: def.about,
+                    target: Target::NeuralTuning(def.target), choices: def.choices, when: When::Now, env: def.env,
+                };
+            }
+            i += 1;
+        }
+    }};
+}
+
+/// The HDR calibrations occupy the same U32 fields in the graphics block on both hosts.
+/// Import the exact range from Normal and fail the build if the layout ever changes.
+const fn hdr_field(offset: usize) -> Setting {
+    let mut i = 0;
+    while i < crate::normal::SETTINGS.len() {
+        let def = &crate::normal::SETTINGS[i];
+        if let crate::normal::Target::Field { at, kind: crate::normal::Kind::U32 } = def.target
+            && at == offset && matches!(def.when, crate::normal::When::Now)
+        {
+            return Setting {
+                key: def.key, page: Page::Picture, label: def.label, about: def.about,
+                target: Target::Field { at, kind: Kind::U32 }, choices: def.choices, when: When::Now, env: def.env,
+            };
+        }
+        i += 1;
+    }
+    panic!("missing HDR field")
+}
+
+/// Take controller choices and their text from the same version as Normal.
+/// Native still dispatches through its own input worker.
+const fn dualsense(option: crate::normal::ControllerOption) -> Setting {
+    let mut i = 0;
+    while i < crate::normal::SETTINGS.len() {
+        let def = &crate::normal::SETTINGS[i];
+        if let crate::normal::Target::Controller(key) = def.target
+            && key as usize == option as usize
+        {
+            return Setting {
+                key: def.key, page: Page::Controller, label: def.label, about: def.about,
+                target: Target::DualSense(option), choices: def.choices, when: When::Now, env: def.env,
+            };
+        }
+        i += 1;
+    }
+    panic!("missing controller definition")
+}
+
+pub use crate::normal::{ControllerOption, HAPTICS_BOOSTS, RESOLUTIONS};
+
 /// Every option: those of the file and the menu in their order there, and
 /// the one given at the launch alone. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
-/// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields of the engine.
+/// resolutions, refresh rate, the window, triple buffering).
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -678,37 +770,12 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. For unlisted sizes
-        // the runtime starts `larp-ultrawide`'s any-resolution
+        // buffers again for a changed size. For unlisted sizes,
+        // the Native host starts `larp-ultrawide`'s any-resolution
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
-        choices: &[
-            c("5120x2160", size(5120, 2160)),
-            c("5120x1440", size(5120, 1440)),
-            c("3840x2400", size(3840, 2400)),
-            c("3840x2160", size(3840, 2160)),
-            c("3840x1600", size(3840, 1600)),
-            c("3840x1080", size(3840, 1080)),
-            c("3440x1440", size(3440, 1440)),
-            c("2880x1920", size(2880, 1920)),
-            c("2880x1800", size(2880, 1800)),
-            c("2560x1600", size(2560, 1600)),
-            c("2560x1440", size(2560, 1440)),
-            c("2560x1080", size(2560, 1080)),
-            c("2160x1440", size(2160, 1440)),
-            c("1920x1200", size(1920, 1200)),
-            c("1920x1080", size(1920, 1080)),
-            c("1680x1050", size(1680, 1050)),
-            c("1664x936", size(1664, 936)),
-            c("1600x1200", size(1600, 1200)),
-            c("1600x900", size(1600, 900)),
-            c("1440x1080", size(1440, 1080)),
-            c("1440x900", size(1440, 900)),
-            c("1280x960", size(1280, 960)),
-            c("1280x800", size(1280, 800)),
-            c("1280x720", size(1280, 720)),
-        ],
+        choices: RESOLUTIONS,
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),
     },
@@ -753,6 +820,9 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_HDR"),
     },
+    hdr_field(0x484),
+    hdr_field(0x488),
+    hdr_field(0x474),
     Setting {
         key: "hdr_paper_white",
         page: Page::Picture,
@@ -767,7 +837,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the game aims for. Auto: as many as the screen shows, held just below that so a screen of variable refresh stays in its range.",
+        about: "Frames per second. Auto stays just below the screen's refresh rate. Sync uses the game's Sync interval.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply.
@@ -850,11 +920,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "ray_reconstruction_preset",
         page: Page::Picture,
         label: "Ray Reconstruction preset",
-        about: "DLSS Ray Reconstruction model hint. Auto selects D.",
+        about: "DLSS Ray Reconstruction model hint. Auto selects D. Select nvidia to let NVIDIA choose.",
         target: Target::RayReconstructionPreset,
-        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0)],
+        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0), c("nvidia", RR_NVIDIA_DEFAULT)],
         when: When::Start("the preset is chosen at DLSS initialization"),
         env: Some("LARP_RR_PRESET"),
+    },
+    Setting {
+        key: "raw_reflections",
+        page: Page::Picture,
+        label: "Raw reflections",
+        about: "The game passes unfiltered reflections to DLSS Ray Reconstruction. Both stay on until the game can safely resume filtering.",
+        target: Target::RawReflections,
+        choices: SWITCH,
+        when: When::Start("the title is patched for it at the start"),
+        env: Some("LARP_RR_RAW"),
     },
     Setting {
         key: "neural_rendering",
@@ -872,17 +952,25 @@ pub const SETTINGS: &[Setting] = &[
         label: "Neural Rendering resolution",
         about: "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
         target: Target::NeuralRenderingScale,
-        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5)],
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
         when: When::Now,
         env: None,
     },
+    neural!(NeuralRenderingPasses),
+    neural!(NeuralRenderingStyle),
+    neural!(NeuralRenderingStrength),
+    neural!(NeuralRenderingDetail),
+    neural!(NeuralRenderingLocalTone),
+    neural!(NeuralRenderingSkinDetail),
+    neural!(NeuralRenderingAutoMask),
+    neural!(NeuralRenderingPreset),
     Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Show extra pictures between frames. DLSS needs DLSS upscaling. FSR and XeSS work with any of the three upscalers.",
+        about: "Show extra pictures between frames. DLSS needs DLSS upscaling. FSR and XeSS work with any of the three upscalers. DLSS 5x and 6x require a compatible RTX 50 runtime. Other providers keep their own limits.",
         target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
+        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATION"),
     },
@@ -892,7 +980,8 @@ pub const SETTINGS: &[Setting] = &[
         label: "Frame generator",
         about: "FSR shows 2x. XeSS shows up to 4x on supported cards. Restart to switch between the Streamline and XeSS swap chains.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        // Keep the existing provider indices. Auto overrides a desktop provider.
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("auto", 0.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },
@@ -923,7 +1012,7 @@ pub const SETTINGS: &[Setting] = &[
         about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
         target: Target::FrameWarp,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("the input and renderer hooks are installed at startup"),
+        when: When::Now,
         env: None,
     },
     Setting {
@@ -935,6 +1024,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
         when: When::Now,
         env: Some("LARP_ANISO"),
+    },
+    Setting {
+        key: "shadow_smoothing",
+        page: Page::Picture,
+        label: "Smooth lamp shadows",
+        about: "Soften ray-traced lamp shadows on Medium or higher. Costs some GPU time.",
+        target: Target::ShadowSmoothing,
+        choices: SWITCH,
+        when: When::Start("the filter program is chosen once, at start"),
+        env: Some("LARP_SHADOW_SMOOTHING"),
     },
     Setting {
         key: "full_reflections",
@@ -1004,9 +1103,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "Switches to the character's view on foot and while driving. F7 toggles it by default. Game build 1.0.2.1 only.",
+        about: "Switches to the character's view everywhere or only in vehicles. F7 toggles your last choice by default. Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("on", 1.0), c("vehicles", 2.0)],
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
     },
@@ -1076,11 +1175,13 @@ pub const SETTINGS: &[Setting] = &[
             c("0%", 0.0),
             c("10%", 10.0),
             c("20%", 20.0),
+            c("25%", 25.0),
             c("30%", 30.0),
             c("40%", 40.0),
             c("50%", 50.0),
             c("60%", 60.0),
             c("70%", 70.0),
+            c("75%", 75.0),
             c("80%", 80.0),
             c("90%", 90.0),
             c("100%", 100.0),
@@ -1232,7 +1333,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        about: "Display refreshes per frame when Frame rate limit is set to Sync. V-Sync is separate.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
@@ -1333,22 +1434,61 @@ pub const SETTINGS: &[Setting] = &[
         key: "overlay_opacity",
         page: Page::Picture,
         label: "Overlay opacity",
-        about: "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.",
+        about: "Sets the background for notices and both panels. Menu and performance opacity can override it. Text stays solid.",
         target: Target::OverlayOpacity,
         choices: OVERLAY_OPACITIES,
         when: When::Now,
         env: Some("LARP_OVERLAY_OPACITY"),
     },
     Setting {
-        key: "menu_scale",
+        key: "menu_opacity",
         page: Page::Picture,
-        label: "Settings menu size",
-        about: "Resize this menu and its text. The menu stays centered.",
-        target: Target::MenuScale,
-        choices: MENU_SCALES,
+        label: "Menu opacity",
+        about: "Background opacity of the F10 settings menu. Reset to follow Overlay opacity.",
+        target: Target::MenuOpacity,
+        choices: OVERLAY_OPACITIES,
         when: When::Now,
-        env: Some("LARP_MENU_SCALE"),
+        env: Some("LARP_MENU_OPACITY"),
     },
+    Setting {
+        key: "panel_opacity",
+        page: Page::Picture,
+        label: "Performance overlay opacity",
+        about: "Background opacity of the F9 performance overlay. Reset to follow Overlay opacity.",
+        target: Target::PanelOpacity,
+        choices: OVERLAY_OPACITIES,
+        when: When::Now,
+        env: Some("LARP_PANEL_OPACITY"),
+    },
+    Setting {
+        key: crate::normal::MENU_SCALE.key,
+        page: Page::Picture,
+        label: crate::normal::MENU_SCALE.label,
+        about: crate::normal::MENU_SCALE.about,
+        target: Target::MenuScale,
+        choices: crate::normal::MENU_SCALE.choices,
+        when: When::Now,
+        env: crate::normal::MENU_SCALE.env,
+    },
+    dualsense(ControllerOption::Connection),
+    dualsense(ControllerOption::VibrationStrength),
+    dualsense(ControllerOption::HapticsBoost),
+    dualsense(ControllerOption::TriggerStrength),
+    dualsense(ControllerOption::AimTrigger),
+    dualsense(ControllerOption::ShootTrigger),
+    dualsense(ControllerOption::BrakeTrigger),
+    dualsense(ControllerOption::GasTrigger),
+    dualsense(ControllerOption::AlwaysOnStiffness),
+    dualsense(ControllerOption::Speaker),
+    dualsense(ControllerOption::SpeakerVolume),
+    dualsense(ControllerOption::MuteButton),
+    dualsense(ControllerOption::PhoneSpeaker),
+    dualsense(ControllerOption::CopScanner),
+    dualsense(ControllerOption::LightBar),
+    dualsense(ControllerOption::LightBarColor),
+    dualsense(ControllerOption::JasonLightBar),
+    dualsense(ControllerOption::LuciaLightBar),
+    dualsense(ControllerOption::WantedStars),
     Setting {
         key: "controller_touchpad",
         page: Page::Controller,
@@ -1640,6 +1780,28 @@ pub const SETTINGS: &[Setting] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_first_person_modes_match_normal() {
+        let native = super::SETTINGS.iter().find(|d| d.key == "first_person").unwrap();
+        let normal = crate::normal::SETTINGS.iter().find(|d| d.key == native.key).unwrap();
+        assert_eq!(native.choices, normal.choices);
+        assert_eq!(native.target.layer_default(), Some("off"));
+        assert_eq!(native.choice_index("vehicles"), Some(2));
+        assert_eq!(native.choice_index("2"), Some(2));
+    }
+
+    #[test]
+    fn f10_scale_is_the_shared_host_setting() {
+        let normal = &crate::normal::MENU_SCALE;
+        let native = super::SETTINGS.iter().find(|s| s.key == normal.key).unwrap();
+        assert_eq!((native.label, native.about, native.choices, native.env), (normal.label, normal.about, normal.choices, normal.env));
+        assert_eq!(native.target, super::Target::MenuScale);
+        assert_eq!(native.target.layer_default(), normal.layer_default());
+        assert_eq!(native.when, super::When::Now);
+        assert_eq!(native.choices.len(), 9);
+        assert!(!crate::normal::SETTINGS.iter().any(|s| s.key == normal.key));
+    }
+
     use super::*;
 
     fn lines(text: &str, width: usize) -> usize {
@@ -1702,6 +1864,7 @@ mod tests {
     #[test]
     fn native_mode_and_series_s_help_fit_the_menu() {
         let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
+        assert_eq!(mode.target.layer_default(), None);
         assert!(lines(mode.about, 74) <= 2);
         for size in ["1920x1080", "2560x1440"] {
             assert!(mode.about.contains(size));
@@ -1751,6 +1914,28 @@ mod tests {
     }
 
     #[test]
+    fn hdr_calibration_keeps_the_normal_fields_and_every_choice() {
+        for (key, offset, count) in [
+            ("hdr_peak_brightness", 0x484, 20),
+            ("hdr_black_level", 0x488, 21),
+            ("hdr_brightness", 0x474, 21),
+        ] {
+            let native = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let normal = crate::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert_eq!(native.target, Target::Field { at: offset, kind: Kind::U32 });
+            assert_eq!((native.page, native.when), (Page::Picture, When::Now));
+            assert!(native.target.in_block() && !native.at_launch() && !native.ini_only());
+            assert_eq!((native.label, native.about, native.env), (normal.label, normal.about, normal.env));
+            assert_eq!(native.choices.len(), count);
+            assert_eq!(native.choices.len(), normal.choices.len());
+            for (i, choice) in normal.choices.iter().enumerate() {
+                assert_eq!(native.choice_index(choice.text), Some(i));
+                assert_eq!(native.choices[i].value, choice.value);
+            }
+        }
+    }
+
+    #[test]
     fn appearance_choices_are_live_and_never_touch_the_engine_block() {
         for (key, count, first, last) in [
             ("panel_position", 6, "top-left", "bottom-center"),
@@ -1786,7 +1971,12 @@ mod tests {
         let def = &SETTINGS[at("panel_side")];
         assert_eq!(def.page, Page::Picture);
         assert_eq!(def.target, Target::PanelSide);
-        assert_eq!(def.target.layer_default(), Some("right"));
+        assert_eq!(def.target.layer_default(), Some("left"));
+        for (key, expected) in [("panel_position", "top-left"), ("overlay_opacity", "80%")] {
+            let def = &SETTINGS[at(key)];
+            assert_eq!(def.target.layer_default(), Some(expected));
+            assert!(def.choices.iter().any(|choice| choice.text == expected));
+        }
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert_eq!(def.when, When::Now);
         assert_eq!(def.env, Some("LARP_HUD_SIDE"));
@@ -1827,6 +2017,18 @@ mod tests {
         let panel = SETTINGS.iter().find(|s| s.key == "panel_key").unwrap();
         for (alias, vk) in [("PgUp", 0x21), ("Page Down", 0x22), ("Ins", 0x2d), ("PrtSc", 0x2c), ("ScrLk", 0x91), ("None", 0)] {
             assert_eq!(panel.choices[panel.choice_index(alias).unwrap()].value as u8, vk);
+        }
+    }
+
+    #[test]
+    fn normal_frame_caps_and_their_default_are_native_choices() {
+        let normal = crate::normal::SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let native = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        assert_eq!(normal.layer_default().unwrap().parse::<u32>().unwrap(), crate::normal::DEFAULT_FRAME_RATE);
+        assert_eq!(native.env, normal.env);
+        for choice in normal.choices {
+            let index = native.choice_index(choice.text).unwrap();
+            assert_eq!(native.choices[index].value, choice.value);
         }
     }
 

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 //! What the game costs the PC: how busy its processor and its graphics card are, and the memory of both.
 use std::time::{Duration, Instant};
@@ -75,6 +76,12 @@ fn threads_of(mut all: &[u8], me: u32) -> Vec<Thread> {
     Vec::new()
 }
 
+fn next_room(current: usize, required: u32) -> Option<usize> {
+    const LIMIT: usize = 32 << 20;
+    let next = current.saturating_mul(2).max((required as usize).saturating_add(64 << 10)).min(LIMIT);
+    (next > current && next >= required as usize).then_some(next)
+}
+
 fn threads() -> Vec<Thread> {
     #[link(name = "ntdll", kind = "raw-dylib")]
     unsafe extern "system" {
@@ -89,7 +96,10 @@ fn threads() -> Vec<Thread> {
         let said = unsafe { NtQuerySystemInformation(OF_PROGRAMS, room.as_mut_ptr().cast(), room.len() as u32, &mut had) };
         match said {
             0.. => return threads_of(&room[..(had as usize).min(room.len())], std::process::id()),
-            TOO_SHORT => room.resize((had as usize + (64 << 10)).clamp(room.len() * 2, 32 << 20), 0),
+            TOO_SHORT => {
+                let Some(next) = next_room(room.len(), had) else { break };
+                room.resize(next, 0);
+            }
             _ => break,
         }
     }
@@ -129,7 +139,7 @@ impl Load {
         figures.thread = self.busiest;
         figures.memory = memory();
         figures.card = render::card_busy();
-        figures.card_memory = render::card_memory_used();
+        figures.card_memory = render::card::hud_memory();
         figures.shared = render::shared_memory_used();
         figures.pipelines = render::pipeline_progress();
     }
@@ -166,7 +176,7 @@ struct Longer {
 }
 
 /// The game's memory (what is its alone and in the PC's memory, as the task manager and the normal renderer count it), and what the PC has.
-fn memory() -> Option<[u64; 2]> {
+fn memory() -> Option<[u64; 3]> {
     let mut game = Longer::default();
     // SAFETY: questions about this process and the system; both structures say how large they are.
     unsafe {
@@ -181,13 +191,22 @@ fn memory() -> Option<[u64; 2]> {
         }
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut all) != 0).then_some([if game.here != 0 { game.here } else { game.counters.PrivateUsage } as u64, all.ullTotalPhys])
+        (GlobalMemoryStatusEx(&mut all) != 0).then_some([if game.here != 0 { game.here } else { game.counters.PrivateUsage } as u64, all.ullAvailPhys, all.ullTotalPhys])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_thread_snapshot_stops_at_the_limit() {
+        assert_eq!(next_room(512 << 10, 0), Some(1 << 20));
+        assert_eq!(next_room(17 << 20, 18 << 20), Some(32 << 20));
+        assert_eq!(next_room(17 << 20, 33 << 20), None);
+        assert_eq!(next_room(32 << 20, 32 << 20), None);
+        assert_eq!(next_room(32 << 20, u32::MAX), None);
+    }
 
     #[test]
     fn a_processor_is_busy_with_what_is_not_idle() {
@@ -201,7 +220,8 @@ mod tests {
 
     #[test]
     fn this_program_has_memory_and_takes_time() {
-        let [game, all] = memory().unwrap();
+        let [game, free, all] = memory().unwrap();
+        assert!(free <= all);
         assert!(game > 1 << 20 && all > game, "{game} {all}");
         let (mut load, mut figures, t) = (Load::default(), Figures::default(), Instant::now());
         load.fill(&mut figures, t);

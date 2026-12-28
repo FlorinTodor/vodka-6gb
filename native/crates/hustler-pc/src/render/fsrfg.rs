@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Manual FSR frame interpolation, following larp-gpu's fsrfg.rs (GPL-3.0).
 //! No replacement swap chain. The present thread owns all SDK calls.
@@ -138,9 +139,13 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static FAILED: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn failed() -> bool {
+    FAILED.load(Relaxed)
+}
+
 pub(super) fn there() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
-    !FAILED.load(Relaxed) && *INSTALLED.get_or_init(|| upscale::folder("fsr", &FILES).is_some())
+    !failed() && *INSTALLED.get_or_init(|| upscale::folder("fsr", &FILES).is_some())
 }
 
 fn load() -> Result<Api, String> {
@@ -348,6 +353,12 @@ pub(super) struct Generator {
 }
 
 impl Generator {
+    // A successful first dispatch primes the context but only the next
+    // continuous pair produces two presents.
+    pub(super) fn accepted(&self) -> bool {
+        self.primed
+    }
+
     pub(super) fn reset(&mut self) {
         self.primed = false;
     }

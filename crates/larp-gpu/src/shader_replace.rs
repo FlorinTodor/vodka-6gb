@@ -1893,7 +1893,8 @@ mod tests {
     fn smooth_lamp_shadows_stand_for_the_bundled_filter_only() {
         // The compiled file belongs to this source. Compile it again after a change (shaders/smooth/README.md).
         let source = include_str!("../../../shaders/smooth/b1eb5db361c10621.compute.hlsl").replace("\r\n", "\n");
-        assert_eq!(source.len(), 22483);
+        // VODKA Continued, 2026-12-28. The Native packed-atlas branch leaves Normal's DXIL unchanged.
+        assert_eq!(source.len(), 22785);
         assert_eq!(super::SMOOTH_LAMP_SHADOWS.len(), 7612);
 
         let bundled = |digest: [u8; 16]| {

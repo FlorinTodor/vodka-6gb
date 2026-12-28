@@ -69,14 +69,88 @@ Most options are fields of the engine's own settings, for which the console's ve
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, and the four effects of the screen that the engine has no setting
 for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
-(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. The rest belong to things this program does not have yet,
-such as the high range. The log names those that are set.
+(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs NVIDIA support through Streamline or NVAPI.
+HDR10 needs a compatible display with Windows HDR enabled.
+
+**Play native** reads **Frame generation** and **Frame generation type** from the active desktop profile at launch.
+In **F10 > Graphics > Smoothness and response**, select Off to stop generation or Auto to let Native choose the
+provider. Both choices override desktop preferences. Reset either row to inherit that preference again.
+In Native's settings.ini, use frame_generator = auto for Auto and default to inherit the desktop choice.
+The type row appears when generation is enabled. Restart to switch between XeSS and Streamline.
+Saved 5x and 6x requests still require compatible DLSS hardware and runtime support.
+
+In **F10 > Graphics > Smoothness and response**, you can save NVIDIA Reflex (Off, On or Boost) and AMD Anti-Lag 2
+(Off or On) even when the current GPU cannot run them. With **Play native**, Reset restores the choice from the desktop profile used at launch.
+A saved Native choice takes priority. With no saved choice, Reflex defaults to On and Anti-Lag 2 to Off.
+The notice reports missing support, pending changes and mode refusals. DLSS frame generation requires at least
+Reflex On. Native pauses Reflex while XeSS owns presentation, even if generation is temporarily Off.
+To opt in to running both pacers, set `LARP_REFLEX_WITH_XEFG=1` before starting the desktop or standalone
+launcher with NVIDIA support. Only the exact value `1` enables this override. XeSS keeps its swap chain
+and XeLL pacing. Streamline can supply Reflex and its markers without DLSS frame generation. The saved
+Reflex mode still applies, including Off. Remove the override and restart to restore the default pause.
+Anti-Lag 2 pauses during frame generation.
+Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`
+can lock the respective controls without overwriting the file.
+
+With NVIDIA support enabled, Native uses Streamline for Reflex when available. If Streamline cannot start,
+Native can use the selected NVIDIA device directly through NVAPI. F10 identifies this fallback. It supplies
+Reflex only. DLSS frame generation still requires Streamline. Turning Reflex off before the first tick avoids
+loading NVAPI for Reflex. The fallback never edits an NVIDIA application profile.
+
+For direct NVAPI, set `LARP_REFLEX_CPU_SLEEP` before launch. The default `auto` pauses the driver's low latency
+mode and sleep while sustained GPU reports show that the CPU limits the frame rate. Markers continue.
+Missing or stale measurements keep sleep enabled. Use `always` to keep the sleep or `never` to skip it.
+Frame generation that needs the sleep takes priority, and XeSS still follows the opt-in above.
+Remove the override and restart for automatic pacing.
+
+For Streamline diagnostics, set these variables before launching with NVIDIA support. Restart after changing them.
+
+- `LARP_SL_REFLEX_LIMIT` defaults to `off`. Use `base` or `1` for the title's current frame interval.
+  Use `output` to divide that interval by the multiplier DLSS frame generation accepted, rounding up to whole
+  microseconds. With other providers, `output` uses the base interval. An integer from 1000 to 200000 sets
+  a fixed interval in microseconds. All three limits require an active Reflex mode and a running title clock.
+- `LARP_SL_REFLEX_SLEEP=auto` skips the sleep call while MFG Unlocker or DLSS INT8 generates frames,
+  unless a Reflex limit is active. Use `always` to force sleep or `off` to skip it even with a limit.
+  Frame markers continue in either case.
+- `LARP_SL_REFLEX_MARKERS_OPT=1` lets the driver use those markers for optimization. This is off by default.
+
+The startup log lists saved preferences before the launcher defaults and environment overrides. The desktop section
+shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
+environment variable. The resolution line shows the resolved size and includes the request if Native
+had to choose a listed fallback. These settings are read before
+device setup. Check F10 for runtime availability.
+
+When the game uses TAAU, including after a provider fallback, use **Advanced → Render scale** (`scaling_mode`) to
+choose how much of each dimension the game draws before upscaling. The eleven ratios range from
+1/2 through 1/1. Changes take effect at a picture reset. **Default** returns to 2/3. DLSS, FSR and
+XeSS use their own **Upscaling mode**. Frame Warp capture without an external upscaler uses
+a 1× target rounded to the game grid and retains the saved TAAU preference.
+
+The Series S memory guard uses 2/3 for a saved 1/1 TAAU request. The ultrawide option
+`disable_upscaling` can fix TAAU at full resolution. An explicit `LARP_PC_SCALE` from 0.2 through
+1 still takes priority over both the file and ultrawide mode. F10 shows when the scale is fixed.
+If the game initializer differs from the supported build, Native leaves it alone and reports the
+control as unavailable. In that case, forcing `LARP_PC_SCALE` stops startup. Remove the override
+before trying again.
+
+Set **Display → Frame rate limit** to **Sync** (`frame_rate = sync`) to use **Advanced → Sync interval**
+(`sync_interval = 1` through `4`). Each game frame lasts that many display refreshes. For example, 2 on a
+120 Hz display targets 60 FPS. Native gives the game and renderer the same positive limit, rounded down
+to a whole frame per second. It assumes 60 Hz if the refresh rate is unknown. Changing display updates
+the limit. A numeric cap or Auto takes precedence
+and keeps the interval saved. Numeric zero remains invalid. **V-Sync** still controls presentation independently.
 
 `frame_rate = auto` goes by the screen the window is on, and follows it to another one or to another rate (`system/window.rs`). The engine's field
 gets the lowest of the menu's rates that is no lower than the screen's, 60 at the least: its clock moves on by one such frame at the least, so frames
 that come faster would make its time run too fast. What is shown is held just below the screen's rate, `r - r * r / 3600` (116 of 120, 138 of 144,
 224 of 240), so a screen of variable refresh stays in its range. On a screen of fixed refresh one picture is shown twice now and then; there a number
-does better. The rule is the earlier layer's (`framecap.rs`, `frame.rs`). Without the option nothing changes: the engine's own rate counts.
+does better. The rule is the earlier layer's (`framecap.rs`, `frame.rs`). With no explicit cap, both the engine and the renderer
+use 60 FPS, matching Normal. Selecting 30 restores the original title cap. The 25 FPS preset is also available.
+For separate **Play native**, an explicit rate in the active desktop profile is the default for that session.
+A Native selection takes priority, and **Default** returns to the profile value or 60 FPS. Use the desktop frame rate control
+to set this value. The launcher clears inherited `LARP_FRAME_RATE` and rejects it under **Environment variables**.
+For a direct runtime launch or a manual helper launch with `--hosted`, `LARP_FRAME_RATE` accepts
+`auto`, `sync` or a whole number from 1 to 1000 and overrides the file.
 
 **While the game runs** the player changes them in the menu (F10, `src/panels/`). Ours change by themselves. For the engine's own, the function its
 keeper of settings is asked by once a frame, whether there is anything to do (+0x4F6C90), gets a step before it: a copy of what is current with the

@@ -27,7 +27,8 @@ const { renderChoices } = await import('../src/ui.ts')
 const { highlighted, matchesTerms, searchAliases, searchTerms } = await import('../src/pages/settings/search.ts')
 const rust = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const bindings = rust('../src-tauri/src/bindings.rs')
-const title = rust('../../crates/larp-game/src/settings.rs')
+// (The settings after that are only in the game's own menu.)
+const title = rust('../../crates/larp-game/src/settings.rs').split('pub const MENU_SCALE')[0]
 const singles = JSON.parse(bindings.match(/const SINGLE_KEY_ACTIONS:[^=]+= &(\[[^;]+\]);/)[1].replace(/,\s*\]/, ']'))
 const regular = [...title.matchAll(/key: "([^"]+)"[\s\S]*?target: ([^,\n]+)[\s\S]*?when: When::(\w+)/g)]
 const raw = [...title.matchAll(/untested\("([^"]+)".*When::(\w+)/g)]
@@ -43,11 +44,15 @@ function runHandlers(context, ...names) {
 }
 
 test('Resolution fallback matches the native catalog and prefers the live definitions', () => {
-  const native = title.split('key: "resolution"')[1].split('when: When::')[0]
-  const sizes = [...native.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
+  // VODKA Continued, 2026-12-28. Both renderers use one list of presets.
+  const native = rust('../../native/crates/larp-game/src/settings.rs')
+  for (const source of [title, native]) {
+    assert.match(source.split('key: "resolution"')[1].split('when: When::')[0], /choices: RESOLUTIONS,/)
+  }
+  assert.match(native, /pub use crate::normal::(?:RESOLUTIONS;|\{[^}]*\bRESOLUTIONS\b)/)
+  const presets = title.split('pub const RESOLUTIONS:')[1].split('];')[0]
+  const sizes = [...presets.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
   assert.equal(sizes.length, 24)
-  const pc = rust('../../native/crates/larp-game/src/settings.rs').split('key: "resolution"')[1].split('when: When::')[0]
-  assert.deepEqual([...pc.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1]), sizes)
   assert.deepEqual(controls.resolutionChoices(new Map()), sizes)
   const definitions = new Map([['resolution', { choices: ['1920x1080'] }]])
   assert.deepEqual(controls.resolutionChoices(definitions), ['1920x1080'])

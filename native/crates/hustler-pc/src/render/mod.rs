@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
@@ -107,7 +108,6 @@ pub(crate) enum Unavailable {
     Scheduling,
     InitFailed,
     NotReady,
-    DlssOff,
     NoDlss,
 }
 

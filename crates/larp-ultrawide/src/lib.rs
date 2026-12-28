@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 //! Ultrawide and any-resolution support, built into VODKA.
 //!
 //! This is VI-Ultrawide v0.1.9 by outcome (<https://github.com/outcome/VI-Ultrawide>,
@@ -34,6 +36,8 @@ pub struct Started {
     pub hosted: bool,
     /// True when memory patching started. Check settle() before using the target.
     pub patching: bool,
+    /// The borderless watcher explicitly requested that the client fill the screen.
+    pub stretch: bool,
     /// The options file.
     pub ini: PathBuf,
 }
@@ -111,7 +115,8 @@ fn start_inner(
     }
     let o = resolve_options(custom, || options::options(screen()));
     let ui = patches::ui_size(&o);
-    if o.disable_upscaling != options::DisableUpscaling::Off {
+    let full_scale = o.disable_upscaling != options::DisableUpscaling::Off;
+    if native.is_none() && full_scale {
         set_env("VICTORY_RENDER_SCALE", "1");
     }
     let patching = patches::wanted(&o) && if let Some(original) = native {
@@ -123,14 +128,19 @@ fn start_inner(
             .spawn(move || patches::memory_patcher(o2))
             .is_ok()
     };
+    if native.is_some() && patching && full_scale {
+        set_env("VICTORY_RENDER_SCALE", "1");
+    }
+    let mut stretch = false;
     if o.borderless != options::Borderless::Off && (native.is_none() || o.res.is_none() || patching) {
         let (mode, res) = (o.borderless, o.res);
-        std::thread::Builder::new()
+        let running = std::thread::Builder::new()
             .name("ultrawide-window".into())
             .spawn(move || window::borderless_watcher(mode, res))
-            .ok();
+            .is_ok();
+        stretch = running && mode == options::Borderless::Stretch;
     }
-    Started { res: o.res, ui, hosted: o.hosted, patching, ini: dir.join("uw-options.ini") }
+    Started { res: o.res, ui, hosted: o.hosted, patching, stretch, ini: dir.join("uw-options.ini") }
 }
 
 /// VODKA: whether the patches [`start_at`] asked for are in the game, for

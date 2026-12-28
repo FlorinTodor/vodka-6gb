@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! The files of others that the port needs, fetched from those who make them (`MAKE.cmd`): Microsoft's Direct3D runtime,
@@ -121,7 +122,17 @@ fn sha256(data: &[u8]) -> String {
 pub fn there(bin: &Path, name: &str) -> Result<bool> {
     // The optional helpers are installed by scripts/get-runtimes.ps1. Do
     // not implicitly download, copy or load one just because it is present.
-    let files: &[Wanted] = match name {
+    let files = installed_files(name)?;
+    Ok(files.iter().all(|w| {
+        let Ok(file) = std::fs::File::open(bin.join(w.1)) else {
+            return name != "dlss-int8" && w.is_text();
+        };
+        verified(file, w.2)
+    }))
+}
+
+fn installed_files(name: &str) -> Result<&'static [Wanted]> {
+    Ok(match name {
         "mfg" => &[
             Wanted("", "mfg/MFGUnlocker.dll", "9e2173a119684b0352f3390cd762905239ffcc23ad52b1011949700c5d1e8fa7"),
         ],
@@ -137,13 +148,7 @@ pub fn there(bin: &Path, name: &str) -> Result<bool> {
             Wanted("", "dlss-int8/THIRD_PARTY_NOTICES.txt", "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"),
         ],
         _ => package(name)?.files,
-    };
-    Ok(files.iter().all(|w| {
-        let Ok(file) = std::fs::File::open(bin.join(w.1)) else {
-            return name != "dlss-int8" && w.is_text();
-        };
-        verified(file, w.2)
-    }))
+    })
 }
 
 // The largest pinned runtime file is under 80 MiB. Limit both the initial
@@ -151,18 +156,19 @@ pub fn there(bin: &Path, name: &str) -> Result<bool> {
 const MAX_RUNTIME_BYTES: u64 = 128 << 20;
 
 fn verified(file: std::fs::File, expected: &str) -> bool {
+    verified_bytes(file, expected).is_some()
+}
+
+fn verified_bytes(file: std::fs::File, expected: &str) -> Option<Vec<u8>> {
     use std::io::Read;
-    let Ok(info) = file.metadata() else { return false };
+    let info = file.metadata().ok()?;
     if !info.is_file() || !runtime_size(info.len()) {
-        return false;
+        return None;
     }
     let mut data = Vec::new();
-    if data.try_reserve_exact(info.len() as usize + 1).is_err() {
-        return false;
-    }
-    file.take(info.len() + 1).read_to_end(&mut data).is_ok()
-        && data.len() as u64 == info.len()
-        && sha256(&data) == expected
+    data.try_reserve_exact(info.len() as usize + 1).ok()?;
+    file.take(info.len() + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 == info.len() && sha256(&data) == expected).then_some(data)
 }
 
 fn runtime_size(len: u64) -> bool {
@@ -188,7 +194,7 @@ fn stage_optional(source: &Path, bin: &Path, relative: &str, digest: &str) -> Re
 
 /// Play can add just Ray Reconstruction to an already verified generation.
 pub fn stage(source: &Path, bin: &Path, name: &str) -> Result<()> {
-    let files = if name == "dlss-rr" { &[][..] } else { package(name)?.files };
+    let files = if name == "dlss-rr" { &[][..] } else { installed_files(name)? };
     stage_files(source, bin, name, files, DLSS_RR)
 }
 
@@ -199,7 +205,7 @@ fn stage_files(source: &Path, bin: &Path, name: &str, files: &[Wanted], rr: (&st
     for Wanted(_, relative, digest) in files.iter().chain(optional) {
         let path = source.join(relative);
         // (An installation of VODKA's keeps some licenses elsewhere, or none beside files the player fetched.)
-        if relative.ends_with(".txt") && !path.exists() {
+        if name != "dlss-int8" && relative.ends_with(".txt") && !path.exists() {
             continue;
         }
         stage_file(&path, &bin.join(relative), digest)?;
@@ -219,10 +225,8 @@ fn stage_files(source: &Path, bin: &Path, name: &str, files: &[Wanted], rr: (&st
 }
 
 fn stage_file(path: &Path, to: &Path, digest: &str) -> Result<()> {
-    let bytes = std::fs::read(path).map_err(at(path))?;
-    if sha256(&bytes) != digest {
-        return Err(format!("{} is not the pinned file", path.display()));
-    }
+    let file = std::fs::File::open(path).map_err(at(path))?;
+    let bytes = verified_bytes(file, digest).ok_or_else(|| format!("{} is not the pinned file", path.display()))?;
     std::fs::create_dir_all(to.parent().expect("package subdirectory")).map_err(at(to))?;
     put(to, |new| std::fs::write(new, &bytes).map_err(at(new)))
 }

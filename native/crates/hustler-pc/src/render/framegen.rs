@@ -1,3 +1,10 @@
+// VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
+// VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
+// VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Finish the resize pause when switching Off.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
@@ -13,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 
+use super::streamline::Generation;
 use super::{dlss, framewarp, fsrfg, streamline, xefg};
 use crate::d3d::err;
 
@@ -37,20 +45,73 @@ pub(super) enum Generator {
 
 static CHOICE: AtomicU32 = AtomicU32::new(0);
 
+/// Only an explicit LARP_XESS_FG overrides the profile. The desktop's
+/// regular Native launch passes settings.ini, so F10 can still change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Xess {
+    Profile,
+    Disabled,
+    Rate(u32),
+}
+
+impl Xess {
+    fn from_env(text: Option<&str>) -> Self {
+        match text.map(str::trim) {
+            None | Some("") => Self::Profile,
+            Some(value) => match value.trim_end_matches(['x', 'X']).parse() {
+                Ok(rate @ 2..=4) => Self::Rate(rate),
+                _ => Self::Disabled,
+            },
+        }
+    }
+
+    fn current() -> Self {
+        static REQUEST: std::sync::OnceLock<Xess> = std::sync::OnceLock::new();
+        *REQUEST.get_or_init(|| {
+            let request = Self::from_env(std::env::var("LARP_XESS_FG").ok().as_deref());
+            match request {
+                Self::Rate(n) => tracing::info!("LARP_XESS_FG requests XeSS {n}x for this run"),
+                Self::Disabled => tracing::info!("LARP_XESS_FG disables XeSS frame generation for this run"),
+                Self::Profile => {}
+            }
+            request
+        })
+    }
+
+    fn rate(self) -> Option<u32> {
+        if let Self::Rate(rate) = self { Some(rate) } else { None }
+    }
+
+    // These are extra frames, not the multiplier displayed in the menu.
+    fn request(self) -> (u32, u32) {
+        match self {
+            Self::Rate(rate) => (3, rate - 1),
+            _ => (CHOICE.load(Relaxed), streamline::requested()),
+        }
+    }
+
+    fn available(self) -> bool {
+        self != Self::Disabled && !xefg::failed() && xefg::there()
+    }
+}
+
 pub(crate) fn choose(value: Option<f64>) {
     CHOICE.store(value.unwrap_or_default() as u32, Relaxed);
 }
 
 pub(crate) fn available() -> bool {
-    dlss::any() && (streamline::frames_there() || fsrfg::there() || xefg::there())
+    let xess = Xess::current();
+    dlss::any() && (xess.available() || (xess.rate().is_none() && (streamline::frames_there() || fsrfg::there())))
 }
 
 pub(super) fn intel_requested() -> bool {
-    CHOICE.load(Relaxed) == 3
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
+    choice == 3 && count != 0 && xess.available()
 }
 
 pub(super) fn allows_dlss() -> bool {
-    CHOICE.load(Relaxed) <= 1
+    Xess::current().request().0 <= 1
 }
 
 fn select(choice: u32, count: u32, active: bool, dlss: bool, fsr: bool, intel: bool) -> Option<Generator> {
@@ -60,7 +121,7 @@ fn select(choice: u32, count: u32, active: bool, dlss: bool, fsr: bool, intel: b
     match choice {
         0 | 1 if dlss => Some(Generator::Dlss(count)),
         0 | 2 if fsr => Some(Generator::Fsr),
-        0 | 3 if intel => Some(Generator::Xess(count)),
+        0 | 3 if intel => Some(Generator::Xess(count.min(3))),
         _ => None,
     }
 }
@@ -71,15 +132,27 @@ fn owner(choice: u32, dlss: bool, fsr: bool, intel: bool) -> bool {
     choice == 3 || (choice == 0 && !dlss && !fsr && intel)
 }
 
+/// Direct Reflex has no DLSS-G backend. Protect a runnable request even
+/// before the first upscale selects the title's active render path.
+pub(super) fn direct_pacing() -> bool {
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
+    direct_request(choice, count, fsrfg::there(), xess.available())
+}
+
+fn direct_request(choice: u32, count: u32, fsr: bool, intel: bool) -> bool {
+    select(choice, count, true, false, fsr, intel).is_some()
+}
+
 /// Take one decision for both presents. F10 can change it concurrently.
 pub(super) fn plan() -> (Option<Generator>, bool) {
-    let choice = CHOICE.load(Relaxed);
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
     let dlss = streamline::frames_there() && dlss::active_dlss();
-    let (fsr, intel) = (fsrfg::there(), xefg::there());
-    let count = streamline::requested();
-    // Auto need not initialize XeLL for a run with generation off. Keep an
-    // existing proxy through a live disable and through menus.
-    let wants_intel = owner(choice, dlss, fsr, intel) && (choice == 3 || count != 0 || xefg::presents());
+    let (fsr, intel) = (fsrfg::there(), xess.available());
+    // Off never reserves the Intel proxy at startup. Keep an existing
+    // proxy across live disables and menus until another provider takes over.
+    let wants_intel = intel && owner(choice, dlss, fsr, intel) && (count != 0 || xefg::presents());
     if wants_intel && streamline::ready() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -91,27 +164,161 @@ pub(super) fn plan() -> (Option<Generator>, bool) {
 }
 
 pub(super) fn on() -> bool {
-    streamline::requested() != 0 && plan().0.is_some()
+    Xess::current().request().1 != 0 && plan().0.is_some()
 }
 
-static SHOWN: AtomicU32 = AtomicU32::new(0);
-
-pub(super) fn observed(shown: u32) {
-    SHOWN.store(shown, Relaxed);
+/// Facts about one completed base frame. A pending F10 edit must never
+/// relabel a present already in flight, or a refused DLSS-G Off request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Output {
+    pub(crate) name: &'static str,
+    pub(crate) frames: Generation,
 }
 
-pub(crate) fn shown_for_one() -> Option<f32> {
-    let each = SHOWN.load(Relaxed);
-    if each > 1 { Some(each as f32) } else { streamline::shown_for_one() }
-}
+impl Output {
+    pub(crate) const NONE: Self = Self { name: "", frames: Generation { limit: 0, accepted: 0, shown: 0 } };
 
-/// Whose frames those are. (FSR and XeSS say how many they show in [`observed`], DLSS does not.)
-pub(crate) fn by_whom() -> &'static str {
-    match SHOWN.load(Relaxed) {
-        0 | 1 => "DLSS",
-        _ if xefg::presents() => "XeSS",
-        _ => "FSR",
+    pub(super) fn completed(generator: Option<Generator>, dlss: Option<Generation>, fsr: bool, intel: Option<Generation>, shown: u32) -> Self {
+        // A refused disable leaves the last accepted NVIDIA options active.
+        if let Some(frames) = dlss.filter(|g| g.accepted != 0) {
+            return Self { name: "DLSS-G", frames };
+        }
+        match generator {
+            Some(Generator::Fsr) if fsr => Self {
+                name: "FSR",
+                frames: Generation { limit: 2, accepted: 2, shown },
+            },
+            Some(Generator::Xess(_)) => intel.filter(|g| g.accepted != 0).map_or(Self::NONE, |frames| Self { name: "XeSS", frames }),
+            _ => Self::NONE,
+        }
     }
+
+    fn running(self) -> bool {
+        self.frames.accepted > 1 && self.frames.shown > 1
+    }
+}
+
+static LAST: Mutex<Output> = Mutex::new(Output::NONE);
+
+/// Publish only a completed present. No device or driver calls under this lock.
+pub(super) fn observed(current: Output) {
+    *held(&LAST) = current;
+}
+
+pub(super) fn missed() {
+    *held(&EARLIER) = None;
+    streamline::missed();
+    observed(Output::NONE);
+}
+
+/// F10 skips this refresh if the presenting thread is publishing.
+pub(crate) fn last_output() -> Option<Output> {
+    LAST.try_lock().ok().map(|last| *last)
+}
+
+#[cfg(test)]
+pub(crate) fn shown_for_one() -> Option<f32> {
+    let last = *held(&LAST);
+    if !last.running() { return None; }
+    if last.name == "DLSS-G" {
+        streamline::shown_for_one().filter(|n| *n > 1.0).or(Some(last.frames.shown as f32))
+    } else {
+        Some(last.frames.shown as f32)
+    }
+}
+
+/// The settings panel reads one completed present and never queries vendor
+/// APIs. A provider can be ready without having produced a single frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuState {
+    pub(crate) live: larp_overlay::generation::Live,
+    pub(crate) frames: Generation,
+    pub(crate) rate: u32,
+    pub(crate) presenting: &'static str,
+    pub(crate) provider: Option<larp_overlay::generation::Backend>,
+    pub(crate) forced_xess: Option<u32>,
+}
+
+// Report the renderer's selection only if that path can present.
+// An unavailable proxy does not make plan() fall through to FSR.
+fn available_auto(selected: Option<Generator>, ready: bool, intel_failed: bool) -> Option<larp_overlay::generation::Backend> {
+    use larp_overlay::generation::Backend;
+    match selected {
+        Some(Generator::Dlss(_)) if ready => Some(Backend::Dlss),
+        Some(Generator::Fsr) => Some(Backend::Fsr),
+        Some(Generator::Xess(_)) if !ready && !intel_failed => Some(Backend::Xess),
+        _ => None,
+    }
+}
+
+pub(crate) fn generation() -> Option<MenuState> {
+    use larp_overlay::generation::{Backend, Blocked, Cap, Live};
+    let last = last_output()?;
+    let xess = Xess::current();
+    let (dlss, fsr, intel) = (streamline::frames_there(), fsrfg::there(), xess.available());
+    let ready = streamline::ready();
+    // Match plan(), including its DLSS upscaler requirement and proxy ownership.
+    let active = dlss::active();
+    let nvidia = dlss && dlss::active_dlss();
+    let selected = select(0, 1, active, nvidia, fsr, intel);
+    let auto = available_auto(selected, ready, xefg::failed());
+    let backend = match last.name {
+        "DLSS-G" => Some(Backend::Dlss),
+        "FSR" => Some(Backend::Fsr),
+        "XeSS" => Some(Backend::Xess),
+        _ => None,
+    };
+    let measured = |provider| Cap {
+        most: last.frames.limit.clamp(2, if provider == Backend::Dlss { 6 } else { 4 }),
+        known: backend == Some(provider) && last.frames.limit >= 2 && last.frames.accepted > 1,
+    };
+    let mut generators = [
+        if ready && nvidia {
+            Ok(measured(Backend::Dlss))
+        } else if ready && dlss {
+            Err(Blocked::Unsupported("Select DLSS upscaling for DLSS frame generation."))
+        } else {
+            Err(Blocked::Unsupported(streamline::generation_notice()))
+        },
+        if fsr {
+            Ok(Cap { most: 2, known: true })
+        } else if fsrfg::failed() {
+            Err(Blocked::Stopped)
+        } else {
+            Err(Blocked::NotInstalled)
+        },
+        if xess == Xess::Disabled {
+            Err(Blocked::Unsupported("LARP_XESS_FG disables XeSS frame generation. Remove it and restart."))
+        } else if xefg::failed() {
+            Err(Blocked::Stopped)
+        } else if !intel {
+            Err(Blocked::NotInstalled)
+        } else if ready {
+            Err(Blocked::Startup)
+        } else {
+            Ok(measured(Backend::Xess))
+        },
+    ];
+    let auto = if xess.rate().is_some() {
+        // A missing Intel runtime cannot fall through to another generator.
+        generators[..2].fill(Err(Blocked::Unsupported("LARP_XESS_FG requests XeSS for this run.")));
+        generators[2].is_ok().then_some(Backend::Xess)
+    } else { auto };
+    Some(MenuState {
+        live: Live {
+            generators,
+            auto,
+            dlss_stack: streamline::stack(),
+            switch_xess: true,
+            running: backend.filter(|_| last.running()).map(|b| (b, last.frames.shown)),
+            upscaling: active,
+        },
+        frames: last.frames,
+        presenting: last.name,
+        rate: streamline::requested() + 1,
+        forced_xess: xess.rate(),
+        provider: Backend::from_setting(CHOICE.load(Relaxed) as f64),
+    })
 }
 
 /// A texture's change of state in the older kind of barrier, which Streamline's own are of as well.
@@ -451,10 +658,10 @@ pub(super) fn present(number: u64, count: u32, inputs: Option<Inputs>, bare: Opt
 
 /// What the log says of it now and then.
 pub(super) fn line() -> Option<String> {
-    let said = match plan().0 {
-        Some(g @ (Generator::Fsr | Generator::Xess(_))) => {
-            let name = if g == Generator::Fsr { "FSR" } else { "XeSS" };
-            format!("{name} frame generation: {} shown for the last frame", SHOWN.load(Relaxed).max(1))
+    let last = *held(&LAST);
+    let said = match last.name {
+        name @ ("FSR" | "XeSS") => {
+            format!("{name} frame generation: {} shown for the last frame", last.frames.shown.max(1))
         }
         _ => streamline::line()?,
     };
@@ -631,6 +838,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn f9_reads_the_last_present_for_fsr_and_xess() {
+        // Run in a child so the global presentation counters cannot race other tests.
+        const CASE: &str = "VODKA_TEST_F9_PRESENT";
+        if std::env::var_os(CASE).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CASE, "1")
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        for each in [2, 3, 4, 1] {
+            let sample = Output::completed(Some(Generator::Xess(3)), None, false,
+                Some(Generation { limit: 4, accepted: 4, shown: each }), each);
+            observed(sample);
+            assert_eq!(last_output(), Some(sample));
+            assert_eq!(shown_for_one(), (each > 1).then_some(each as f32));
+        }
+        observed(Output::completed(Some(Generator::Fsr), None, true, None, 2));
+        assert_eq!(last_output().unwrap().name, "FSR");
+        assert_eq!(shown_for_one(), Some(2.0));
+        missed();
+        assert_eq!(last_output(), Some(Output::NONE));
+        assert_eq!(shown_for_one(), None);
+        let _publishing = held(&LAST);
+        assert_eq!(last_output(), None);
+    }
+
+    #[test]
+    fn auto_in_the_menu_does_not_advertise_an_unused_fallback() {
+        use larp_overlay::generation::Backend;
+        let all = select(0, 1, true, true, true, true);
+        assert_eq!(available_auto(all, false, false), None);
+        assert_eq!(available_auto(all, true, false), Some(Backend::Dlss));
+        let intel = select(0, 1, true, false, false, true);
+        assert_eq!(available_auto(intel, true, false), None);
+        assert_eq!(available_auto(intel, false, true), None);
+        assert_eq!(available_auto(intel, false, false), Some(Backend::Xess));
+        assert_eq!(available_auto(select(0, 1, true, false, true, true), true, true), Some(Backend::Fsr));
+    }
+
+    #[test]
     fn auto_reserves_the_intel_chain_even_before_interpolation_is_enabled() {
         assert!(owner(0, false, false, true));
         assert!(owner(3, true, true, true));
@@ -640,19 +890,138 @@ mod tests {
     }
 
     #[test]
+    fn xess_startup_uses_normal_multipliers_without_replacing_saved_preferences() {
+        // Each process gets one startup decision and its own presentation globals.
+        const CASE: &str = "VODKA_TEST_XESS_OVERRIDE";
+        if let Ok(case) = std::env::var(CASE) {
+            let request = Xess::current();
+            let forced = match case.as_str() {
+                "profile" => None,
+                "disabled" => Some(0),
+                rate => Some(rate.parse::<u32>().unwrap()),
+            };
+            assert_eq!(request, match forced {
+                None => Xess::Profile,
+                Some(0) => Xess::Disabled,
+                Some(n) => Xess::Rate(n),
+            });
+            for provider in 0..=3 {
+                choose(Some(provider as f64));
+                for count in 0..=5 {
+                    streamline::generate(Some(count as f64));
+                    let (which, extra) = match forced {
+                        Some(rate @ 2..=4) => (3, rate - 1),
+                        _ => (provider, count),
+                    };
+                    assert_eq!(request.request(), (which, extra));
+                    assert_eq!(allows_dlss(), which <= 1);
+                    let intel = forced != Some(0) && xefg::there();
+                    assert_eq!(intel_requested(), which == 3 && extra > 0 && intel);
+                    let selected = select(which, extra, true, true, true, request.available());
+                    if which == 3 {
+                        assert_eq!(selected, (extra > 0 && intel).then_some(Generator::Xess(extra.min(3))));
+                        assert_eq!(plan().1, extra > 0 && intel);
+                    } else if extra != 0 {
+                        assert_eq!(selected, Some(if which == 2 { Generator::Fsr } else { Generator::Dlss(extra) }));
+                    }
+                    let menu = generation().unwrap();
+                    assert_eq!(menu.forced_xess, forced.filter(|&n| n != 0));
+                    assert_eq!(menu.rate, count + 1);
+                    assert_eq!(menu.provider, larp_overlay::generation::Backend::from_setting(provider as f64));
+                    if forced == Some(0) {
+                        assert!(matches!(menu.live.generators[2], Err(larp_overlay::generation::Blocked::Unsupported(_))));
+                    }
+                }
+            }
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("native-xess-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for file in ["libxess_fg.dll", "libxell.dll"] {
+            std::fs::write(root.join(file), b"discovery fixture only").unwrap();
+        }
+        for (text, expected) in [("", "profile"), ("  ", "profile"), ("0", "disabled"), ("off", "disabled"),
+            ("junk", "disabled"), ("1", "disabled"), ("5x", "disabled"), ("6", "disabled"),
+            (" 2X ", "2"), ("3x", "3"), ("4", "4")] {
+            for present in ["0", "1"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CASE, expected).env("LARP_XESS_FG", text)
+                    .env("LARP_PC_XESS", present).env("LARP_XESS_PATH", &root)
+                    .output().unwrap();
+                let log = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && log.contains("1 passed"), "{text:?} {present}: {log}");
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direct_reflex_holds_sleep_before_the_first_usable_upscale() {
+        for choice in [0, 2] {
+            assert!(select(choice, 1, false, false, true, false).is_none());
+            assert!(direct_request(choice, 1, true, false));
+            assert!(!direct_request(choice, 0, true, false));
+            assert!(!direct_request(choice, 1, false, false));
+        }
+        assert!(!direct_request(1, 1, true, true));
+        assert!(!direct_request(3, 1, true, false));
+        assert!(direct_request(3, 1, false, true));
+    }
+
+    #[test]
     fn only_one_generator_for_each_upscaler_and_explicit_choices_never_fall_through() {
         use Generator::*;
-        for n in 1..=3 {
+        for n in 1..=5 {
             assert_eq!(select(0, n, true, true, true, true), Some(Dlss(n)));
             assert_eq!(select(0, n, true, false, true, true), Some(Fsr));
-            assert_eq!(select(0, n, true, false, false, true), Some(Xess(n)));
+            assert_eq!(select(0, n, true, false, false, true), Some(Xess(n.min(3))));
             assert_eq!(select(1, n, true, false, true, true), None);
             assert_eq!(select(2, n, true, true, true, true), Some(Fsr));
-            assert_eq!(select(3, n, true, true, true, true), Some(Xess(n)));
+            assert_eq!(select(3, n, true, true, true, true), Some(Xess(n.min(3))));
             for choice in 0..=3 {
                 assert_eq!(select(choice, n, false, true, true, true), None);
                 assert_eq!(select(choice, 0, true, true, true, true), None);
             }
+        }
+    }
+
+    #[test]
+    fn a_provider_switch_reports_accepted_options_and_actual_presents_separately() {
+        let off = Output::NONE.frames;
+        let dlss = Generation { limit: 4, accepted: 3, shown: 3 };
+        let intel = Generation { limit: 2, accepted: 2, shown: 2 };
+        let refused = Output::completed(Some(Generator::Fsr), Some(dlss), false, None, 1);
+        assert_eq!(refused, Output { name: "DLSS-G", frames: dlss });
+        assert!(refused.running());
+        let priming = Output::completed(Some(Generator::Fsr), Some(off), true, None, 1);
+        assert_eq!(priming.frames, Generation { limit: 2, accepted: 2, shown: 1 });
+        assert!(!priming.running());
+        let pair = Output::completed(Some(Generator::Fsr), None, true, None, 2);
+        assert!(pair.running());
+        assert_eq!(pair.name, "FSR");
+        let limited = Output::completed(Some(Generator::Xess(3)), None, false, Some(intel), 2);
+        assert_eq!(limited, Output { name: "XeSS", frames: intel });
+        assert!(limited.running());
+        assert_eq!(Output::completed(None, Some(off), true, Some(intel), 1), Output::NONE);
+        assert_eq!(Output::completed(Some(Generator::Fsr), None, false, None, 1), Output::NONE);
+        let missing = Generation { shown: 0, ..intel };
+        let last = Output::completed(Some(Generator::Xess(3)), None, false, Some(missing), 1);
+        assert_eq!(last.frames, missing);
+        assert!(!last.running());
+    }
+
+    #[test]
+    fn missing_or_failed_provider_output_cannot_inflate_the_hud() {
+        for sample in [
+            Output::completed(Some(Generator::Dlss(3)), None, false, None, 1),
+            Output::completed(Some(Generator::Fsr), None, false, None, 1),
+            Output::completed(Some(Generator::Xess(3)), None, false, None, 1),
+            Output::completed(None, None, false, None, 1),
+        ] {
+            assert!(!sample.running());
+            assert_eq!(sample.frames.accepted, 0);
+            assert_eq!(sample.frames.shown.max(1), 1);
         }
     }
 

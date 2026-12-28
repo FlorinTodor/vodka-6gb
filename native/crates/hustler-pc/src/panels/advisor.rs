@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Adapted for the native panel worker from
 // skuzadev's advisor on main (f71bf6b6, 0f331e08, e68a3ced, 274bf1a8).
@@ -400,30 +402,21 @@ impl View {
         Some(larp_overlay::Limiter { headline, figure, tip: Some(tip.into()), urgent: memory })
     }
 
-    pub(super) fn menu(self, p: &mut Page) {
-        let limit = self.limit.unwrap_or(Limit::Unknown);
+    pub(super) fn menu_limiter(self, generating: bool) -> Option<larp_overlay::Limiter> {
         let status = match self.mode {
             Mode::Auto if self.dismissed.is_some() => "Alerts dismissed until restart.",
-            Mode::Always if self.hidden && self.overridden => {
-                "Move the overlay key from F11 to restore the bar."
-            }
+            Mode::Always if self.hidden && self.overridden => "Move the overlay key from F11 to restore the bar.",
             Mode::Always if self.hidden => "F11 restores the bar.",
-            _ => limit.help(),
+            _ => return self.limiter(true, generating),
         };
-        let y = p.more(2.0);
-        p.words(
-            [1.2, y],
-            [13.0, 2.0],
-            limit.label(),
-            How::of(VALUE).em(0.9).bold(),
-        );
-        p.words(
-            [14.5, y],
-            [p.size[0] - 15.7, 2.0],
-            status,
-            How::of(QUIET).em(0.9),
-        );
+        let mut limiter = self.limiter(true, generating).unwrap_or_else(|| larp_overlay::Limiter {
+            headline: Limit::Unknown.label().into(), figure: None, tip: None, urgent: false,
+        });
+        limiter.tip = Some(status.into());
+        Some(limiter)
     }
+
+
 }
 
 #[cfg(test)]
@@ -658,9 +651,7 @@ mod tests {
         assert!(!v.takes_key() && v.notice().is_none());
         assert_eq!(v.limiter(false, false), None);
         assert_eq!(v.limiter(true, false).unwrap().headline, "VRAM is full");
-        let mut menu = Page::wide(46.0);
-        v.menu(&mut menu);
-        assert!(menu.text().iter().any(|s| s.contains("dismissed")));
+        assert!(v.menu_limiter(false).unwrap().tip.unwrap().contains("dismissed"));
         let always = a.view(Mode::Always, 0x71, false);
         assert!(always.notice().is_some());
         a.press(always);

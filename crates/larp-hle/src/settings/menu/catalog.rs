@@ -1,14 +1,47 @@
+// VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
 //! The rows in F10. The game definitions own the values and how they apply.
 use std::borrow::Cow;
 
-use larp_game::settings::{Choice, Page, Setting};
-use crate::settings::definitions;
+use super::catalog_source::{Choice, Page, Setting, Set, adaptive_triggers_available, definitions, mnk, path_tracing};
 
-use crate::modules::gameinput::mnk;
-use crate::modules::gameinput::remap::Set;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Id {
+    AimSensitivity,
+    StickSensitivity,
+    InvertY,
+    SprintMode,
+    KeyboardDriving,
+    VehicleAutoCenter,
+    GasRamp,
+    NativeActions,
+    AircraftBumperYaw,
+    AircraftTenkeyless,
+    WheelWeaponSwitch,
+    AutoPadLayout,
+    PromptStyle,
+    Bind(usize),
+    ResetDefaults,
+}
 
-use super::controls::Id;
-use super::tracing_tab::Line;
+/// The rows of the path tracing tab. Only a renderer that has path tracing
+/// shows them ([`Tab::shown`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Line {
+    Power,
+    Split,
+    Profile,
+    Picture,
+    Look,
+    Relaunch,
+    Rendered,
+    Upscaling,
+    Denoiser,
+    Paths,
+    Card,
+    /// One of the settings path tracing takes over.
+    Taken(u8),
+    Once,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -31,7 +64,7 @@ impl Tab {
 
     /// Those this run has.
     pub(super) fn shown() -> &'static [Tab] {
-        &Self::ALL[..Self::ALL.len() - usize::from(!larp_gpu::path_tracing::there())]
+        &Self::ALL[..Self::ALL.len() - usize::from(!path_tracing())]
     }
 
     pub(super) fn name(self) -> &'static str {
@@ -105,7 +138,7 @@ pub(super) fn usable(key: &str) -> bool {
     match key {
         // Not with the adaptive triggers turned off in the launcher.
         "controller_trigger_aim" | "controller_trigger_shoot" | "controller_trigger_brake" | "controller_trigger_gas"
-        | "controller_trigger_stiffness" => cfg!(test) || crate::modules::gameinput::adaptive_triggers_available(),
+        | "controller_trigger_stiffness" => cfg!(test) || adaptive_triggers_available(),
         _ => true,
     }
 }
@@ -180,7 +213,7 @@ const CONTROLS: &[Group] = &[
 ];
 
 // Resolve names at compile time so rearranging mnk::CONTROLS cannot move a binding to the wrong group.
-const fn bind(key: &str) -> Item {
+pub(super) const fn bind(key: &str) -> Item {
     let mut i = 0;
     while i < mnk::CONTROLS.len() {
         let candidate = mnk::CONTROLS[i].key.as_bytes();
@@ -203,6 +236,7 @@ const BINDINGS: &[Group] = &[
         bind("MoveUp"), bind("MoveDown"), bind("MoveLeft"), bind("MoveRight"),
         bind("A"), bind("X"), bind("LS"), bind("RS"), bind("Dive"), bind("Sprint"),
     ]),
+    group("", super::catalog_source::EXTRA_BINDINGS),
     group("Combat", &[
         bind("RT"), bind("LT"), bind("B"), bind("LB"), bind("RB"),
         bind("QuickThrow"), bind("SwitchShoulder"), bind("Focus"),
@@ -856,10 +890,47 @@ pub(super) fn relevant(key: &str, value: &dyn Fn(&str) -> f64) -> bool {
     entry(key).is_none_or(|e| (e.visible)(value))
 }
 
+/// `pad` while an action row listens for a controller button, `confirm` while a choice waits for Enter.
+pub(super) fn hints(menu: &str, listening: bool, pad: bool, confirm: bool) -> Vec<larp_overlay::KeyHint> {
+    let hint = |keys: &[&str], action: &str| larp_overlay::KeyHint {
+        keys: keys.iter().map(|k| (*k).into()).collect(),
+        action: action.into(),
+    };
+    if pad {
+        return vec![hint(&["Esc"], "Cancel"), hint(&[menu], "Hide")];
+    }
+    if listening {
+        return vec![hint(&["Esc"], "Cancel"), hint(&["Delete"], "Clear"), hint(&[menu], "Hide")];
+    }
+    if confirm {
+        return vec![
+            hint(&["Enter"], "Apply"), hint(&["←", "→"], "Change"), hint(&["↑", "↓"], "Cancel"), hint(&[menu], "Hide"),
+        ];
+    }
+    vec![
+        hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"),
+        hint(&["Tab"], "Next tab"), hint(&[menu], "Hide"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::super::controls;
+
+    #[test]
+    fn footer_keeps_the_hosts_menu_key_in_each_mode() {
+        for (listening, pad, confirm, actions) in [
+            (false, false, false, "Move Change Next tab Hide"),
+            (true, false, false, "Cancel Clear Hide"),
+            (false, true, false, "Cancel Hide"),
+            (false, false, true, "Apply Change Cancel Hide"),
+        ] {
+            let row = hints("F8", listening, pad, confirm);
+            assert_eq!(row.last().unwrap().keys, ["F8"]);
+            assert_eq!(row.iter().map(|hint| hint.action.as_str()).collect::<Vec<_>>().join(" "), actions);
+        }
+    }
 
     /// Every setting and control there is.
     fn all() -> Vec<Item> {
@@ -901,7 +972,7 @@ mod tests {
                             let w = pad_words(at);
                             (w.label, w.about)
                         }
-                        Item::Tracing(line) => super::super::tracing_tab::words(line),
+                        Item::Tracing(line) => super::super::catalog_source::tracing_words(line),
                     };
                     assert!((1..=34).contains(&label.chars().count()), "{tab:?}: {label}");
                     assert!((1..=200).contains(&about.chars().count()), "{label}: {about}");
@@ -957,7 +1028,7 @@ mod tests {
         assert_eq!(actions, (0..PAD_ACTIONS.len() as u8).map(Item::Pad).collect::<Vec<_>>());
         assert_eq!(items.last(), Some(&Item::Pad(RESET_BUTTONS)));
         let (buttons, edge): (Vec<&Setting>, Vec<&Setting>) = definitions()
-            .filter(|d| d.page == larp_game::settings::Page::Controller && buttons(d))
+            .filter(|d| d.page == Page::Controller && buttons(d))
             .partition(|d| d.key.starts_with("controller_remap_"));
         assert_eq!(buttons.len(), 16 * Set::ALL.len());
         assert_eq!(edge.len(), 4);

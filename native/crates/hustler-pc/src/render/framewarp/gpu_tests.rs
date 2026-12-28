@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Exercise the installed feature, including GPU output and explicit teardown.
 use super::*;
@@ -271,6 +272,9 @@ fn feature_15_moves_the_landmark() {
         unsafe { list.ResourceBarrier(&[transition(&native, WRITE, D3D12_RESOURCE_STATE_COMMON)]) };
     });
     for (slot, pad) in slots.iter_mut().zip([0, 96]) {
+        // The direct path reads NR's output state. The margin path
+        // still checks the engine scene at its original COMMON state.
+        let state = if pad == 0 { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_COMMON };
         field::Field::ensure(&mut slot.field, &gpu.device, SIZE).unwrap();
         gpu.run(|list| {
             assert!(
@@ -279,12 +283,19 @@ fn feature_15_moves_the_landmark() {
                     .unwrap()
                     .record(list, &view, &next, inputs.scale)
             );
+            if pad == 0 {
+                // SAFETY: the synthetic texture is in COMMON after resolve.
+                unsafe { list.ResourceBarrier(&[transition(&native, D3D12_RESOURCE_STATE_COMMON, state)]) };
+            }
             let scene = slot
-                .evaluate(&gpu.device, list, &native, COLOR, SIZE, &inputs, &next, pad)
+                .evaluate(&gpu.device, list, &native, state, COLOR, SIZE, &inputs, &next, pad)
                 .expect("presenter warp");
             // SAFETY: matching footprint and output, live through the fence.
             unsafe {
                 let rest = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                if pad == 0 {
+                    list.ResourceBarrier(&[transition(&native, state, D3D12_RESOURCE_STATE_COMMON)]);
+                }
                 list.ResourceBarrier(&[transition(&scene, rest, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                 list.CopyTextureRegion(
                     &location(&dst, Some((COLOR, width * 8))),

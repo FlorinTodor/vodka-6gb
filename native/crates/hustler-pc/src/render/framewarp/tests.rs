@@ -1,5 +1,53 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 use super::*;
+
+#[test]
+fn live_warp_switch_discards_motion_and_respects_unavailable_ngx() {
+    // The callbacks and the predictor belong to a process. Other tests may
+    // be using them or initializing a real NGX device in parallel.
+    const CHILD: &str = "HUSTLER_TEST_WARP_SWITCH";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "render::framewarp::tests::live_warp_switch_discards_motion_and_respects_unavailable_ngx"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && log.contains("1 passed"), "{log} {}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    assert!(menu_status().is_none());
+    enable(true);
+    assert!(!wants_inputs());
+    assert!(matches!(current_state(), Some(WarpState::MissingDll | WarpState::NotRequested)));
+    enable(false);
+    arm();
+    install();
+    assert!(!wants_inputs());
+    assert!(menu_status().is_none());
+    assert!(crate::render::dlss::instead("ffxDispatch").is_some());
+    enable(true);
+    assert!(wants_inputs());
+    POSE.lock().unwrap().live_mouse = (17, -35);
+    let previous = GENERATION.load(Ordering::Acquire);
+    enable(true);
+    assert_eq!(GENERATION.load(Ordering::Acquire), previous);
+    assert_eq!(POSE.lock().unwrap().live_mouse, (17, -35));
+    enable(false);
+    assert!(!wants_inputs());
+    enable(true);
+    assert!(wants_inputs());
+    assert_ne!(GENERATION.load(Ordering::Acquire), previous);
+    assert_eq!(POSE.lock().unwrap().live_mouse, (0, 0));
+    assert_eq!(STATE.load(Ordering::Relaxed), WarpState::Ready as u8);
+    failed();
+    assert!(!wants_inputs());
+    enable(false);
+    enable(true);
+    assert!(!wants_inputs());
+}
+
 #[test]
 fn experimental_paths_preserve_default_and_reject_failed_fields() {
     assert_eq!(

@@ -125,10 +125,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     for (name, all) in [("f9-native-compact", None), ("f9-native-full", Some(Box::new(full())))] {
-        let native = PerfView { version: "1.1.4-beta.2".into(), renderer: Some("Native"), full: all, ..perf.clone() };
-        save(name, native.draw(&theme, scale))?;
+        let native = PerfView { version: "1.1.4-beta.2".into(), full: all, ..perf.clone() };
+        save(name, native.draw_native(&theme, scale, 80))?;
         let generated = PerfView { frame_generation: Some(FrameGeneration { backend: "DLSS".into(), ratio: 4.0, fps: 248.0 }), ..native };
-        save(&format!("{name}-4x"), generated.draw(&theme, scale))?;
+        save(&format!("{name}-4x"), generated.draw_native(&theme, scale, 80))?;
     }
     let mut full = full();
     let cluster = PerfView {

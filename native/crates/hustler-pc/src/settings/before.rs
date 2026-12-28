@@ -1,3 +1,8 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Options of the layer that ran this game before that have no key here. Its players bring their `settings.ini` along,
 //! and it writes every option it has into it. So a key of its is not a mistake of the player's: nothing is said of one at its default, one line
@@ -7,14 +12,6 @@
 
 /// There is nothing for them here yet.
 pub(super) const LATER: &[&str] = &[
-    "controller_connection",
-    "controller_cop_scanner",
-    "controller_haptics_boost",
-    "controller_light_bar",
-    "controller_light_bar_color",
-    "controller_light_bar_jason",
-    "controller_light_bar_lucia",
-    "controller_mute_button",
     "controller_remap_boat_circle",
     "controller_remap_boat_cross",
     "controller_remap_boat_down",
@@ -95,34 +92,8 @@ pub(super) const LATER: &[&str] = &[
     "controller_remap_touchpad_click",
     "controller_remap_triangle",
     "controller_remap_up",
-    "controller_speaker",
-    "controller_speaker_phone",
-    "controller_speaker_volume",
-    "controller_trigger_aim",
-    "controller_trigger_brake",
-    "controller_trigger_gas",
-    "controller_trigger_shoot",
-    "controller_trigger_stiffness",
-    "controller_trigger_strength",
-    "controller_vibration_strength",
-    "controller_wanted_stars",
-    "hdr_black_level",
-    "hdr_brightness",
-    "hdr_peak_brightness",
-    "neural_rendering_auto_mask",
-    "neural_rendering_detail",
-    "neural_rendering_local_tone",
-    "neural_rendering_passes",
-    "neural_rendering_preset",
-    "neural_rendering_skin_detail",
-    "neural_rendering_strength",
-    "neural_rendering_style",
-    "raw_reflections",
-    "shadow_smoothing",
     "field_of_view",
     "f10_menu_style",
-    "menu_opacity",
-    "panel_opacity",
     "trainer_opacity",
     "trainer_scale",
     "language",

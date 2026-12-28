@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -39,7 +41,7 @@ pub(crate) struct Shown {
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown { pad: PadState::REST, before: 0 });
 /// What all pads together read, also while something of ours has the input.
-static PADS_NOW: Mutex<PadState> = Mutex::new(PadState::REST);
+static PADS_NOW: Mutex<(PadState, bool)> = Mutex::new((PadState::REST, false));
 /// The input thread has the title's current seat. The renderer reads this
 /// snapshot without following live title pointers.
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
@@ -79,7 +81,12 @@ pub(crate) fn shown() -> Shown {
 }
 
 pub(crate) fn pads_now() -> PadState {
-    *lock(&PADS_NOW)
+    lock(&PADS_NOW).0
+}
+
+pub(crate) fn focused_pad() -> Option<PadState> {
+    let (pad, focused) = *lock(&PADS_NOW);
+    focused.then_some(pad)
 }
 
 pub(super) fn in_vehicle() -> bool {
@@ -101,8 +108,60 @@ impl Shown {
     }
 }
 
+// Match Normal's View + Menu chord (readmet3xt-lab/Beer-by-Foxhound
+// 58ac30e). Test each routed physical pad before merging or remapping it.
+#[derive(Default)]
+struct MenuChord {
+    held: bool,
+    unfocused: bool,
+}
+
+impl MenuChord {
+    const BUTTONS: u32 = crate::pad::VIEW | crate::pad::MENU;
+
+    fn press(&mut self, focused: bool, pads: impl Iterator<Item = u32>) -> bool {
+        if !focused {
+            self.unfocused = true;
+            return false;
+        }
+        let mut any = false;
+        let mut both = false;
+        for buttons in pads {
+            any |= buttons & Self::BUTTONS != 0;
+            both |= buttons & Self::BUTTONS == Self::BUTTONS;
+        }
+        let toggle = both && !self.held && !self.unfocused;
+        // Neither half of the closing shortcut should reach gameplay.
+        self.held = both || (any && self.held);
+        self.unfocused = false;
+        toggle
+    }
+}
+
+#[test]
+fn menu_chord_uses_one_pad_and_requires_release_after_closing_or_focus_loss() {
+    use crate::pad::{VIEW, MENU};
+    let mut keys = MenuChord::default();
+    let chord = VIEW | MENU;
+    assert!(!keys.press(true, [VIEW, MENU].into_iter()));
+    assert!(keys.press(true, [0, chord].into_iter()));
+    assert!(!keys.press(true, [chord].into_iter()));
+    assert!(!keys.press(true, [MENU].into_iter()));
+    assert!(keys.held);
+    assert!(!keys.press(true, [chord].into_iter()));
+    assert!(!keys.press(true, [0].into_iter()));
+    assert!(keys.press(true, [chord].into_iter()));
+    assert!(!keys.press(false, std::iter::empty()));
+    assert!(!keys.press(true, [chord].into_iter()));
+    assert!(!keys.press(true, [0].into_iter()));
+    assert!(!keys.held);
+    assert!(!keys.press(false, std::iter::empty()));
+    assert!(!keys.press(true, [chord].into_iter()));
+}
+
 /// What is kept from one frame to the next.
 struct Reader {
+    chord: MenuChord,
     /// The PlayStation pads' waits are counted from here.
     began: Instant,
     script: Option<Scripted>,
@@ -139,6 +198,7 @@ struct Pads {
 impl Reader {
     fn new(script: Option<Scripted>) -> Self {
         Self {
+            chord: MenuChord::default(),
             began: Instant::now(),
             script,
             auto: AutoHid::default(),
@@ -209,6 +269,7 @@ pub(crate) fn next() -> Keys {
     FOCUSED.store(focused, Relaxed);
     THE_GAMES.store(focused && !out, Relaxed);
     crate::touchpad::frame(focused, out);
+    crate::seat::sample(|| focused && !out && world && mouselook::pad_gameplay());
     if !focused || out {
         suspend_warp();
     }
@@ -221,12 +282,25 @@ pub(crate) fn next() -> Keys {
     xinput::read(&mut reader.pads);
     let now = reader.began.elapsed().as_micros() as u64;
     let pads = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
+    let native = pads.mode == playstation::Mode::Native && !reader.reports.is_empty();
+    let hosts = reader.pads.iter().flatten().filter(|_| !native).map(|p| p.buttons);
+    let hid = reader.reports.iter().map(|(_, p)| p.buttons);
+    let pressed = reader.chord.press(focused, hosts.chain(hid));
+    if pressed && let Some(host) = crate::HOST.get() {
+        (host.toggle_menu)();
+    }
+    let out = out || pressed;
+    if pressed {
+        THE_GAMES.store(false, Relaxed);
+        suspend_warp();
+    }
+    playstation::select_output(pads.mode, &reader.motors);
     rumble::route(&reader.motors);
     for_game(reader, window, out, pads)
 }
 
 fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::HWND>, out: bool, Pads { all, scripted, mode, used }: Pads) -> Keys {
-    *lock(&PADS_NOW) = all;
+    *lock(&PADS_NOW) = (all, window.is_some());
     if let Some(input) = used
         && !out
     {
@@ -235,6 +309,10 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         reader.pad_used = true;
     }
     let mut pad = reader.game_pad(out, all);
+    if reader.chord.held {
+        pad.buttons &= !MenuChord::BUTTONS;
+        reader.host_buttons.iter_mut().for_each(|buttons| *buttons &= !MenuChord::BUTTONS);
+    }
     // Selection and F10 see the original readings. Route the physical
     // devices individually before flight actions and keyboard emulation.
     if out || reader.remaps.active() {
@@ -374,9 +452,12 @@ mod tests {
     #[test]
     fn a_touch_counts_when_the_window_is_in_front() {
         FOCUSED.store(false, Relaxed);
+        assert_eq!(crate::haptics::focused_stream(Some(42)), None);
         touched();
         assert_eq!(untouched_for(), None, "in another window");
         FOCUSED.store(true, Relaxed);
+        assert_eq!(crate::haptics::focused_stream(Some(42)), Some(42));
+        assert_eq!(crate::haptics::focused_stream(None), None);
         assert_eq!(untouched_for(), None, "the window in front is no touch");
         touched();
         let at_once = untouched_for().expect("a touch");

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Reuse skuzadev's controller speaker path (de3a1dfa, d958b287, 6dd7de21, a0bcfc07).
 //! `gameinput.dll`: input devices from the host. The title gets two: one
 //! gamepad and the keyboard, both connected from the start to the end.
 //!
@@ -111,6 +112,8 @@ pub(crate) fn f10_open() -> bool {
 mod script;
 mod sdl;
 mod speaker;
+#[cfg(test)]
+use larp_game::settings as speaker_settings;
 mod stats;
 
 /// The documented errors.

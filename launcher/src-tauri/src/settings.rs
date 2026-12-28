@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -63,13 +64,13 @@ fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
     def.choice_index(value).map(|i| def.choices[i].text)
 }
 
+pub(crate) fn entries(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.trim_start_matches('\u{feff}').lines().filter_map(entry)
+}
+
 pub(crate) fn parse(text: &str) -> Values {
     let mut values = Values::new();
-    for (key, value) in text
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(entry)
-    {
+    for (key, value) in entries(text) {
         if let Some(def) = launcher_settings().find(|def| !def.at_launch() && def.key == key)
             && let Some(value) = parse_value(def, value)
         {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check the Native footer against the Normal panel.
 use super::layout::*;
 use super::*;
 use crate::{text::{fit, measure}, widgets, Rect};
@@ -284,5 +285,32 @@ fn menu_hud_and_notices_share_background_opacity() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn renderer_name_changes_only_the_space_below_the_version() {
+    let mut view = page();
+    view.status = Some(Status { text: "Settings saved".into(), problem: false });
+    for (scale, preset) in [
+        (0.5, "ink"), (0.55, "ink"), (0.75, "obsidian"), (0.8, "paper"), (0.9, "chalk"), (1.0, "ember"),
+        (1.1, "vice"), (1.2, "leonida"), (1.5, "ocean"), (2.0, "zinc"),
+    ] {
+        let theme = Theme::parse(preset);
+        let normal = view.draw_with_opacity(&theme, scale, 80);
+        let native = view.draw_native(&theme, scale, 80);
+        assert_eq!((normal.width, normal.height), (native.width, native.height));
+        let mut changed = 0;
+        for i in 0..normal.pixels.len() {
+            if normal.pixels[i] != native.pixels[i] || normal.alpha[i] != native.alpha[i] {
+                assert_eq!(normal.alpha[i], 204, "overlap at scale {scale}");
+                let x = (i % normal.width as usize) as f32 / scale;
+                let y = (i / normal.width as usize) as f32 / scale;
+                assert!(x >= EDGE - 2.0 / scale && x < EDGE + 56.0 && y >= FOOT.center().y + 4.0 && y < FOOT.bottom(),
+                    "renderer mark outside the footer at {x}, {y} ({scale})");
+                changed += 1;
+            }
+        }
+        assert!(changed > 40);
     }
 }

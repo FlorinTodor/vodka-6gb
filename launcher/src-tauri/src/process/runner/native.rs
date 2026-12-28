@@ -1,3 +1,20 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
+// VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
+// VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
+// VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
+// VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
+// VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
+// VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
+// VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
+// VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
+// VODKA Continued, 2026-12-28. Carry the active mod profile into the separate play button.
+// VODKA Continued, 2026-12-28. Carry Auto with Ultrawide through the standalone shortcut.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -7,7 +24,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, Channel, Defaults, EDGE, KEYS, STICKS, TOUCH, UNSET};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -34,6 +51,22 @@ pub(super) fn signal(event: &OwnedHandle) -> Result<()> {
     Ok(())
 }
 
+// Send only explicit desktop choices. Native will read the player's own
+// overrides before deciding which of these packages, if any, to load.
+fn desktop_packages(cmd: &mut Command, launch: &config::LaunchOptions, arch: &str) {
+    let hook = nvidia_hook(launch, Some(arch));
+    if matches!(hook, NvidiaHook::MfgFrom2x | NvidiaHook::MfgFrom3x) {
+        cmd.args(["--desktop-mfg-from", if hook == NvidiaHook::MfgFrom2x { "2" } else { "3" }]);
+        if !launch.mfg_unlocker.as_os_str().is_empty() {
+            cmd.arg("--desktop-mfg-file").arg(&launch.mfg_unlocker);
+        }
+    }
+    if launch.dlss_int8 != "off" {
+        cmd.arg(if hook == NvidiaHook::Int8 { "--desktop-int8-fg" } else { "--desktop-int8" })
+            .arg(&launch.dlss_int8);
+    }
+}
+
 // Freeze the active profile at launch. The desktop may save other edits
 // while the helper is starting. The only shared settings path is the
 // resolved bindings file when the player explicitly chose to share it.
@@ -45,8 +78,44 @@ fn play_command(
     cmd.arg("play")
         .arg(&config.paths.game_dir)
         .args(["--desktop-stop", id]);
+    // The separate Play button uses the standalone cache but the same
+    // installed mods as Renderer. Only forward folders the Mods page accepts.
+    cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
+    if let Ok(root) = crate::mods::runner(config) {
+        cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
+        if let Some(identity) = crate::mods::native_vise_identity(root) {
+            cmd.env("VODKA_NATIVE_VISE", identity);
+        }
+        // Keep the standalone environment isolated except for these two
+        // mod restrictions from the active profile.
+        for (key, value) in config::custom_env(&launch.custom_env)? {
+            if matches!(key.as_str(), "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY") {
+                cmd.env(key, value);
+            }
+        }
+        if launch.disable_native_mods || crate::mods::inherited_mod_opt_out() {
+            cmd.env("LARP_NO_MODS", "1");
+        }
+        if !launch.disable_native_mods {
+            cmd.arg("--mods");
+            if let Ok(Some(dir)) = crate::mods::extra_dir(config) {
+                cmd.arg("--mods-dir").arg(dir);
+            }
+        }
+    }
+    // Match the profile used for hosted play without inheriting forced
+    // effects from a parent process. Enabled still means Auto.
+    for key in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_LIGHTBAR"] {
+        cmd.env_remove(key);
+    }
+    crate::process::environment::dualsense_output(&mut cmd, launch);
+    // Do not inherit stale overrides when the active profile asks for Auto.
+    cmd.env_remove("LARP_RR_PRESET").env_remove("LARP_DLSS_PRESET");
+    crate::process::environment::dlss_presets(&mut cmd, launch);
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
+    } else if launch.ultrawide {
+        cmd.arg("--ultrawide");
     }
     for (arg, value) in [
         ("--card-budget", launch.card_budget),
@@ -131,6 +200,29 @@ fn emit_native(app: &AppHandle, status: &Status) {
     let _ = app.emit("process-status", payload);
 }
 
+// The desktop catalog may be older than Native's. Preserve 5x and 6x
+// requests from newer profiles without enabling them for Normal. As in the
+// Native INI, bare numbers count extra frames, not the final multiplier.
+fn generation_default(key: &str, text: &str) -> u8 {
+    let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else { return UNSET };
+    settings::entries(text).filter(|&(name, _)| name == key).filter_map(|(_, raw)| {
+        if def.is_default_value(raw) {
+            return Some(UNSET);
+        }
+        if let Some(i) = def.choice_index(raw) {
+            return Some(def.choices[i].value as u8);
+        }
+        if key == "frame_generator" {
+            return (raw.eq_ignore_ascii_case("auto") || raw.parse::<f64>().ok() == Some(0.0)).then_some(0);
+        }
+        ["5x", "6x"].iter().enumerate().find_map(|(i, label)| {
+            let extra = 4 + i as u8;
+            (raw.eq_ignore_ascii_case(label)
+                || raw.parse::<f64>().is_ok_and(|v| (v - f64::from(extra)).abs() < 1e-4)).then_some(extra)
+        })
+    }).last().unwrap_or(UNSET)
+}
+
 // The active profile is already saved under the settings gate. Read only
 // its title settings, never inactive profiles, arbitrary variables or an
 // alternative native data directory. No file is created for missing settings.
@@ -138,9 +230,10 @@ fn profile_defaults(data: &Path) -> Defaults {
     if !data.is_absolute() {
         return Defaults::default();
     }
-    let Ok(values) = settings::load(data) else {
+    let Ok(text) = settings::read_optional(&settings::path(data)) else {
         return Defaults::default();
     };
+    let values = settings::parse(&text);
     let choice = |key: &str, inherit: bool, unit: f64| {
         let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
         let value = values
@@ -148,6 +241,11 @@ fn profile_defaults(data: &Path) -> Defaults {
             .map(String::as_str)
             .or_else(|| if inherit { def.layer_default() } else { None })?;
         Some((def.choices[def.choice_index(value)?].value * unit).round() as u8)
+    };
+    let integer = |key: &str| {
+        let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
+        let index = def.choice_index(values.get(key)?)?;
+        Some(def.choices[index].value as u16)
     };
     Defaults {
         hide_pipeline_banner: false,
@@ -159,6 +257,23 @@ fn profile_defaults(data: &Path) -> Defaults {
         scale: choice("panel_scale", true, 100.0).unwrap_or(UNSET),
         sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         edge: EDGE.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
+        dualsense: DUALSENSE.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        hdr: HDR.map(integer),
+        frame_rate: integer("frame_rate"),
+        camera: CAMERA.map(|key| choice(key, false, 1.0)),
+        shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
+        generation: GENERATION.map(|(key, _)| generation_default(key, &text)),
+        latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        image_quality: IMAGE_QUALITY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        neural: NEURAL.map(|(key, unit)| {
+            let Some(value) = values.get(key) else { return UNSET };
+            let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else { return UNSET };
+            let Some(index) = def.choice_index(value) else { return UNSET };
+            neural_code(def.choices[index].value, unit)
+        }),
+        effects: EFFECTS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        warp: WARP.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
@@ -201,19 +316,24 @@ impl Runner {
         let root = launcher.parent().context("Missing launcher folder")?;
         let mut installation = crate::instance::lock_runner(&app, root, &launcher)?;
         let helper = crate::native_helper(&launcher).context("Missing native package")?;
-        let saved = Config::read_saved(base)?.context("Save the active profile first")?;
+        let mut saved = Config::read_saved(base)?.context("Save the active profile first")?;
         ensure!(
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
                 && saved.paths.data_dir == config.paths.data_dir
                 && saved.paths.bindings == config.paths.bindings
+                && saved.paths.mods_dir == config.paths.mods_dir
+                && saved.paths.larp_exe == config.paths.larp_exe
                 && saved.launch == config.launch,
             "Save the active profile before native play"
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
+        // As for hosted play, ignore NVIDIA choices on other adapters for this run only.
+        configure_for_vendor(&mut saved, Kind::Play, hardware.vendor_id)?;
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
+        desktop_packages(&mut cmd, &saved.launch, &hardware.arch);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -352,6 +472,320 @@ mod tests {
     }
 
     #[test]
+    fn separate_native_uses_the_desktop_hook_policy_and_preserves_the_profile() {
+        let options = |config: &Config, vendor, arch| {
+            let mut saved = config.clone();
+            configure_for_vendor(&mut saved, Kind::Play, vendor).unwrap();
+            let mut cmd = Command::new("unused");
+            desktop_packages(&mut cmd, &saved.launch, arch);
+            cmd.get_args().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let mut config = Config::default();
+        let rtx = Some(0x10de);
+        for arch in ["turing", "ampere", "ada", "blackwell", "unknown"] {
+            let minimum = match arch {
+                "turing" | "ampere" => Some("2"),
+                "ada" => Some("3"),
+                _ => None,
+            };
+            for enabled in [false, true] {
+                config.launch.use_mfg_unlocker = enabled;
+                for &mode in config::DLSS_INT8_MODES {
+                    config.launch.dlss_int8 = mode.into();
+                    let fg = minimum == Some("2") && mode != "off";
+                    let mut want = Vec::new();
+                    if let Some(rate) = minimum.filter(|_| enabled && !fg) {
+                        want.extend(["--desktop-mfg-from", rate]);
+                    }
+                    if mode != "off" {
+                        want.extend([if fg { "--desktop-int8-fg" } else { "--desktop-int8" }, mode]);
+                    }
+                    assert_eq!(options(&config, rtx, arch), want, "{arch} {enabled} {mode}");
+                    for vendor in [Some(0x1002), Some(0x8086), None] {
+                        assert!(options(&config, vendor, arch).is_empty());
+                    }
+                    assert_eq!(config.launch.dlss_int8, mode);
+                    assert_eq!(config.launch.use_mfg_unlocker, enabled);
+                }
+            }
+        }
+        let custom = tempfile::tempdir().unwrap();
+        config.launch.mfg_unlocker = custom.path().join("custom path.dll");
+        config.launch.dlss_int8 = "off".into();
+        assert_eq!(options(&config, rtx, "ada"), [
+            "--desktop-mfg-from", "3", "--desktop-mfg-file", config.launch.mfg_unlocker.to_str().unwrap(),
+        ]);
+        assert!(options(&config, rtx, "blackwell").is_empty());
+    }
+
+    #[test]
+    fn generation_follows_the_last_valid_active_profile_choices() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; GENERATION.len()];
+        assert_eq!(profile_defaults(dir).generation, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (rate, extra) in [("off", 0), ("2x", 1), ("3x", 2), ("4x", 3), ("5x", 4), ("6X", 5)] {
+            for (provider, code) in [("auto", 0), ("dlss", 1), ("fsr", 2), ("XeSS", 3)] {
+                let text = format!("\u{feff}frame_generation = {rate} ; old\nframe_generator = {provider} # saved\n");
+                std::fs::write(&path, &text).unwrap();
+                assert_eq!(profile_defaults(dir).generation, [extra, code], "{text}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+        for (text, expected) in [
+            ("frame_generation = 5x\nframe_generation = 7x\nframe_generator = invalid", [4, UNSET]),
+            ("frame_generation = 2x\nframe_generation = 6x", [5, UNSET]),
+            ("frame_generation = 5x\nframe_generation = off", [0, UNSET]),
+            ("frame_generation = 4.0\nframe_generator = 3", [4, 3]),
+            ("frame_generation = 5\nframe_generator = 0", [5, 0]),
+            ("frame_generation = 6\nframe_generator = 5", empty),
+            ("frame_generation = 6x\nframe_generation = default\nframe_generator = fsr\nframe_generator = default", empty),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(profile_defaults(dir).generation, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn latency_passes_explicit_desktop_values_and_leaves_default_choices_unset() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; LATENCY.len()];
+        assert_eq!(profile_defaults(dir).latency, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (text, expected) in [
+            ("reflex = off", [0, UNSET]),
+            ("reflex = on", [1, UNSET]),
+            ("reflex = boost", [2, UNSET]),
+            ("anti_lag = off", [UNSET, 0]),
+            ("anti_lag = on", [UNSET, 1]),
+            ("reflex = boost\nreflex = off\nanti_lag = off", [0, 0]),
+            ("reflex = 2\nanti_lag = 1", [2, 1]),
+            ("reflex = on\nreflex = default\nanti_lag = invalid", empty),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(profile_defaults(dir).latency, expected, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn image_quality_passes_explicit_desktop_values_and_leaves_default_choices_unset() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; IMAGE_QUALITY.len()];
+        assert_eq!(profile_defaults(dir).image_quality, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut count = 0;
+        for (index, (key, unit)) in IMAGE_QUALITY.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            for choice in def.choices {
+                let text = format!("[picture]\n{key} = {}\n", choice.text);
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = empty;
+                expected[index] = (choice.value * f64::from(unit)).round() as u8;
+                assert_eq!(profile_defaults(dir).image_quality, expected, "{text}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+                count += 1;
+            }
+            for value in ["default", "invalid"] {
+                std::fs::write(&path, format!("[picture]\n{key} = {value}\n")).unwrap();
+                assert_eq!(profile_defaults(dir).image_quality, empty, "{key} = {value}");
+            }
+        }
+        assert_eq!(count, 26);
+        std::fs::write(&path, "[picture]\nupscaler = dlss\nupscaler_mode = quality\n\
+            upscaler_sharpening = off\nupscaler_sharpener = rcas\nray_reconstruction = off\n").unwrap();
+        assert_eq!(profile_defaults(dir).image_quality, [1, 67, 0, 0, 0]);
+        std::fs::write(&path, "upscaler = xess\nupscaler = off\nupscaler_mode = auto\n").unwrap();
+        assert_eq!(profile_defaults(dir).image_quality, [0, UNSET, UNSET, UNSET, UNSET]);
+    }
+
+    #[test]
+    fn raw_reflections_use_the_active_profile_without_rewriting_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).raw_reflections, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (value, expected) in [("off", Some(false)), ("on", Some(true)), ("default", None), ("invalid", None)] {
+            let text = format!("[picture]\nraw_reflections = {value}\n");
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(profile_defaults(dir).raw_reflections, expected, "{value}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn native_neural_preferences_include_auto_and_explicit_zero_but_skip_absent_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; NEURAL.len()];
+        assert_eq!(profile_defaults(dir).neural, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut count = 0;
+        for (index, (key, unit)) in NEURAL.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            for choice in def.choices {
+                let text = format!("[picture]\n{key} = {}\n", choice.text);
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = empty;
+                expected[index] = neural_code(choice.value, unit);
+                assert_ne!(expected[index], UNSET);
+                assert_eq!(profile_defaults(dir).neural, expected, "{text}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+                count += 1;
+            }
+            for value in ["default", "invalid"] {
+                std::fs::write(&path, format!("[picture]\n{key} = {value}\n")).unwrap();
+                assert_eq!(profile_defaults(dir).neural, empty, "{key} = {value}");
+            }
+        }
+        assert_eq!(count, 38);
+        std::fs::write(&path, "[picture]\nneural_rendering = off\nneural_rendering_skin_detail = auto\n").unwrap();
+        let values = profile_defaults(dir).neural;
+        assert_eq!((values[0], values[7]), (0, 101));
+    }
+
+    #[test]
+    fn native_screen_effects_only_inherit_explicit_desktop_choices() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; EFFECTS.len()];
+        assert_eq!(profile_defaults(dir).effects, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (index, (key, _)) in EFFECTS.into_iter().enumerate() {
+            for (value, want) in [("off", 0), ("on", 1), ("default", UNSET), ("invalid", UNSET)] {
+                let text = format!("[picture]\n{key} = {value}\n");
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = empty;
+                expected[index] = want;
+                assert_eq!(profile_defaults(dir).effects, expected, "{key} = {value}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn native_lamp_shadows_follow_the_active_profile_without_writing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).shadow_smoothing, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (mode, expected) in [("off", Some(false)), ("on", Some(true)), ("default", None), ("bad", None)] {
+            let ini = format!("[picture]\nshadow_smoothing = {mode}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).shadow_smoothing, expected);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
+    }
+
+    #[test]
+    fn native_warp_distinguishes_off_default_and_every_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).warp, [UNSET; 2]);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (mode, reach, expected) in [
+            ("off", "1.0", [0, 10]), ("on", "1.5", [1, 15]),
+            ("on", "1.9", [1, 19]), ("on", "2.5", [1, 25]),
+            ("on", "3.0", [1, 30]), ("on", "4.0", [1, 40]),
+            ("default", "default", [UNSET, UNSET]), ("unknown", "NaN", [UNSET, UNSET]),
+        ] {
+            let ini = format!("[picture]\nframe_warp = {mode}\nframe_warp_reach = {reach}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).warp, expected, "{ini}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
+    }
+
+    #[test]
+    fn native_camera_uses_the_active_profile_without_modifying_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).camera, [None, None]);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (view, fov, expected) in [
+            ("off", "70", [Some(0), Some(70)]),
+            ("on", "91", [Some(1), Some(91)]),
+            ("vehicles", "120", [Some(2), Some(120)]),
+            ("default", "default", [None, None]),
+            ("unknown", "121", [None, None]),
+        ] {
+            let ini = format!("[picture]\nfirst_person = {view}\nfirst_person_fov = {fov}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).camera, expected, "{ini}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
+    }
+
+    #[test]
+    fn native_frame_cap_uses_the_active_profile_in_fps() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).frame_rate, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (text, expected) in [
+            ("25", Some(25)), ("30", Some(30)), ("60", Some(60)), ("120", Some(120)),
+            ("default", None), ("0", None), ("-1", None),
+        ] {
+            let ini = format!("[picture]\nframe_rate = {text}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).frame_rate, expected, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
+    }
+
+    #[test]
+    fn native_hdr_defaults_use_only_the_active_title_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).hdr, [None; HDR.len()]);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ini = "[picture]\nhdr=on\nhdr_peak_brightness=4000\nhdr_black_level=0\nhdr_brightness=75\nhdr_paper_white=500\n";
+        std::fs::write(&path, ini).unwrap();
+        assert_eq!(profile_defaults(dir).hdr, [Some(1), Some(4000), Some(0), Some(75), Some(500)]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        let next = "hdr=off\nhdr_peak_brightness=9999\nhdr_brightness=20\nhdr_brightness=default\nhdr_paper_white=203\n";
+        std::fs::write(&path, next).unwrap();
+        assert_eq!(profile_defaults(dir).hdr, [Some(0), None, None, None, Some(203)]);
+        for (i, key) in HDR.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|def| def.key == key).unwrap();
+            for c in def.choices {
+                let text = format!("{key} = {}\n", c.text);
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = [None; HDR.len()];
+                let value = c.value as u16;
+                assert_eq!(f64::from(value), c.value);
+                expected[i] = Some(value);
+                assert_eq!(profile_defaults(dir).hdr, expected, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn desktop_shortcuts_follow_the_saved_profile_without_writing_it() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -442,6 +876,13 @@ mod tests {
             ..usual
         });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), touch);
+        let pad = "[controller]\ncontroller_connection=usb\ncontroller_vibration_strength=7\ncontroller_haptics_boost=high\ncontroller_trigger_strength=13\ncontroller_speaker=off\ncontroller_light_bar=bad\n";
+        std::fs::write(&path, pad).unwrap();
+        let mut dualsense = [UNSET; DUALSENSE.len()];
+        dualsense[..4].copy_from_slice(&[2, 7, 31, 13]);
+        dualsense[9] = 0;
+        assert_eq!(profile_defaults(dir), Defaults { dualsense, ..usual });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pad);
         let appearance = "panel_position=bottom-center\npanel_scale=125%\noverlay_opacity=55%\n";
         std::fs::write(&path, appearance).unwrap();
         assert_eq!(
@@ -485,6 +926,68 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn native_play_passes_the_saved_dlss_presets_only_on_nvidia() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut saved = Config::default();
+        saved.paths.game_dir = base.join("game");
+        saved.paths.data_dir = base.join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for &rr in config::RR_PRESETS {
+            for &sr in config::DLSS_PRESETS {
+                saved.launch.rr_preset = rr.into();
+                saved.launch.dlss_preset = sr.into();
+                for vendor in [Some(0x10de), Some(0x1002), None] {
+                    let mut effective = saved.clone();
+                    configure_for_vendor(&mut effective, Kind::Play, vendor).unwrap();
+                    let cmd = play_command(Path::new("helper"), &effective, "id", base, None).unwrap();
+                    for (key, preset, auto) in [("LARP_RR_PRESET", rr, "auto"), ("LARP_DLSS_PRESET", sr, DEFAULT)] {
+                        let (_, value) = cmd.get_envs().find(|(k, _)| *k == key).unwrap();
+                        let expected = (vendor == Some(0x10de) && preset != auto).then_some(preset);
+                        assert_eq!(value.and_then(|v| v.to_str()), expected, "{key} with {sr} and {rr}");
+                    }
+                    assert_eq!(saved.launch.rr_preset, rr);
+                    assert_eq!(saved.launch.dlss_preset, sr);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_play_passes_only_the_profiles_controller_output_choices() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut c = Config::default();
+        c.paths.game_dir = base.join("game");
+        c.paths.data_dir = base.join("data");
+        std::fs::create_dir(&c.paths.game_dir).unwrap();
+        std::fs::create_dir(&c.paths.data_dir).unwrap();
+        let make = |c: &Config| play_command(Path::new("helper"), c, "id", base, None).unwrap();
+        let ordinary = make(&c);
+        let env = ordinary.get_envs().collect::<std::collections::HashMap<_, _>>();
+        for name in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_LIGHTBAR"] {
+            assert_eq!(env.get(OsStr::new(name)), Some(&None));
+        }
+        assert_eq!(env[OsStr::new("LARP_DS_TRIGGER_STRENGTH")], Some(OsStr::new("strong")));
+        c.launch.ds_triggers = false;
+        c.launch.ds_haptics = false;
+        c.launch.ds_trigger_strength = "weak".into();
+        c.launch.ds_lightbar = "amber".into();
+        let custom = make(&c);
+        let env = custom.get_envs().collect::<std::collections::HashMap<_, _>>();
+        for (key, value) in [
+            ("LARP_DS_HAPTICS", "0"),
+            ("LARP_DS_TRIGGERS", "0"),
+            ("LARP_DS_TRIGGER_STRENGTH", "weak"),
+            ("LARP_DS_LIGHTBAR", "amber"),
+        ] {
+            assert_eq!(env[OsStr::new(key)], Some(OsStr::new(value)));
+        }
     }
 
     #[test]
@@ -568,6 +1071,61 @@ mod tests {
     }
 
     #[test]
+    fn separate_play_uses_the_saved_mod_profile_and_independent_vise_switch() {
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("runner");
+        let mut config = Config::default();
+        config.paths.larp_exe = root.join("vodka-continued.exe");
+        config.paths.mods_dir = dir.path().join("extra mods");
+        config.paths.game_dir = dir.path().join("game");
+        for path in [&root, &config.paths.mods_dir, &config.paths.game_dir] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(&config.paths.larp_exe, []).unwrap();
+        fs::write(root.join("vise_core.dll"), []).unwrap();
+        let mut proxy = b"MZ...vise_core_bootstrap\0".to_vec();
+        proxy.extend("VISE_XINPUT_NO_BOOTSTRAP\0".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(root.join("xinput1_4.dll"), proxy).unwrap();
+        let identity = crate::mods::native_vise_identity(&root).unwrap();
+        let inherited = crate::mods::inherited_mod_opt_out();
+        if !inherited {
+            // Repeat in a child to check inherited opt-out vs a saved zero.
+            assert!(std::env::var_os("VODKA_TEST_MOD_OPT_OUT").is_none());
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("VODKA_TEST_MOD_OPT_OUT", "1")
+                .env("LARP_NO_MODS", "1")
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && log.contains("1 passed"), "{log}");
+        }
+        for vise in [true, false] {
+            for off in [false, true] {
+                config.launch.disable_native_mods = off;
+                let diagnostic = if off || inherited { "0" } else { "1" };
+                config.launch.custom_env = format!("LARP_NO_MODS={diagnostic}; LARP_MODS_DIR_ONLY=1; LARP_KILLS_GO_ON=all");
+                let cmd = play_command(Path::new("helper"), &config, "id", dir.path(), None).unwrap();
+                let args: Vec<_> = cmd.get_args().skip(4).collect();
+                if off {
+                    assert!(args.is_empty());
+                } else {
+                    assert_eq!(args, [OsStr::new("--mods"), OsStr::new("--mods-dir"), config.paths.mods_dir.as_os_str()]);
+                }
+                let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+                assert_eq!(env[OsStr::new("VODKA_NATIVE_INSTALL_DIR")], Some(root.as_os_str()));
+                assert_eq!(env[OsStr::new("VODKA_NATIVE_VISE")], vise.then_some(OsStr::new(&identity)));
+                assert_eq!(env[OsStr::new("LARP_NO_MODS")], Some(OsStr::new("1")));
+                assert_eq!(env[OsStr::new("LARP_MODS_DIR_ONLY")], Some(OsStr::new("1")));
+                assert!(!env.contains_key(OsStr::new("LARP_KILLS_GO_ON")));
+            }
+            if vise {
+                fs::rename(root.join("xinput1_4.dll"), root.join("xinput1_4.dll.off")).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn desktop_play_freezes_only_supported_options() {
         let mut config = Config::default();
         let dir = tempfile::tempdir().unwrap();
@@ -589,6 +1147,12 @@ mod tests {
                 "id"
             ]
         );
+        config.launch.ultrawide = true;
+        assert_eq!(&args(&config)[4..], ["--ultrawide"]);
+        for size in ["3840x1080", "5120x1440", "3440x1440", "2880x1920", "1600x1200"] {
+            config.launch.resolution = size.into();
+            assert_eq!(&args(&config)[4..], ["--resolution", size]);
+        }
         config.launch.resolution = "1920x1080".into();
         config.launch.card_budget = Some(6144);
         config.launch.stream_budget = Some(2048);

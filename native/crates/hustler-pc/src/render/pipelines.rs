@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
@@ -43,6 +44,16 @@ use windows::core::{Interface, PCSTR};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
+mod rr_raw;
+pub(super) use rr_raw::RawReflections;
+pub(crate) use rr_raw::validate_raw;
+#[cfg(test)]
+pub(super) use rr_raw::check_states;
+
+// VODKA Continued, 2026-12-27. Use the lamp filter only with its own validated plan.
+#[path = "pack/smooth.rs"]
+mod smooth;
+pub(crate) use smooth::shadow_warning;
 use super::bindings::Bindings;
 use super::compiled::{self, Compiled, NAMELESS, Name};
 use super::desc::{Graphics, Input, Pipeline, Stage, TOPOLOGY_QUADS, TOPOLOGY_RECTANGLES};
@@ -387,6 +398,12 @@ pub struct Pipelines {
 struct Shared {
     device: ID3D12Device2,
     pack: Arc<Pack>,
+    // These five are prepared together only on request. Keep them separate
+    // from stock lookups and alive until the renderer releases its device.
+    raw_reflections: OnceLock<Result<RawReflections, String>>,
+    // Present only after the driver accepted the replacement. Hand off the first
+    // PSO once. Subsequent requests, including eviction, use the usual cache.
+    smooth: Option<Mutex<Option<(ID3D12PipelineState, bool)>>>,
     compiled: Option<Compiled>,
     /// Set where pipelines are only finished for later ([`Pipelines::finishing`]).
     finished: OnceLock<Finished>,
@@ -446,9 +463,17 @@ impl Pipelines {
 
     /// The same, which keeps what the driver makes.
     pub(crate) fn with(device: &ID3D12Device, pack: Arc<Pack>, threads: usize, compiled: Option<Compiled>) -> Result<Self, String> {
-        let shared = Arc::new(Shared {
+        Self::with_shadows(device, pack, threads, compiled, crate::settings::smooth_shadows())
+    }
+
+    fn with_shadows(
+        device: &ID3D12Device, pack: Arc<Pack>, threads: usize, compiled: Option<Compiled>, shadows: bool,
+    ) -> Result<Self, String> {
+        let mut shared = Shared {
             device: device.cast().map_err(|e| format!("a device without pipeline streams: {e}"))?,
             pack,
+            raw_reflections: OnceLock::new(),
+            smooth: None,
             compiled,
             finished: OnceLock::new(),
             most_ahead: if threads > 2 { threads - 2 } else { usize::MAX },
@@ -472,7 +497,9 @@ impl Pipelines {
             going: Mutex::default(),
             gone: AtomicU64::new(0),
             again: AtomicU64::new(0),
-        });
+        };
+        shared.smooth = smooth::prepare(&shared, shadows).map(|state| Mutex::new(Some(state)));
+        let shared = Arc::new(shared);
         let start = |n| {
             let shared = shared.clone();
             std::thread::Builder::new().name(format!("pipelines {n}")).spawn(move || shared.make_all()).map_err(|e| format!("a thread for pipelines: {e}"))
@@ -760,7 +787,14 @@ impl Shared {
 
     /// What a pipeline reads, and what it is made of.
     fn recipe(&self, of: &Pipeline, quad: bool) -> Result<(Arc<Plan>, Recipe), String> {
-        let programs = Programs::of(&self.pack, of, quad)?;
+        let mut programs = Programs::of(&self.pack, of, quad)?;
+        if self.smooth.is_some() && of.compute == Some(smooth::HASH) && !quad && of.graphics.is_none() {
+            smooth::select(&mut programs)?;
+        }
+        self.for_programs(of, quad, programs)
+    }
+
+    fn for_programs(&self, of: &Pipeline, quad: bool, programs: Programs) -> Result<(Arc<Plan>, Recipe), String> {
         let inputs = programs.first.stage == Stage::Vertex && of.graphics.as_ref().is_some_and(|g| !g.inputs.is_empty());
         let mut stages = vec![(programs.first.stage, &*programs.first.bindings)];
         match &programs.pixel {
@@ -851,7 +885,12 @@ impl Shared {
         let Some(now) = made.take_on() else { return };
         let (began, at_work) = (Instant::now(), AtWork::now());
         // (A panic, whatever it were, must not leave a draw waiting for ever.)
-        let make = || recipe.make(&self.device, &self.pack, self.compiled.as_ref());
+        let make = || {
+            if recipe.programs.smooth && let Some(state) = self.smooth.as_ref().and_then(|slot| lock(slot).take()) {
+                return Ok(state);
+            }
+            recipe.make(&self.device, &self.pack, self.compiled.as_ref())
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| Err("its making panicked".to_owned()));
         let micros = began.elapsed().as_micros() as u64;
         if now && began.elapsed() >= LONG && self.long.fetch_add(1, Ordering::AcqRel) < TOLD {
@@ -989,6 +1028,7 @@ enum Pixel {
 }
 
 struct Programs {
+    smooth: bool,
     first: Shader,
     pixel: Pixel,
 }
@@ -1019,20 +1059,21 @@ impl Programs {
             None if quad => Pixel::MaskAlone,
             None => Pixel::None,
         };
-        Ok(Self { first: shader(stage, hash)?, pixel })
+        Ok(Self { smooth: false, first: shader(stage, hash)?, pixel })
     }
 
     /// The code of the first program and of the pixel program, in the forms that fit each other. An error says what does not.
-    fn code(&self, pack: &Pack) -> Result<(Code, Option<Taken>), String> {
+    fn code(&self, pack: &Pack) -> Result<(Taken, Option<Taken>), String> {
         let first = &self.first;
         let mesh = first.stage == Stage::Mesh;
         let pixel = match &self.pixel {
-            Pixel::None => return Ok((first.code.clone(), None)),
+            Pixel::None if self.smooth => return Ok((Taken::Smooth, None)),
+            Pixel::None => return Ok((Taken::Of(first.code.clone()), None)),
             Pixel::Of(p) => Taken::Of(p.code.clone()),
             Pixel::MaskAlone => Taken::MaskAlone,
         };
         let Some(why) = values::misfit(&values::handed_on(&first.code)?, &values::taken(&pixel)?, mesh) else {
-            return Ok((first.code.clone(), Some(pixel)));
+            return Ok((Taken::Of(first.code.clone()), Some(pixel)));
         };
         // A mesh program that hands on too much for its usual form: the one joined with this pixel program.
         let mut forms = joined::forms(first.hash).filter(|_| mesh).peekable();
@@ -1051,12 +1092,13 @@ impl Programs {
                 own = Some((handed.len(), code));
             }
         }
-        own.map(|(_, code)| (code, Some(Taken::Of(pixel)))).ok_or_else(|| format!("no joined form of the mesh program fits; its usual form: {why}"))
+        own.map(|(_, code)| (Taken::Of(code), Some(Taken::Of(pixel)))).ok_or_else(|| format!("no joined form of the mesh program fits; its usual form: {why}"))
     }
 }
 
-/// The pixel program's code.
+/// A packed program or a built-in shader with its own root signature.
 enum Taken {
+    Smooth,
     Of(Code),
     MaskAlone,
 }
@@ -1067,6 +1109,7 @@ impl std::ops::Deref for Taken {
     fn deref(&self) -> &[u8] {
         match self {
             Self::Of(code) => code,
+            Self::Smooth => smooth::CODE,
             Self::MaskAlone => QUAD_MASK_SHADER,
         }
     }

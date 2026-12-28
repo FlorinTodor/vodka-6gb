@@ -1,4 +1,12 @@
+// VODKA Continued, 2026-12-28. Honor the raw reflection override on standalone NVIDIA play.
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
+// VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Report only the current standalone play log.
 // VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
@@ -36,7 +44,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--mods] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.\nStandalone play loads DLL and ASI mods beside the generated program only with --mods. Use a launcher resolution preset.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress, manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -80,6 +88,50 @@ impl Helper {
     }
 }
 
+// Play native can offer two candidates on Ada. Only the renderer
+// knows whether the player's Native INI overrides the desktop profile.
+#[derive(Default)]
+struct DesktopPackages {
+    mfg_from: Option<u8>,
+    custom: Option<PathBuf>,
+    int8: Option<(String, bool)>,
+}
+
+impl DesktopPackages {
+    fn requested(&self) -> bool {
+        self.mfg_from.is_some() || self.int8.is_some() || self.custom.is_some()
+    }
+
+    fn valid(&self) -> bool {
+        (self.custom.is_none() || self.mfg_from.is_some())
+            && !(self.mfg_from.is_some() && self.int8.as_ref().is_some_and(|(_, fg)| *fg))
+    }
+
+    fn configure(&self, cmd: &mut Command, mut verified: impl FnMut(&str) -> Option<PathBuf>) {
+        if let Some(minimum) = self.mfg_from {
+            cmd.env("VODKA_NATIVE_MFG_FROM", minimum.to_string());
+            // An explicit custom file is the player's choice, never a
+            // reason to substitute the bundled version if it disappears.
+            let path = match &self.custom {
+                Some(path) => (path.is_absolute()
+                    && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                    && path.is_file()).then(|| path.clone()),
+                None => verified("mfg").map(|root| root.join("mfg/MFGUnlocker.dll")),
+            };
+            if let Some(path) = path {
+                cmd.env("VODKA_NATIVE_MFG_FILE", path);
+            }
+        }
+        if let Some((mode, generation)) = &self.int8 {
+            if let Some(root) = verified("dlss-int8") {
+                Helper::Int8 { mode: mode.clone(), generation: *generation }.configure(cmd, &root);
+            } else {
+                cmd.env("VODKA_NATIVE_INT8_MISSING", "1");
+            }
+        }
+    }
+}
+
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 struct Session {
     action: Action,
@@ -87,21 +139,27 @@ struct Session {
     game: PathBuf,
     root: PathBuf,
     resolution: String,
+    ultrawide: bool,
     // Package selection is part of the preparation key. A one-run opt-out
     // must still validate every file in the prepared generation.
     nvidia: bool,
     skip_nvidia: bool,
     helper: Option<Helper>,
+    desktop_packages: DesktopPackages,
     optional: Vec<&'static str>,
     fetch: bool,
     profile: bool,
     warmup: bool,
     mods: bool,
+    mods_dir: Option<PathBuf>,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
     desktop_stop: Option<String>,
     bindings: Option<PathBuf>,
     controller_only: Option<&'static str>,
+    dlss_preset: Option<String>,
+    rr_preset: Option<String>,
+    pad_output: PadOutput,
     dred: Option<&'static str>,
     hide_pipeline_banner: bool,
     card_budget: Option<u64>,
@@ -139,22 +197,69 @@ struct Desktop<'a> {
 #[serde(default, rename_all = "camelCase")]
 struct Launch {
     resolution: String,
+    ultrawide: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_cache_gb: Option<u64>,
     gpu_crash_diagnostics: bool,
     hide_pipeline_banner: bool,
+    dlss_preset: Option<String>,
+    rr_preset: Option<String>,
+    #[serde(flatten)]
+    pad_output: PadOutput,
 }
 
 impl Default for Launch {
     fn default() -> Self {
         Self {
             resolution: "default".into(),
+            ultrawide: false,
             card_budget: None,
             stream_budget: None,
             dstorage_cache_gb: None,
             gpu_crash_diagnostics: false,
+            dlss_preset: None,
+            rr_preset: None,
+            pad_output: PadOutput::default(),
             hide_pipeline_banner: false,
+        }
+    }
+}
+
+// Direct --launcher-config accepts these four saved fields. The separate
+// desktop button supplies the same values to this helper for this play only.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PadOutput {
+    ds_triggers: Option<bool>,
+    ds_haptics: Option<bool>,
+    ds_trigger_strength: Option<String>,
+    ds_lightbar: Option<String>,
+}
+
+impl PadOutput {
+    fn from_desktop(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            ds_triggers: (get("LARP_DS_TRIGGERS").as_deref() == Some("0")).then_some(false),
+            ds_haptics: (get("LARP_DS_HAPTICS").as_deref() == Some("0")).then_some(false),
+            ds_trigger_strength: get("LARP_DS_TRIGGER_STRENGTH"),
+            ds_lightbar: get("LARP_DS_LIGHTBAR"),
+        }
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        // As in Normal, enabled means Auto. Force-on would affect Xbox pads.
+        if self.ds_triggers == Some(false) {
+            cmd.env("LARP_DS_TRIGGERS", "0");
+        }
+        if self.ds_haptics == Some(false) {
+            cmd.env("LARP_DS_HAPTICS", "0");
+        }
+        if let Some(strength @ ("strong" | "medium" | "weak" | "off")) = self.ds_trigger_strength.as_deref() {
+            cmd.env("LARP_DS_TRIGGER_STRENGTH", strength);
+        }
+        if let Some(color @ ("off" | "blue" | "red" | "amber" | "magenta" | "white")) = self.ds_lightbar.as_deref() {
+            cmd.env("LARP_DS_LIGHTBAR", color);
         }
     }
 }
@@ -210,6 +315,13 @@ fn card_record(hosted: bool, asked: Option<&str>) -> &'static str {
         Some(asked) if hosted && !["", "0", "off"].contains(&asked) => "1",
         _ => "faults",
     }
+}
+
+// Windows may retain the spelling of an inherited key after an override.
+fn preset_request<'a>(cmd: &'a Command, key: &str) -> Option<&'a OsStr> {
+    cmd.get_envs()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, value)| value)
 }
 
 fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
@@ -454,12 +566,15 @@ impl Session {
             _ => return Err(USAGE.into()),
         };
         let mut resolution = None;
+        let mut ultrawide = false;
         let mut config = None;
         let mut profile = false;
         let mut skip_nvidia = false;
         let mut helper = None;
+        let mut desktop_packages = DesktopPackages::default();
         let mut int8_fg = false;
         let mut warmup = false;
+        let mut mods_dir = None;
         let mut desktop_stop = None;
         let mut bindings = None;
         let mut controller_only = None;
@@ -480,8 +595,15 @@ impl Session {
                     }
                     desktop_stop = Some(id.to_owned());
                 }
-                "--mods" if !mods && action != Action::Prepare => mods = true,
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
+                "--mods" if !mods && action != Action::Prepare => mods = true,
+                "--mods-dir" if mods_dir.is_none() && action != Action::Prepare => {
+                    let dir = PathBuf::from(args.next().ok_or(USAGE)?);
+                    if !dir.is_absolute() || !dir.is_dir() {
+                        return Err("Use --mods-dir with an existing absolute folder.".into());
+                    }
+                    mods_dir = Some(dir);
+                }
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--launcher-config" if config.is_none() && action != Action::Prepare => {
                     config = Some(args.next().ok_or(USAGE)?);
@@ -539,6 +661,25 @@ impl Session {
                         _ => return Err(USAGE.into()),
                     });
                 }
+                "--desktop-mfg-from" if desktop_packages.mfg_from.is_none() => {
+                    desktop_packages.mfg_from = Some(match args.next() {
+                        Some("2") => 2,
+                        Some("3") => 3,
+                        _ => return Err(USAGE.into()),
+                    });
+                }
+                "--desktop-mfg-file" if desktop_packages.custom.is_none() => {
+                    // Keep even an invalid legacy path as an explicit choice. Only
+                    // the game knows whether the saved Native settings need it.
+                    desktop_packages.custom = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                "--desktop-int8" | "--desktop-int8-fg" if desktop_packages.int8.is_none() => {
+                    let mode = args.next().ok_or(USAGE)?;
+                    if !matches!(int8::dlss_int8_modes(mode), Ok(Some(_))) {
+                        return Err(USAGE.into());
+                    }
+                    desktop_packages.int8 = Some((mode.to_owned(), arg == "--desktop-int8-fg"));
+                }
                 "--mfg" if helper.is_none() => helper = Some(Helper::Mfg),
                 "--dlss-int8" if helper.is_none() => {
                     let mode = args.next().ok_or(USAGE)?;
@@ -554,10 +695,10 @@ impl Session {
                 }
                 "--hosted" if !hosted => hosted = true,
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
-                "--resolution" if resolution.is_none() => match args.next() {
-                    Some(value) if value == "auto" || larp_game::settings::output_choice(value).is_some() => resolution = Some(value),
-                    _ => return Err(USAGE.into()),
-                },
+                "--ultrawide" if !ultrawide => ultrawide = true,
+                "--resolution" if resolution.is_none() => {
+                    resolution = Some(args.next().ok_or(USAGE)?);
+                }
                 _ => return Err(USAGE.into()),
             }
         }
@@ -568,8 +709,11 @@ impl Session {
             *generation = true;
         }
         if (helper.is_some() && (hosted || skip_nvidia || action == Action::Prepare))
+            || (desktop_packages.requested() && (desktop_stop.is_none() || helper.is_some()
+                || config.is_some() || hosted || skip_nvidia || !desktop_packages.valid()))
             || (profile && !nvidia)
             || (hosted && (fetch || mods))
+            || (mods_dir.is_some() && !mods)
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
             || !root.is_absolute()
@@ -579,14 +723,22 @@ impl Session {
         }
         // Merge once so explicit options always win, in either order. Apply
         // the same native range checks to saved and command-line values.
-        let saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
+        let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
+        if desktop_stop.is_some() && config.is_none() {
+            saved.pad_output = PadOutput::from_desktop(|name| env::var(name).ok());
+            saved.dlss_preset = env::var("LARP_DLSS_PRESET").ok();
+            saved.rr_preset = env::var("LARP_RR_PRESET").ok();
+        }
         let resolution = resolution.unwrap_or(match saved.resolution.as_str() {
             "default" => "auto",
             other => other,
         });
+        if ultrawide && (hosted || action == Action::Prepare || resolution != "auto") {
+            return Err("Use --ultrawide with standalone plan or play and --resolution auto.".into());
+        }
         if resolution != "auto" && larp_game::settings::output_choice(resolution).is_none() {
             return Err(
-                "Unsupported native resolution. Use --resolution auto or a listed size.".into(),
+                "Unsupported native resolution. Use --resolution auto or a launcher preset.".into(),
             );
         }
         let card_budget = card_budget.or(saved.card_budget);
@@ -618,15 +770,21 @@ impl Session {
             root,
             game,
             resolution: resolution.into(),
+            ultrawide: resolution == "auto" && (ultrawide || saved.ultrawide),
             nvidia,
             skip_nvidia,
             helper,
+            desktop_packages,
             optional: Vec::new(),
             profile,
             warmup,
-            desktop_stop,
+            mods_dir,
             bindings,
             controller_only,
+            pad_output: saved.pad_output,
+            dlss_preset: saved.dlss_preset,
+            rr_preset: saved.rr_preset,
+            desktop_stop,
             dred,
             hide_pipeline_banner: hide_pipeline_banner.unwrap_or(saved.hide_pipeline_banner),
             card_budget,
@@ -691,6 +849,30 @@ impl Session {
             .is_ok_and(|s| s.success())
     }
 
+    // Recheck each candidate on every start, including supervised restarts.
+    // The INT8 package writes its own INI. Keep that write out of the install.
+    fn desktop_package(&self, name: &str) -> Option<PathBuf> {
+        let sdk = self.sdk();
+        if self.has(&sdk, name) {
+            return Some(sdk);
+        }
+        let install = self.bin.parent()?;
+        if !self.has(install, name) {
+            return None;
+        }
+        if name == "mfg" {
+            return Some(install.to_owned());
+        }
+        let cache = self.root.join("cache/desktop-packages");
+        if !self.has(&cache, name) {
+            run(self.tool("shadermaker.exe").arg("stage").arg(install).arg(&cache).arg(name)).ok()?;
+            if !self.has(&cache, name) {
+                return None;
+            }
+        }
+        Some(cache)
+    }
+
     fn ray_reconstruction_stage(&self, dir: &Path) -> Option<Command> {
         const DLL: &str = "dlss/nvngx_dlssd.dll";
         let sdk = self.sdk();
@@ -727,19 +909,44 @@ impl Session {
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
             .env("LARP_CACHE_DIR", self.root.join("cache"));
-        // Standalone isolation strips LARP_* overrides. Keep an explicit
-        // request to disable third-party code even when --mods was passed.
+        // Preparation never runs third-party code. Standalone sessions do
+        // not inherit player folders or consent from a desktop launch.
         let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
-        if check || (!self.hosted && (!self.mods || disabled)) {
-            cmd.env("LARP_NO_MODS", "1");
-        }
         let installation = self.bin.parent().filter(|_| self.hosted);
-        cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
-        if let Some(dir) = installation {
-            cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
-            if !check && env::var_os("VODKA_NATIVE_VISE").as_deref() == Some(OsStr::new("1")) {
-                cmd.env("VODKA_NATIVE_VISE", "1");
+        if check || self.action == Action::Prepare || (!self.hosted && (!self.mods || disabled)) {
+            cmd.env("LARP_NO_MODS", "1");
+        } else if !self.hosted {
+            // Keep the player's mods outside the disposable generation.
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", &self.root);
+            if let Some(dir) = &self.mods_dir {
+                cmd.env("LARP_MODS_DIR", dir);
             }
+        }
+        // The desktop's separate Play button points to the verified runner
+        // while keeping its own standalone cache and ultrawide configuration.
+        let shortcut = self.desktop_stop.as_ref()
+            .and_then(|_| env::var_os("VODKA_NATIVE_INSTALL_DIR"))
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute());
+        if let Some(dir) = installation.or(shortcut.as_deref()) {
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
+            if !check && self.action == Action::Play {
+                if let Some(identity) = env::var_os("VODKA_NATIVE_VISE") {
+                    cmd.env("VODKA_NATIVE_VISE", identity);
+                }
+                if !self.hosted && self.mods && let Some(extra) = &self.mods_dir {
+                    // Keep an exclusive folder exclusive even if DLL loading
+                    // is off, so the adapter stays excluded as well.
+                    cmd.env("LARP_MODS_DIR", extra);
+                    if env::var("LARP_MODS_DIR_ONLY").is_ok_and(|v| v.trim() == "1") {
+                        cmd.env("LARP_MODS_DIR_ONLY", "1");
+                    }
+                }
+            }
+        }
+        cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
+        if !self.hosted && !check && self.ultrawide {
+            cmd.env("LARP_ULTRAWIDE", "1");
         }
         let limit = if check {
             DEFAULT_DSTORAGE_GB
@@ -758,6 +965,24 @@ impl Session {
         }
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+            // Hosted play already has the launcher's environment. For SR
+            // "default" means Auto. Only RR uses that word to ask NVIDIA.
+            if !self.hosted && !check && self.action != Action::Prepare {
+                if env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|value| value == "1") {
+                    cmd.env("LARP_REFLEX_WITH_XEFG", "1");
+                }
+                for key in ["LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP", "LARP_RR_RAW"] {
+                    if let Some(value) = env::var_os(key) {
+                        cmd.env(key, value);
+                    }
+                }
+                if let Some(preset @ ("J" | "K" | "L" | "M")) = self.dlss_preset.as_deref() {
+                    cmd.env("LARP_DLSS_PRESET", preset);
+                }
+                if let Some(preset @ ("D" | "E" | "F" | "default")) = self.rr_preset.as_deref() {
+                    cmd.env("LARP_RR_PRESET", preset);
+                }
+            }
             if !check && let Some(helper) = &self.helper {
                 helper.configure(&mut cmd, &self.sdk());
             }
@@ -777,6 +1002,9 @@ impl Session {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
         }
         if !check {
+            if !self.hosted && self.action != Action::Prepare {
+                self.pad_output.apply(&mut cmd);
+            }
             if let Some(icons) = self.controller_only {
                 cmd.env("VODKA_NATIVE_CONTROLLER_ONLY", "1")
                     .env("LARP_MNK", "0");
@@ -959,6 +1187,16 @@ impl Session {
         }
         if self.action == Action::Plan {
             println!("Native Series X resolution: {}", self.resolution);
+            if !self.hosted {
+                if self.mods && !env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+                    if let Some(dir) = &self.mods_dir {
+                        println!("First mod folder: {}", dir.display());
+                    }
+                    println!("Default mod folder: {}", self.root.join("mods").display());
+                } else {
+                    println!("Native mods: off");
+                }
+            }
             if self.dstorage_gb == 0 {
                 println!("DirectStorage texture disk cache: off");
             } else {
@@ -987,6 +1225,13 @@ impl Session {
                 println!("GPU crash diagnostics requested: {details}");
             }
             let mut preview = self.runtime(&self.root.join("<generation>"), false);
+            if let Some(value) = preset_request(&preview, "LARP_DLSS_PRESET") {
+                println!("Super Resolution preset requested: {}", value.to_string_lossy());
+            }
+            if let Some(value) = preset_request(&preview, "LARP_RR_PRESET") {
+                let preset = if value == "default" { "NVIDIA default".into() } else { value.to_string_lossy() };
+                println!("Ray Reconstruction preset requested: {preset}");
+            }
             if self.bindings.is_some() {
                 preview.env("LARP_MNK_BINDINGS", "<shared bindings>");
             }
@@ -1045,6 +1290,9 @@ impl Session {
                         cmd
                     }
                 };
+                if self.nvidia && !self.skip_nvidia && !self.hosted && self.desktop_stop.is_some() {
+                    self.desktop_packages.configure(&mut cmd, |name| self.desktop_package(name));
+                }
                 cmd.env("VODKA_NATIVE_ADAPTER", &adapter);
                 cmd
             },

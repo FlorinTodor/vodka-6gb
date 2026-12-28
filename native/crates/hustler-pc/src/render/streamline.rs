@@ -1,3 +1,11 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Reflex sleep and marker policies (2f8e90c2, 15449c1f).
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
+// VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-26. Revisit a low startup count after actual generation.
 // VODKA Continued, 2026-12-26. Distinguish reported, accepted and shown frame counts for F10.
 // VODKA Continued, 2026-12-26. Retry rejected higher multipliers on later presents.
@@ -17,11 +25,13 @@
 //! `streamline` beside the program (`LARP_PC_STREAMLINE_PATH`). What is missing is said in the log, and the game runs without it.
 #![allow(dead_code, clippy::not_unsafe_ptr_arg_deref)]
 
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LUID;
@@ -40,7 +50,7 @@ const VIEWPORT: u32 = 0;
 /// The state the copies of depth and motion are in at the present: read by any shader but a pixel's.
 pub(crate) const INPUT_STATE: u32 = 0x40;
 
-/// What the player chose last: see [`count`] and [`low_latency`].
+/// What the player chose last: see [`count`] and [`reflex_request`].
 static COUNT: AtomicU32 = AtomicU32::new(0);
 static MODE: AtomicU32 = AtomicU32::new(1);
 
@@ -56,16 +66,27 @@ pub(super) fn requested() -> u32 {
 
 /// The option `frame_generation`; from the next frame on.
 pub(crate) fn generate(count: Option<f64>) {
-    COUNT.store(count.map_or(0, |n| n.clamp(0.0, 3.0) as u32), Relaxed);
+    COUNT.store(requested_extras(count), Relaxed);
 }
 
-/// Reflex's mode: 0 off, 1 on, 2 with boost. While frames are generated it is never off: NVIDIA's frame generation does not run without.
-pub(crate) fn low_latency() -> u32 {
-    mode_with(MODE.load(Relaxed), count())
+/// Chosen mode, effective mode and the DLSS-G request that can force Reflex On.
+pub(super) fn reflex_request() -> (u32, u32, u32) {
+    let chosen = MODE.load(Relaxed);
+    let requested = count();
+    (chosen, mode_with(chosen, requested, generating), requested)
 }
 
-fn mode_with(chosen: u32, count: u32) -> u32 {
-    chosen.max(u32::from(count > 0))
+/// Read the player's choice once so the panel can explain a DLSS-G override.
+pub(super) fn reflex_modes() -> (u32, u32) {
+    let (chosen, effective, _) = reflex_request();
+    (chosen, effective)
+}
+
+fn mode_with(chosen: u32, requested: u32, accepted: impl FnOnce() -> u32) -> u32 {
+    // A provider switch can clear the request before DLSS-G accepts Off.
+    // Only consult the accepted options when about to drop Reflex.
+    if chosen != 0 { return chosen; }
+    u32::from(requested != 0 || accepted() != 0)
 }
 
 /// The option `reflex`; from the next frame on.
@@ -73,12 +94,12 @@ pub(crate) fn hold_back(mode: Option<f64>) {
     MODE.store(mode.map_or(1, |n| n.clamp(0.0, 2.0) as u32), Relaxed);
 }
 
-fn wanted() -> bool {
+pub(super) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
     *WANTED.get_or_init(|| std::env::var("LARP_PC_STREAMLINE").is_ok_and(|v| v.trim() == "1"))
 }
 
-/// Whether the option `reflex` does something: asked for, and nothing has failed (so far).
+/// Whether Streamline is requested and nothing has failed so far.
 pub(crate) fn there() -> bool {
     wanted() && MISSING.get().is_none()
 }
@@ -178,14 +199,35 @@ pub(crate) fn unavailable() -> Option<super::Unavailable> {
     }
 }
 
+/// Keep the native row useful when a different generator is available but
+/// this one could not start. Never print the driver's error or private paths.
+pub(super) fn generation_notice() -> &'static str {
+    use super::Unavailable::*;
+    if INTEL_AT_START.load(Relaxed) {
+        return "Restart with DLSS selected. XeSS reserved presentation at startup.";
+    }
+    match unavailable() {
+        Some(NotRequested) => "Enable NVIDIA support and restart for DLSS frame generation.",
+        Some(MissingRuntime) => "Install Streamline and restart for DLSS frame generation.",
+        Some(UpdateDriver) => "DLSS frame generation requires a newer NVIDIA driver.",
+        Some(UpdateWindows) => "DLSS frame generation requires a newer Windows version.",
+        Some(Scheduling) => "DLSS frame generation needs hardware-accelerated GPU scheduling.",
+        Some(Unsupported) => "DLSS generation is unsupported in this session. Check the launcher or choose FSR.",
+        Some(NotReady) => "Waiting for the Streamline swap chain.",
+        _ => "DLSS generation failed to start. Check the play log.",
+    }
+}
+
+static INTEL_AT_START: AtomicBool = AtomicBool::new(false);
+
 /// The host's swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// Highest confirmed extra frame limit for these buffers. Zero means unknown.
 static MOST: AtomicU32 = AtomicU32::new(0);
 
 // Streamline can report one extra before the first generated frame even
-// on a card that supports 4x. A report covering every menu choice needs
-// no warm-up. Only the presentation path updates this cache.
+// on a card that supports higher rates. A 4x or higher report needs no
+// warm-up. Only the presentation path updates this cache.
 fn record_limit(cache: &AtomicU32, reported: u32, shown: u32) {
     if (reported >= 3 || shown >= 2) && reported > cache.load(Relaxed) {
         cache.store(reported, Relaxed);
@@ -194,27 +236,82 @@ fn record_limit(cache: &AtomicU32, reported: u32, shown: u32) {
 /// The MFG Unlocker is loaded: it raises the count inside DLSS-G while the
 /// driver still says the card's own most, which then does not hold.
 static UNLOCKED: AtomicBool = AtomicBool::new(false);
-/// The most frames generated to each that the option offers (4x).
+// Streamline 2.14.16 sl_dlss_g.h counts interpolated frames, not total frames.
+// https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_dlss_g.h#L157-L163
+const MAX_EXTRAS: u32 = 5;
+static CUSTOM_HELPER: AtomicBool = AtomicBool::new(false);
+
+fn requested_extras(count: Option<f64>) -> u32 {
+    count.map_or(0, |n| n.clamp(0.0, f64::from(MAX_EXTRAS)) as u32)
+}
+
+/// Third-party generation paths retain the previous ceiling (4x).
 const UNLOCKED_MOST: u32 = 3;
 
 /// A frame generation that is not the card's own is loaded: the MFG
 /// Unlocker, or DLSS INT8 making the frames.
 static STOOD_IN: AtomicBool = AtomicBool::new(false);
 
-/// Whether Reflex's sleep is taken. As the other renderer has it: not while
-/// frames are generated by one that stands in, unless `LARP_SL_REFLEX_SLEEP`
-/// says otherwise.
-fn sleeps(said: &str, stood_in: bool, generating: bool) -> bool {
-    match said.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "always" => true,
-        "0" | "off" | "false" => false,
-        _ => !(stood_in && generating),
+static INT8_GENERATION: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn stack() -> larp_overlay::generation::DlssStack {
+    use larp_overlay::generation::DlssStack;
+    if INT8_GENERATION.load(Relaxed) {
+        DlssStack::Int8
+    } else if STOOD_IN.load(Relaxed) {
+        DlssStack::Unlocker
+    } else {
+        DlssStack::Native
     }
+}
+
+#[derive(Clone, Copy)]
+enum Sleep {
+    Auto,
+    Always,
+    Off,
+}
+
+impl Sleep {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Self::Auto,
+            "1" | "on" | "true" | "always" => Self::Always,
+            "0" | "off" | "false" => Self::Off,
+            _ => {
+                tracing::warn!("Invalid LARP_SL_REFLEX_SLEEP, using auto");
+                Self::Auto
+            }
+        }
+    }
+
+    fn enabled(self, limited: bool, stood_in: bool, extras: impl FnOnce() -> u32) -> bool {
+        match self {
+            Self::Auto => limited || !stood_in || extras() == 0,
+            Self::Always => true,
+            Self::Off => false,
+        }
+    }
+}
+
+/// A helper generating frames skips sleep in Auto unless Reflex is pacing them.
+pub(super) fn should_sleep(limited: bool) -> bool {
+    static POLICY: OnceLock<Sleep> = OnceLock::new();
+    let policy = POLICY.get_or_init(|| Sleep::parse(&std::env::var("LARP_SL_REFLEX_SLEEP").unwrap_or_default()));
+    policy.enabled(limited, STOOD_IN.load(Relaxed), generating)
 }
 
 /// The most that may be asked for, where the driver says `said`.
 fn most_of(said: u32) -> u32 {
-    if UNLOCKED.load(Relaxed) { UNLOCKED_MOST } else { said }
+    limit_for(said, UNLOCKED.load(Relaxed), STOOD_IN.load(Relaxed) || CUSTOM_HELPER.load(Relaxed))
+}
+
+fn limit_for(reported: u32, unlocked: bool, substitute: bool) -> u32 {
+    if unlocked {
+        UNLOCKED_MOST
+    } else {
+        reported.min(if substitute { UNLOCKED_MOST } else { MAX_EXTRAS })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,6 +336,12 @@ enum Raise {
 /// Last accepted request and its driver-limited extra frames (0 off).
 /// A later capability report does not change the options already given.
 struct Given {
+    // The last usable frame, separately from the driver's accepted options.
+    sizes: Option<[[u32; 2]; 3]>,
+    minimum: u32,
+    probe_after_resize: bool,
+    // A token may be missing when we turn Off. Clear tags at the next opportunity.
+    tags: bool,
     field: bool,
     requested: u32,
     applied: u32,
@@ -249,7 +352,60 @@ struct Given {
 }
 
 impl Given {
-    const OFF: Self = Self { field: false, requested: 0, applied: 0, resize: Resize::Stable, retry: None, raise: Raise::None };
+    const OFF: Self = Self {
+        sizes: None, minimum: 0, probe_after_resize: false, tags: false, field: false,
+        requested: 0, applied: 0, resize: Resize::Stable, retry: None, raise: Raise::None,
+    };
+
+    fn remember_minimum(&mut self, minimum: u32) {
+        if minimum > 0 {
+            self.minimum = minimum;
+        }
+    }
+
+    // Probe only on the presenting thread, before tagging the first frame
+    // with changed options. A new minimum can reject that very frame.
+    fn prepare<T>(&mut self, inputs: Option<T>, size: [u32; 2], count: u32, probe: impl FnOnce() -> u32) -> Option<T> {
+        let inputs = inputs?;
+        let fits = |minimum: u32| size.into_iter().all(|n| n >= minimum.max(1));
+        if count == 0 || size.contains(&0) || (!self.probe_after_resize && !fits(self.minimum)) {
+            return None;
+        }
+        if self.probe_after_resize || self.resize == Resize::Retry || self.requested != count {
+            // The new buffers may allow a lower minimum. A failed or empty
+            // probe cannot override the last positive report.
+            self.probe_after_resize = false;
+            self.remember_minimum(probe());
+        }
+        fits(self.minimum).then_some(inputs)
+    }
+
+    // Off needs no token. Submit it whenever untagged inputs interrupt
+    // an accepted On, including every retry until it is accepted.
+    fn options(&mut self, tagged: bool, count: u32, said: u32, options: &mut abi::DlssgOptions) -> Option<u32> {
+        if !tagged {
+            self.interrupt();
+        }
+        let wanted = if tagged { count } else { 0 };
+        let change = self.needs(wanted);
+        if !change && !matches!(self.raise, Raise::Try(_)) {
+            return None;
+        }
+        if !tagged {
+            options.mode = abi::DLSSG_OFF;
+        } else if !change && let Raise::Try(next) = self.raise {
+            options.num_frames_to_generate = next;
+        } else {
+            // One extra is the conservative trial when the probe could not tell us.
+            options.num_frames_to_generate = self.proposal(count, most_of(said));
+        }
+        Some(wanted)
+    }
+
+    fn interrupt(&mut self) {
+        self.sizes = None;
+        self.pause_raise();
+    }
 
     fn on(&self) -> bool {
         self.applied != 0
@@ -285,18 +441,42 @@ impl Given {
         }
     }
 
-    fn observe(&mut self, most: u32) {
-        if self.raise == Raise::Watch && self.resize == Resize::Stable && most > self.applied {
-            self.raise = Raise::Try(self.proposal(self.requested, most));
+    fn observe(&mut self, most: u32, code: i32, shown: u32) {
+        if code == abi::RESULT_WARN_OUT_OF_VRAM {
+            self.raise = Raise::None;
+        } else if self.raise == Raise::Watch && self.resize == Resize::Stable && code == abi::RESULT_OK && shown >= 2 {
+            let next = self.proposal(self.requested, most);
+            if next > self.applied {
+                self.raise = Raise::Try(next);
+            }
         }
     }
 
-    fn hold_off(&mut self) -> bool {
-        if self.resize != Resize::HoldOff {
-            return false;
+    fn before_resize(&mut self) {
+        self.interrupt();
+        self.probe_after_resize = true;
+        self.retry = None;
+    }
+
+    fn hold_off(&self) -> bool {
+        self.resize == Resize::HoldOff
+    }
+
+    fn release_token<T>(&self, number: u64, existing: Option<T>, get: impl FnOnce(u64) -> Option<T>) -> Option<T> {
+        if !self.tags || self.hold_off() {
+            return None;
         }
-        self.resize = Resize::Stable;
-        true
+        if number == 0 {
+            get(super::reflex::cleanup_number())
+        } else {
+            existing
+        }
+    }
+
+    fn finish_present(&mut self, succeeded: bool) {
+        if succeeded && self.hold_off() {
+            self.resize = Resize::Stable;
+        }
     }
 
     fn resized(&mut self, code: i32) -> bool {
@@ -318,7 +498,9 @@ impl Given {
                 self.raise = Raise::None;
                 if refused && applied > self.applied + 1 {
                     self.retry = Some((requested, applied - 1));
-                    self.raise = Raise::Try(applied - 1);
+                    // The failed submission can change the next reported
+                    // limit. Require a fresh sample before retrying.
+                    self.raise = Raise::Watch;
                 }
             } else if applied > 1 && refused {
                 self.retry = Some((requested, applied - 1));
@@ -331,7 +513,10 @@ impl Given {
         } else {
             Raise::None
         };
-        *self = Self { field: self.field, requested, applied, resize: Resize::Stable, retry: None, raise };
+        // A resize Off refused before ResizeBuffers may succeed at the
+        // next present. That plain picture must also succeed before On.
+        let resize = if self.resize == Resize::Retry && applied == 0 { Resize::HoldOff } else { Resize::Stable };
+        *self = Self { requested, applied, resize, retry: None, raise, ..*self };
         true
     }
 }
@@ -346,8 +531,14 @@ fn given() -> std::sync::MutexGuard<'static, Given> {
 /// (the title's and the generated), and its status.
 static SHOWN: AtomicU32 = AtomicU32::new(0);
 static STATUS: AtomicU32 = AtomicU32::new(0);
-/// Presents with frame generation on, since the start.
+/// Successful presents with a valid nonzero frame generation sample.
 static PRESENTS_ON: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn sampled_presents() -> u64 {
+    PRESENTS_ON.load(Relaxed)
+}
+
 /// And all the frames the window showed for them.
 static SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
 
@@ -372,20 +563,26 @@ fn reported(code: i32, said: u32) -> u32 {
 /// chosen; before the host device is made. Fails soft: what is not there is
 /// logged and left off.
 pub(crate) fn init(card: LUID) {
-    // A XeSS startup needs native objects throughout, even with the NVIDIA package installed.
-    if super::framegen::intel_requested() {
-        let _ = MISSING.set("XeSS owns presentation".into());
-        return;
+    let intel = super::framegen::intel_requested();
+    if intel {
+        INTEL_AT_START.store(true, Relaxed);
+        if !super::reflex::with_xefg() {
+            let _ = MISSING.set("XeSS owns presentation".into());
+            return;
+        }
+        // Keep the native queue and swap chain for XeSS. device_made
+        // already supports Reflex without DLSS-G or any proxy objects.
+        let _ = NO_FRAMES.set("XeSS owns presentation".into());
     }
     if !wanted() {
         let _ = MISSING.set("not asked for".into());
         return;
     }
-    if !helper() {
+    if !intel && !helper() {
         chosen_runtime();
     }
-    if let Err(why) = load_and_init(card) {
-        tracing::warn!(folder = %folder().display(), "Streamline: {why}; no frame generation and no Reflex");
+    if let Err(why) = load_and_init(card, intel) {
+        tracing::warn!(folder = %folder().display(), "Streamline: {why}; DLSS frame generation and Streamline Reflex unavailable");
         let _ = MISSING.set(why);
     }
 }
@@ -400,25 +597,67 @@ pub(super) fn helper_loaded() -> bool {
 /// generate more than one frame. True if one was named.
 fn helper() -> bool {
     let Some(path) = std::env::var_os("LARP_PC_FG_HELPER").filter(|p| !p.is_empty()) else { return false };
-    library(Path::new(&path));
+    CUSTOM_HELPER.store(library(Path::new(&path)), Relaxed);
     true
+}
+
+#[path = "../../../../mfg_menu.rs"]
+mod mfg_menu;
+
+static PACKAGE_NOTICE: OnceLock<&'static str> = OnceLock::new();
+
+pub(crate) fn package_notice() -> Option<&'static str> {
+    PACKAGE_NOTICE.get().copied()
+}
+
+fn package_problem(message: &'static str) {
+    tracing::warn!("{message}");
+    let _ = PACKAGE_NOTICE.set(message);
+}
+
+// The desktop only knows the card. Wait until after the Native file and
+// launch defaults have resolved. XeSS already returned before Streamline.
+fn desktop_mfg(minimum: Option<&str>, dlss: bool, extras: u32) -> bool {
+    dlss && match minimum {
+        Some("2") => extras >= 1,
+        Some("3") => extras >= 2,
+        _ => false,
+    }
 }
 
 /// What the launcher chose for this card's frame generation, loaded before Streamline and NGX as the normal renderer does: the MFG Unlocker, the
 /// DLSS INT8 package, or neither.
 fn chosen_runtime() {
-    let unlocker = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty());
+    let minimum = std::env::var("VODKA_NATIVE_MFG_FROM").ok();
+    let desktop = desktop_mfg(minimum.as_deref(), super::framegen::allows_dlss(), requested());
+    let unlocker = if desktop {
+        let file = std::env::var_os("VODKA_NATIVE_MFG_FILE").filter(|p| !p.is_empty());
+        if file.is_none() {
+            package_problem("MFG is missing or unverified. Check the launcher package or custom DLL and restart.");
+        }
+        file
+    } else {
+        std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty())
+    };
     let [its_turn, package] = providers(unlocker.is_some(), dlss_int8_wanted(), dlss_int8_fg());
+    if !its_turn && std::env::var_os("VODKA_NATIVE_INT8_MISSING").is_some() {
+        package_problem("DLSS INT8 is missing or unverified. Check the launcher package and restart.");
+    }
     if let Some(path) = unlocker.filter(|_| its_turn) {
         let as_streamline_says = std::env::var("LARP_MFG_STREAMLINE_MOST").is_ok_and(|v| v.trim() == "1");
+        if desktop && let Ok(root) = std::env::current_dir() {
+            mfg_menu::mark_mfg_menu_seen(&root);
+        }
         if std::path::absolute(&path).is_ok_and(|path| library(&path)) {
             STOOD_IN.store(true, Relaxed);
             UNLOCKED.store(!as_streamline_says, Relaxed);
+        } else {
+            package_problem("MFG could not load. Check the package and restart.");
         }
     }
     if package {
         int8();
-    } else if dlss_int8_wanted() {
+    } else if dlss_int8_wanted() && !desktop {
         tracing::warn!("frame generation: DLSS INT8 is not loaded, its upscaling either: the MFG Unlocker is, and the two cannot share a process (LARP_DLSS_INT8_FG)");
     }
 }
@@ -431,19 +670,34 @@ fn int8() {
         Some(dir) => std::path::absolute(dir),
         None => std::env::current_exe().map(|exe| exe.with_file_name("dlss-int8")),
     };
-    let Ok(dir) = dir else { return };
-    if let Some(missing) = [dir.join("dlssg_sm86.dll"), dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll")].iter().find(|p| !p.is_file()) {
-        tracing::warn!("frame generation: DLSS INT8 is asked for and {} is not there", missing.display());
-        return;
-    }
-    let ini = dir.join("dlssg_sm86.ini");
-    if let Err(error) = std::fs::write(&ini, dlss_int8_ini(sr, rr, dlss_int8_fg())) {
-        tracing::warn!("frame generation: {} could not be written ({error})", ini.display());
-        return;
-    }
-    if library(&dir.join("dlssg_sm86.dll")) && dlss_int8_fg() {
+    let Ok(dir) = dir else {
+        return package_problem("DLSS INT8 folder could not be resolved. Check the package and restart.");
+    };
+    let generation = dlss_int8_fg();
+    if let Err(why) = load_int8(&dir, sr, rr, generation, library) {
+        package_problem(why);
+    } else if generation {
+        INT8_GENERATION.store(true, Relaxed);
         STOOD_IN.store(true, Relaxed);
     }
+}
+
+fn load_int8(dir: &Path, sr: &str, rr: &str, generation: bool, load: impl FnOnce(&Path) -> bool) -> Result<(), &'static str> {
+    let dll = dir.join("dlssg_sm86.dll");
+    let backend = dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll");
+    if let Some(missing) = [&dll, &backend].into_iter().find(|p| !p.is_file()) {
+        tracing::warn!("frame generation: DLSS INT8 is asked for and {} is not there", missing.display());
+        return Err("DLSS INT8 files are missing. Check the package and restart.");
+    }
+    let ini = dir.join("dlssg_sm86.ini");
+    if let Err(error) = std::fs::write(&ini, dlss_int8_ini(sr, rr, generation)) {
+        tracing::warn!("frame generation: {} could not be written ({error})", ini.display());
+        return Err("Cannot write DLSS INT8 settings. Check folder permissions and restart.");
+    }
+    if !load(&dll) {
+        return Err("DLSS INT8 could not load. Check the package and restart.");
+    }
+    Ok(())
 }
 
 /// Loads a library that has to be there before Streamline, for the run. True if it is there.
@@ -461,7 +715,16 @@ fn library(path: &Path) -> bool {
     there
 }
 
-fn load_and_init(luid: LUID) -> Result<(), String> {
+fn requested_features(reflex_only: bool) -> (&'static [u32], u64) {
+    let flags = abi::DISABLE_CL_STATE_TRACKING | abi::DISABLE_DEBUG_TEXT | abi::USE_MANUAL_HOOKING;
+    if reflex_only {
+        (&[abi::FEATURE_REFLEX, abi::FEATURE_PCL], flags)
+    } else {
+        (&[abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL], flags | abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING)
+    }
+}
+
+fn load_and_init(luid: LUID, reflex_only: bool) -> Result<(), String> {
     let dir = folder();
     let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -482,7 +745,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
     let paths = [dir_wide.as_ptr(), dlss_wide.as_ptr()];
     let log_dir = std::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
     let log_wide = log_dir.as_deref().map(wide);
-    let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL];
+    let (features, flags) = requested_features(reflex_only);
     let preferences = abi::Preferences {
         base: abi::BaseStructure::new(abi::PREFERENCES, 1),
         show_console: false,
@@ -494,11 +757,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
         // No downloads: only what is in the folder runs.
-        flags: abi::DISABLE_CL_STATE_TRACKING
-            | abi::DISABLE_DEBUG_TEXT
-            | abi::USE_MANUAL_HOOKING
-            | abi::USE_DXGI_FACTORY_PROXY
-            | abi::USE_FRAME_BASED_RESOURCE_TAGGING,
+        flags,
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -537,7 +796,9 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
         }
     };
     let reflex = supported(abi::FEATURE_REFLEX, "Reflex");
-    if let Some(why) = frames_refused(reflex, supported(abi::FEATURE_DLSS_G, "DLSS frame generation"))? {
+    if reflex_only {
+        reflex?;
+    } else if let Some(why) = frames_refused(reflex, supported(abi::FEATURE_DLSS_G, "DLSS frame generation"))? {
         tracing::warn!("Streamline: {why}; no frame generation, Reflex stays");
         let _ = NO_FRAMES.set(why);
     }
@@ -709,6 +970,9 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     };
     let loaded_features = [(abi::FEATURE_DLSS_G, "DLSS frame generation"), (abi::FEATURE_REFLEX, "Reflex")];
     for (feature, name) in loaded_features {
+        if feature == abi::FEATURE_DLSS_G && functions.dlssg.is_none() {
+            continue;
+        }
         let mut version = abi::FeatureVersion {
             base: abi::BaseStructure::new(abi::FEATURE_VERSION, 1),
             version_sl: abi::Version::default(),
@@ -815,15 +1079,26 @@ pub(crate) fn reflex_ready() -> bool {
     FUNCTIONS.get().is_some()
 }
 
+fn optimize(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("on") || value.eq_ignore_ascii_case("true")
+}
+
+/// Diagnostic opt-in, matching sl_reflex.h and recompdev/tequila 0704de8a7e (GPL-3.0).
+pub(super) fn markers_to_optimize() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_SL_REFLEX_MARKERS_OPT").is_ok_and(|value| optimize(&value)))
+}
+
 /// The driver's low latency mode through Streamline: 0 off, 1 on, 2 on with
 /// boost. Streamline's result.
-pub(crate) fn reflex_mode(mode: u32) -> i32 {
+pub(crate) fn reflex_mode(mode: u32, frame_limit_us: u32) -> i32 {
     let Some(f) = FUNCTIONS.get() else { return -1 };
     let options = abi::ReflexOptions {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
-        frame_limit_us: 0,
-        use_markers_to_optimize: false,
+        frame_limit_us,
+        use_markers_to_optimize: markers_to_optimize(),
         virtual_key: 0,
         id_thread: 0,
     };
@@ -843,11 +1118,6 @@ fn token(frame: u64) -> Option<*mut abi::FrameToken> {
 /// Reflex's sleep before the simulation of `frame`.
 pub(crate) fn reflex_sleep(frame: u64) -> i32 {
     let (Some(f), Some(token)) = (FUNCTIONS.get(), token(frame)) else { return -1 };
-    static SAID: OnceLock<String> = OnceLock::new();
-    let said = SAID.get_or_init(|| std::env::var("LARP_SL_REFLEX_SLEEP").unwrap_or_default());
-    if !sleeps(said, STOOD_IN.load(Relaxed), generating() > 0) {
-        return abi::RESULT_OK;
-    }
     // SAFETY: thread-safe per `sl_reflex.h` for a live frame token.
     unsafe { (f.reflex_sleep)(token) }
 }
@@ -960,9 +1230,26 @@ fn camera_of<'a>(f: &'a Frame) -> Option<&'a Camera> {
     f.camera.as_ref().filter(|_| title_camera())
 }
 
-/// The last tagged frame's render, motion vector and back buffer sizes;
-/// a frame tagged at other sizes starts anew (reset). None after a resize.
-static SIZES: Mutex<Option<[[u32; 2]; 3]>> = Mutex::new(None);
+/// The frame never reached the swap chain. Discard interpolation history,
+/// keeping accepted options until Streamline accepts their replacement.
+pub(super) fn missed() {
+    given().interrupt();
+}
+
+fn within(size: [u32; 2], (width, height): (u64, u32)) -> bool {
+    !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height
+}
+
+fn texture_size(t: &ID3D12Resource) -> (u64, u32) {
+    // SAFETY: a live texture held through this call.
+    let desc = unsafe { t.GetDesc() };
+    (desc.Width, desc.Height)
+}
+
+// Streamline takes the extent of the active back buffer with a null resource.
+fn backbuffer(size: [u32; 2]) -> abi::ResourceTag {
+    abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::ONLY_VALID_NOW, abi::Extent::sized(size))
+}
 
 /// Whether a frame's numbers are fit to give Streamline: its jitter, motion
 /// vector scale and planes are numbers (the far plane may be infinite: an
@@ -972,10 +1259,7 @@ static SIZES: Mutex<Option<[[u32; 2]; 3]>> = Mutex::new(None);
 pub(super) fn fit(jitter: [f32; 2], vectors_scale: [f32; 2], planes: [f32; 2], sizes: [[u32; 2]; 2], copies: [(u64, u32); 2]) -> bool {
     let finite = jitter.iter().chain(&vectors_scale).all(|v| v.is_finite());
     let planes = !planes.iter().any(|p| p.is_nan()) && planes[0].min(planes[1]).is_finite();
-    let sizes = sizes
-        .into_iter()
-        .zip(copies)
-        .all(|(size, (width, height))| !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height);
+    let sizes = sizes.into_iter().zip(copies).all(|(size, copy)| within(size, copy));
     finite && planes && sizes
 }
 
@@ -1059,34 +1343,28 @@ fn constants(f: &Frame) -> abi::Constants {
 /// its upscaler dispatch; without, tags emptied: a menu or a load), and the
 /// options for `count` frames generated to it (0 off), given when they
 /// change. `number` is the frame's number in Reflex's markers. True if
-/// frames are generated to it.
+/// this frame can supply camera history for the next one.
 pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffers: u32, count: u32) -> bool {
     if !ready() {
         return false;
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.dlssg)) else { return false };
-    let token = token(number);
+    let frame_token = (number != 0).then(|| token(number)).flatten();
     let mut given = given();
-    // Off already used this present's options. Leave SIZES empty so the
-    // next tagged frame resets history, even if this one lacks a token.
     if given.hold_off() {
         return false;
     }
-    let Some(token) = token else {
-        given.pause_raise();
-        once!(warn, number, "Streamline: no frame token; frames are presented as they are");
-        return false;
-    };
+    // A missing token prevents tagging. Off takes only the viewport and
+    // must still be submitted, including retries after a refusal.
+    if frame_token.is_none() && number != 0 {
+        once!(warn, number, "Streamline: no frame token, requesting generation Off");
+    }
     let viewport = abi::ViewportHandle::new(VIEWPORT);
-    // A frame whose numbers are not fit ([`fit`]) is not tagged: frame
-    // generation is off for it, as in a menu.
     let frame = frame.filter(|f| {
-        let copies = [f.depth, f.vectors].map(|t| {
-            // SAFETY: the description of a live texture.
-            let desc = unsafe { t.GetDesc() };
-            (desc.Width, desc.Height)
-        });
-        let fit = fit(f.jitter, f.vectors_scale, f.planes, [f.render, f.vectors_size], copies);
+        let copies = [f.depth, f.vectors].map(texture_size);
+        let fit = fit(f.jitter, f.vectors_scale, f.planes, [f.render, f.vectors_size], copies)
+            && f.hudless.is_none_or(|(t, _)| within(size, texture_size(t)))
+            && f.distortion.is_none_or(|(t, extent)| within(extent, texture_size(t)));
         if !fit {
             once!(
                 warn,
@@ -1101,13 +1379,32 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         }
         fit
     });
-    let tagged = match frame {
-        Some(f) if count > 0 => {
+    let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+    options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+    options.on_error_callback = Some(present_error);
+    if !size.contains(&0) {
+        options.num_back_buffers = buffers;
+        options.color_width = size[0];
+        options.color_height = size[1];
+    }
+    let mut said = 1;
+    let mut low_memory = false;
+    let inputs = given.prepare(frame.zip(frame_token), size, count, || {
+        let mut state = abi::DlssgState::default();
+        // SAFETY: a structure to fill and complete options for this viewport.
+        let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
+        let most = if fine(code) { state.num_frames_to_generate_max } else { 0 };
+        low_memory = code == abi::RESULT_WARN_OUT_OF_VRAM;
+        said = reported(code, most);
+        record_limit(&MOST, most_of(most), 0);
+        if fine(code) { state.min_width_or_height } else { 0 }
+    });
+    let tagged = match inputs {
+        Some((f, token)) => {
             let sizes = [f.render, f.vectors_size, size];
-            let mut last_sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
             let mut constants = constants(f);
             // Other sizes than the last tagged frame's: start anew.
-            if *last_sizes != Some(sizes) {
+            if given.sizes != Some(sizes) {
                 constants.reset = abi::TRUE;
             }
             // SAFETY: constants for this frame and viewport.
@@ -1131,17 +1428,20 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
                 hudless_tag,
+                backbuffer(size),
                 abi::ResourceTag::new(field, abi::BUFFER_DISTORTION, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(extent)),
             ];
             // Clear a previous field exactly once before presenting an unwarped frame.
-            let tags = &tags[..if given.field || distortion.is_some() { 4 } else { 3 }];
+            let tags = &tags[..if given.field || distortion.is_some() { 5 } else { 4 }];
             // SAFETY: tags of live textures in the state they are in at the
             // present, which follows the lists that wrote them on the queue.
             let tagged = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+            given.tags = true;
             if tagged == abi::RESULT_OK {
                 given.field = distortion.is_some();
             } else {
                 if distortion.is_some() {
+                    given.field = true;
                     super::framewarp::refused();
                 }
                 once!(warn, "Streamline frame generation: slSetTagForFrame: {} ({tagged})", abi::result_name(tagged));
@@ -1174,56 +1474,32 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             }
             let done = code == abi::RESULT_OK && tagged == abi::RESULT_OK;
             if done {
-                *last_sizes = Some(sizes);
+                given.sizes = Some(sizes);
             }
             done
         }
-        _ => {
-            if given.on() || given.field {
-                // What was tagged may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_DISTORTION]
-                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-                let count = if given.field { 4 } else { 3 };
-                // SAFETY: null tags.
-                if unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count, std::ptr::null_mut()) } == abi::RESULT_OK {
-                    given.field = false;
-                }
-            }
-            false
-        }
+        None => false,
     };
-    let on = tagged && count > 0;
-    let wanted = if on { count } else { 0 };
-    let change = given.needs(wanted);
-    if change || matches!(given.raise, Raise::Try(_)) {
-        let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = buffers;
-        options.color_width = size[0];
-        options.color_height = size[1];
-        options.on_error_callback = Some(present_error);
-        options.num_frames_to_generate = 1;
-        let mut said = 1;
-        if !change && let Raise::Try(next) = given.raise {
-            options.num_frames_to_generate = next;
-        } else if on {
-            // The most the driver makes for these back buffers and size.
-            let mut state = abi::DlssgState::default();
-            // SAFETY: a structure to fill, with the options it reads.
-            let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
-            let most = if fine(code) { state.num_frames_to_generate_max } else { 0 };
-            said = reported(code, most);
-            record_limit(&MOST, most_of(most), 0);
-            // One extra is the conservative trial when the probe could not tell us.
-            options.num_frames_to_generate = given.proposal(count, most_of(said));
+    if !tagged && !size.contains(&0) && let Some(token) = given.release_token(number, frame_token, token) {
+        // Release any previously tagged inputs, including a field whose submission failed.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_BACKBUFFER, abi::BUFFER_DISTORTION]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::ONLY_VALID_NOW, abi::Extent::sized([0, 0])));
+        let count = if given.field { 5 } else { 4 };
+        // SAFETY: null resource tags clear references. No resource is sampled.
+        if unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count, std::ptr::null_mut()) } == abi::RESULT_OK {
+            given.tags = false;
+            given.field = false;
         }
+    }
+    if let Some(wanted) = given.options(tagged, count, said, &mut options) {
+        let on = wanted != 0;
         // SAFETY: filled options for the viewport, on the presenting thread.
         let mut code = unsafe { (functions.set_options)(&viewport, &options) };
         // A count the driver refuses although the Unlocker is loaded: its own most, for the rest of the run.
         if on && UNLOCKED.load(Relaxed) && code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM && options.num_frames_to_generate > said {
             tracing::warn!(asked = options.num_frames_to_generate, said, "Streamline frame generation: the unlocked count was refused");
             UNLOCKED.store(false, Relaxed);
-            MOST.store(said, Relaxed);
+            MOST.store(most_of(said), Relaxed);
             options.num_frames_to_generate = said;
             // SAFETY: as above.
             code = unsafe { (functions.set_options)(&viewport, &options) };
@@ -1237,20 +1513,27 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             result = abi::result_name(code),
             "Streamline frame generation options submitted"
         );
-        if given.accepted(wanted, applied, code) && !on {
+        // Keep the actual set_options result in the log. An earlier
+        // warning on the probe still rules out speculative increases.
+        let outcome = if low_memory && code == abi::RESULT_OK { abi::RESULT_WARN_OUT_OF_VRAM } else { code };
+        if given.accepted(wanted, applied, outcome) && !on {
             SHOWN.store(0, Relaxed);
         }
     }
-    if given.on() {
-        PRESENTS_ON.fetch_add(1, Relaxed);
+    if !given.on() {
+        given.sizes = None;
     }
-    given.on()
+    tagged && given.on()
 }
 
 unsafe extern "C" fn present_error(error: *const i32) {
     // SAFETY: the error for the call.
     let code = unsafe { error.as_ref() }.copied().unwrap_or(0);
     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline frame generation: a present failed");
+}
+
+fn displayed(succeeded: bool, code: i32, status: u32, reported: u32) -> u32 {
+    if succeeded && fine(code) && status == 0 { reported } else { 0 }
 }
 
 /// After the host's present through Streamline's swap chain: what the
@@ -1260,30 +1543,39 @@ pub(crate) fn presented(succeeded: bool) {
         return;
     }
     let watching = {
-        let given = given();
+        let mut given = given();
+        given.finish_present(succeeded);
         if !given.on() {
             return;
         }
-        (given.raise == Raise::Watch).then_some(given.applied)
+        given.raise == Raise::Watch
     };
     let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { (functions.get_state)(&viewport, &mut state, std::ptr::null()) };
+    // A failed present or an invalid sample cannot inherit the previous
+    // multiplier, even when the last options are still accepted.
+    let shown = displayed(succeeded, code, state.status, state.num_frames_actually_presented);
+    SHOWN.store(shown, Relaxed);
     if !fine(code) {
         return;
     }
     if code == abi::RESULT_WARN_OUT_OF_VRAM {
         once!(info, "Streamline: it says that the card's memory is full; frame generation goes on");
     }
-    SHOWN.store(state.num_frames_actually_presented, Relaxed);
-    SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
-    record_limit(&MOST, most_of(state.num_frames_to_generate_max), state.num_frames_actually_presented);
-    if succeeded && state.status == 0 && state.num_frames_actually_presented >= 2
-        && watching.is_some_and(|n| state.num_frames_to_generate_max > n)
+    if shown > 0 {
+        PRESENTS_ON.fetch_add(1, Relaxed);
+        SHOWN_ALL.fetch_add(u64::from(shown), Relaxed);
+    }
+    record_limit(&MOST, most_of(state.num_frames_to_generate_max), shown);
     {
-        given().observe(state.num_frames_to_generate_max);
+        let mut given = given();
+        given.remember_minimum(state.min_width_or_height);
+        if watching {
+            given.observe(most_of(state.num_frames_to_generate_max), code, shown);
+        }
     }
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
@@ -1301,13 +1593,12 @@ pub(crate) fn presented(succeeded: bool) {
 pub(crate) fn resizing() {
     // The next tagged frame starts anew.
     MOST.store(0, Relaxed);
-    *SIZES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if !ready() {
         return;
     }
     let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut given = given();
-    given.retry = None;
+    given.before_resize();
     if given.on() {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
@@ -1323,7 +1614,7 @@ pub(crate) fn resizing() {
 
 /// Totals including the base frame, as reported to the settings panel.
 /// Zero means no limit or output sample yet, or Off for the accepted options.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Generation {
     pub(crate) limit: u32,
     pub(crate) accepted: u32,
@@ -1337,10 +1628,9 @@ impl Generation {
     }
 }
 
-/// Read only cached data. Skip this poll if the presenter is submitting options.
-pub(crate) fn generation() -> Option<Generation> {
-    let state = GIVEN.try_lock().ok()?;
-    Some(Generation::of(MOST.load(Relaxed), state.applied, shown_each()))
+/// Read the accepted options on the presenting thread after the status query.
+pub(super) fn generation() -> Generation {
+    Generation::of(MOST.load(Relaxed), generating(), shown_each())
 }
 
 /// Frames the driver showed for the title's last presented one (its own and
@@ -1351,6 +1641,7 @@ pub fn shown_each() -> u32 {
 
 /// So many frames the window shows for one of the engine's, by what the driver said in about the last second; nothing while none are generated.
 /// (For one caller, who comes several times a second.)
+#[cfg(test)]
 pub(crate) fn shown_for_one() -> Option<f32> {
     static SEEN: Mutex<VecDeque<(Instant, u64, u64)>> = Mutex::new(VecDeque::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1372,7 +1663,13 @@ pub(crate) fn shown_for_one() -> Option<f32> {
 pub(crate) fn needs_off() -> bool {
     let mut given = given();
     // Cancel a pending lower trial even when no On request has succeeded.
-    given.needs(0) || given.resize == Resize::HoldOff
+    given.needs(0) || given.resize == Resize::HoldOff || given.tags
+}
+
+/// The request that led to the current options and the extras accepted for it.
+pub(super) fn generation_options() -> (u32, u32) {
+    let given = given();
+    (given.requested, given.applied)
 }
 
 /// Extra frames in the last accepted options (0 off). See [`shown_each`] for actual output.
@@ -1545,6 +1842,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn int8_reports_startup_failures_and_accepts_upscaling_alone() {
+        use std::fs;
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("native-int8-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dll = root.join("dlssg_sm86.dll");
+        let ini = root.join("dlssg_sm86.ini");
+        let backend = root.join("dlssg_sm86/backend/sm86_backend.dll");
+        fs::write(&dll, b"fixture").unwrap();
+        let rejected = || load_int8(&root, "M-INT8", "Mixed", true, |_| panic!("not ready")).unwrap_err();
+        assert!(rejected().contains("missing"));
+        fs::create_dir_all(backend.parent().unwrap()).unwrap();
+        fs::write(backend, b"fixture").unwrap();
+        fs::create_dir(&ini).unwrap();
+        assert!(rejected().contains("write"));
+        fs::remove_dir(&ini).unwrap();
+        for generation in [false, true] {
+            let start = |ok| load_int8(&root, "M-INT8", "Mixed", generation, |path| {
+                assert_eq!(path, dll);
+                ok
+            });
+            assert!(start(false).unwrap_err().contains("load"));
+            assert!(start(true).is_ok());
+            assert_eq!(fs::read_to_string(&ini).unwrap(), dlss_int8_ini("M-INT8", "Mixed", generation));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_hook_uses_the_effective_native_rate_and_provider() {
+        for minimum in [None, Some("2"), Some("3"), Some("4")] {
+            for extras in 0..=5 {
+                for dlss in [false, true] {
+                    let active = desktop_mfg(minimum, dlss, extras);
+                    let rate = extras + 1;
+                    assert_eq!(active, dlss && ((minimum == Some("2") && rate >= 2) || (minimum == Some("3") && rate >= 3)));
+                    // Ada can also have INT8 upscaling selected. Only one
+                    // package can load, and 2x does not need an unlocker.
+                    assert_eq!(providers(active, true, false), [active, !active]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn frame_generation_reports_the_support_check_result() {
         use crate::render::Unavailable::*;
         for (code, why) in [(2, UpdateDriver), (3, UpdateWindows), (4, Scheduling), (6, Unsupported), (7, Unsupported), (32, Unsupported), (-1, InitFailed)] {
@@ -1576,23 +1918,100 @@ mod tests {
     }
 
     #[test]
+    fn five_and_six_require_the_corresponding_driver_capacity() {
+        assert_eq!(requested_extras(None), 0);
+        assert_eq!(requested_extras(Some(6.0)), 5);
+        for requested in 0..=5 {
+            assert_eq!(requested_extras(Some(f64::from(requested))), requested);
+            for driver in 0..=7 {
+                for (unlock, helper) in [(false, false), (true, true), (false, true)] {
+                    let limit = limit_for(driver, unlock, helper);
+                    let next = Given::OFF.proposal(requested, limit);
+                    let expected = if unlock { 3 } else if helper { driver.min(3) } else { driver.min(5) };
+                    assert_eq!(next, requested.min(expected));
+                }
+            }
+        }
+        assert_eq!(limit_for(u32::MAX, false, false), 5);
+        assert_eq!(Generation::of(5, 5, 6), Generation { limit: 6, accepted: 6, shown: 6 });
+        assert_eq!(Generation::of(5, 4, 1), Generation { limit: 6, accepted: 5, shown: 1 });
+    }
+
+    #[test]
+    fn six_can_ramp_after_a_probe_and_back_off_without_retrying_a_refusal() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.observe(limit_for(5, false, false), abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(5));
+        assert!(!g.accepted(5, 5, abi::RESULT_FEATURE_NOT_SUPPORTED));
+        assert!(g.raise == Raise::Watch);
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(4));
+        assert_eq!(g.applied, 1);
+        assert!(g.accepted(5, 4, abi::RESULT_OK));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::None);
+        assert_eq!(g.applied, 4);
+        assert!(g.needs(0));
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        assert!(!g.on());
+        assert!(g.accepted(5, 3, abi::RESULT_WARN_OUT_OF_VRAM));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::None);
+    }
+
+    #[test]
+    fn rejected_increase_waits_for_a_new_limit_and_never_repeats_the_refusal() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(!g.accepted(5, 5, abi::RESULT_INVALID_PARAMETER));
+        assert!(g.raise == Raise::Watch);
+        for (most, code, shown) in [(5, -1, 6), (5, abi::RESULT_OK, 0), (5, abi::RESULT_OK, 1), (1, abi::RESULT_OK, 2)] {
+            g.observe(most, code, shown);
+            assert!(g.raise == Raise::Watch);
+        }
+        g.observe(3, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(3));
+        assert!(!g.accepted(5, 3, abi::RESULT_FEATURE_NOT_SUPPORTED));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(2));
+    }
+
+    #[test]
+    fn a_memory_warning_stops_both_new_and_retried_increases() {
+        for retry in [false, true] {
+            let mut g = Given::OFF;
+            assert!(g.accepted(5, 1, abi::RESULT_OK));
+            if retry {
+                g.observe(5, abi::RESULT_OK, 2);
+                assert!(!g.accepted(5, 5, abi::RESULT_INVALID_PARAMETER));
+            }
+            g.observe(5, abi::RESULT_WARN_OUT_OF_VRAM, 2);
+            g.observe(5, abi::RESULT_OK, 2);
+            assert!(g.raise == Raise::None);
+            assert_eq!(g.applied, 1);
+        }
+    }
+
+    #[test]
     fn resuming_a_limited_request_requires_a_new_sample() {
         let mut g = Given::OFF;
         assert!(g.accepted(3, 1, abi::RESULT_OK));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.needs(0));
         assert!(!g.accepted(0, 0, -1));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(!g.needs(3));
         assert!(g.raise == Raise::Watch);
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(3));
         g.pause_raise();
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(!g.needs(3));
-        g.observe(1);
+        g.observe(1, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Watch);
-        g.observe(2);
+        g.observe(2, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(2));
     }
 
@@ -1600,21 +2019,23 @@ mod tests {
     fn only_a_probe_limited_setting_can_follow_a_higher_live_limit() {
         let mut g = Given::OFF;
         assert!(g.accepted(3, 1, abi::RESULT_OK));
-        g.observe(1);
+        g.observe(1, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Watch);
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(3));
         assert!(!g.accepted(3, 3, abi::RESULT_INVALID_PARAMETER));
         assert_eq!(g.applied, 1);
+        assert!(g.raise == Raise::Watch);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(2));
         assert!(g.accepted(3, 2, abi::RESULT_OK));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::None);
         assert_eq!(g.applied, 2);
 
         assert!(g.accepted(0, 0, abi::RESULT_OK));
         assert!(g.accepted(3, 1, abi::RESULT_WARN_OUT_OF_VRAM));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::None);
     }
 
@@ -1679,6 +2100,10 @@ mod tests {
                 let disabled = code != -1;
                 assert_eq!(given.resized(code), disabled);
                 assert_eq!(given.hold_off(), disabled);
+                given.finish_present(false);
+                given.interrupt();
+                assert_eq!(given.hold_off(), disabled);
+                given.finish_present(true);
                 assert!(!given.hold_off());
                 assert_eq!(given.applied, if disabled { 0 } else { 2 });
                 assert_eq!(given.needs(next), !disabled || next != 0);
@@ -1711,9 +2136,38 @@ mod tests {
     }
 
     #[test]
-    fn reflex_does_not_sleep_under_a_stand_in_that_generates() {
-        assert!(sleeps("", false, true) && sleeps("", true, false) && !sleeps("", true, true));
-        assert!(sleeps("1", true, true) && !sleeps("off", false, false));
+    fn auto_skips_sleep_only_for_a_generating_helper_without_a_reflex_limit() {
+        for input in ["", " auto ", "AUTO", "unknown"] {
+            let sleep = Sleep::parse(input);
+            assert!(sleep.enabled(false, false, || 1));
+            assert!(sleep.enabled(false, true, || 0));
+            assert!(!sleep.enabled(false, true, || 1));
+            assert!(sleep.enabled(true, true, || 5));
+        }
+        for input in ["1", "ON", " true ", "always"] {
+            assert!(Sleep::parse(input).enabled(false, true, || 1));
+        }
+        for input in ["0", " off ", "False"] {
+            assert!(!Sleep::parse(input).enabled(false, false, || 0));
+            assert!(!Sleep::parse(input).enabled(true, true, || 1));
+        }
+    }
+
+    #[test]
+    fn marker_optimization_is_diagnostic_only() {
+        for value in ["", "0", "false", "always", "yes", "2"] { assert!(!optimize(value)); }
+        for value in ["1", " on ", "TRUE", "On"] { assert!(optimize(value)); }
+    }
+
+    #[test]
+    fn xess_allows_only_reflex_and_markers_without_nvidia_proxies() {
+        let (features, flags) = requested_features(true);
+        assert_eq!(features, [abi::FEATURE_REFLEX, abi::FEATURE_PCL]);
+        assert_ne!(flags & abi::USE_MANUAL_HOOKING, 0);
+        assert_eq!(flags & (abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING), 0);
+        let (normal, normal_flags) = requested_features(false);
+        assert_eq!(normal, [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL]);
+        assert_eq!(normal_flags, flags | abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING);
     }
 
     #[test]
@@ -1725,6 +2179,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_valid_present_can_publish_generated_output() {
+        for code in [abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM] {
+            for n in 1..=6 {
+                assert_eq!(displayed(true, code, 0, n), n);
+                assert_eq!(displayed(false, code, 0, n), 0);
+                assert_eq!(displayed(true, code, 1, n), 0);
+                assert_eq!(displayed(true, abi::RESULT_INVALID_PARAMETER, 0, n), 0);
+            }
+        }
+    }
+
+    #[test]
     fn a_full_card_takes_no_generated_frames_away() {
         assert_eq!([abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM].map(|code| reported(code, 3)), [3, 3]);
         assert_eq!([abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM].map(|code| reported(code, 0)), [1, 1]);
@@ -1733,7 +2199,136 @@ mod tests {
 
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {
-        assert_eq!([(0, 0), (0, 2), (1, 2), (2, 0), (2, 3)].map(|(chosen, count)| mode_with(chosen, count)), [0, 1, 1, 2, 2]);
+        let mut g = Given::OFF;
+        assert_eq!(mode_with(0, 0, || g.applied), 0);
+        assert_eq!(mode_with(0, 2, || unreachable!()), 1);
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        assert_eq!(mode_with(1, 2, || unreachable!()), 1);
+        assert_eq!(mode_with(2, 2, || unreachable!()), 2);
+        // Disabled or switched providers. Keep Reflex through a refused Off.
+        assert_eq!(mode_with(0, 0, || g.applied), 1);
+        assert!(!g.accepted(0, 0, abi::RESULT_INVALID_PARAMETER));
+        assert_eq!(mode_with(0, 0, || g.applied), 1);
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        assert_eq!(mode_with(0, 0, || g.applied), 0);
+        assert_eq!(mode_with(2, 0, || unreachable!()), 2);
+    }
+
+    #[test]
+    fn the_first_probe_can_reject_the_picture_before_tagging_it() {
+        let mut g = Given::OFF;
+        for size in [[0, 0], [0, 1440], [2560, 0]] {
+            assert!(g.prepare(Some(()), size, 2, || unreachable!()).is_none());
+        }
+        assert!(g.prepare(Some(()), [1920, 719], 2, || 720).is_none());
+        g.remember_minimum(0);
+        assert!(g.prepare(Some(()), [719, 1440], 2, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 720], 2, || 720).is_some());
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        assert!(g.prepare(Some(()), [1920, 720], 2, || unreachable!()).is_some());
+        // A fresh state sample raises the minimum even if the setting is unchanged.
+        g.remember_minimum(768);
+        assert!(g.prepare(Some(()), [1920, 720], 2, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 1080], 0, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 1080], 3, || 1200).is_none());
+    }
+
+    #[test]
+    fn resize_only_replaces_a_known_minimum_with_a_positive_report() {
+        for (reported, expected) in [(0, 720), (480, 480), (1080, 1080)] {
+            let mut g = Given::OFF;
+            g.remember_minimum(720);
+            assert!(g.accepted(1, 1, abi::RESULT_OK));
+            g.before_resize();
+            assert!(g.resized(abi::RESULT_OK));
+            g.finish_present(true);
+            let size = [640, 480];
+            assert!(g.prepare(Some(()), [0, 480], 1, || unreachable!()).is_none());
+            assert!(g.prepare(None::<()>, size, 1, || unreachable!()).is_none());
+            assert_eq!(g.prepare(Some(()), size, 1, || reported).is_some(), expected <= 480);
+            assert_eq!(g.minimum, expected);
+            if expected > 480 {
+                assert!(g.prepare(Some(()), size, 1, || unreachable!()).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_retried_resize_off_still_requires_a_successful_plain_present() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        g.before_resize();
+        assert!(!g.resized(-1));
+        assert!(g.needs(0));
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        g.finish_present(false);
+        assert!(g.hold_off());
+        g.finish_present(true);
+        assert!(!g.hold_off());
+        assert!(g.needs(2));
+    }
+
+    #[test]
+    fn pending_tags_can_be_cleared_after_resize_without_reactivating_reflex() {
+        let mut g = Given::OFF;
+        assert_eq!(g.release_token(0, None, Some), None);
+        assert!(g.accepted(1, 1, abi::RESULT_OK));
+        g.tags = true;
+        g.before_resize();
+        assert!(g.resized(abi::RESULT_OK));
+        assert_eq!(g.release_token(0, None, Some), None);
+        g.finish_present(true);
+        assert!(!g.on());
+        let first = g.release_token(0, None, Some).unwrap();
+        let retry = g.release_token(0, None, Some).unwrap();
+        assert!(retry > first && first != 0);
+        assert_eq!(g.release_token(4, Some(4), |_| panic!("replaced existing token")), Some(4));
+        assert_eq!(g.release_token(5, None, |_| panic!("retried a missing input token")), None::<u64>);
+        g.tags = false;
+        assert_eq!(g.release_token(0, None, Some), None);
+    }
+
+    #[test]
+    fn a_missing_token_interrupts_history_even_when_off_is_refused() {
+        let mut g = Given::OFF;
+        let size = [5120, 1440];
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.sizes = Some([size; 3]);
+        g.tags = true;
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(matches!(g.raise, Raise::Try(5)));
+        for code in [abi::RESULT_INVALID_PARAMETER, abi::RESULT_OK] {
+            let input = Some(()).zip(None::<()>);
+            let tagged = g.prepare(input, size, 5, || unreachable!()).is_some();
+            let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+            let wanted = g.options(tagged, 5, 5, &mut options).expect("submit Off even without a token");
+            assert_eq!((wanted, options.mode), (0, abi::DLSSG_OFF));
+            let stopped = g.accepted(wanted, 0, code);
+            assert_eq!(stopped, code == abi::RESULT_OK);
+            assert_eq!(g.on(), !stopped);
+            assert!(g.sizes.is_none() && g.tags);
+            assert!(!matches!(g.raise, Raise::Try(_)));
+        }
+        let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+        assert!(g.options(false, 5, 1, &mut options).is_none());
+        let tagged = g.prepare(Some(()), size, 5, || 720).is_some();
+        assert_eq!(g.options(tagged, 5, 5, &mut options), Some(5));
+        assert_eq!(options.mode, abi::DLSSG_ON);
+        assert!(g.sizes.is_none());
+    }
+
+    #[test]
+    fn backbuffer_has_only_an_extent_and_optional_inputs_must_fit() {
+        let tag = backbuffer([3840, 1080]);
+        assert!(tag.resource.is_null());
+        assert_eq!(tag.kind, abi::BUFFER_BACKBUFFER);
+        assert_eq!(tag.lifecycle, abi::ONLY_VALID_NOW);
+        assert_eq!([tag.extent.left, tag.extent.top, tag.extent.width, tag.extent.height], [0, 0, 3840, 1080]);
+        for size in [[0, 1], [1, 0], [3841, 1080], [3840, 1081]] {
+            assert!(!within(size, (3840, 1080)));
+        }
+        assert!(within([3840, 1080], (3840, 1080)));
+        assert!(within([1280, 720], (3840, 1080)));
     }
 
     #[test]

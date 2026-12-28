@@ -1,10 +1,11 @@
+// VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
 //! Build a picture and its row-to-item map together, only on changes.
 
 use super::*;
 use catalog::Kind;
 use change::{Steps, default_value, effective, waits_for_start};
 use larp_game::settings::{Target as OptionTarget, When};
-use larp_overlay::{KeyHint, settings::{Control, Info, PadLook, Row, Setting, Tag}};
+use larp_overlay::settings::{Control, Info, PadLook, Row, Setting, Tag};
 
 pub(super) fn refresh(s: &mut State, now: Instant, mut dirty: bool) {
     let playstation = crate::modules::gameinput::playstation_connected();
@@ -94,7 +95,8 @@ pub(super) fn build(s: &mut State) -> SettingsView {
         scroll: s.menu.positions[page].scroll,
         info: item.map(|i| info(s, i)).unwrap_or_default(),
         status: s.menu.status.clone().or_else(|| item.and_then(|i| status(s, i))),
-        hints: hints(s.menu.rebind.is_some(), s.menu.pad_rebind.is_some(), s.menu.unconfirmed().is_some()),
+        hints: catalog::hints(&crate::modules::gameinput::mnk::vk_name(crate::modules::gameinput::menu_key()),
+            s.menu.rebind.is_some(), s.menu.pad_rebind.is_some(), s.menu.unconfirmed().is_some()),
         hover: s.menu.hover,
         rows,
     };
@@ -104,30 +106,6 @@ pub(super) fn build(s: &mut State) -> SettingsView {
     }
     s.menu.positions[page].scroll = view.scroll;
     view
-}
-
-/// `pad` while an action row listens for a controller button, `confirm` while a choice waits for Enter.
-fn hints(listening: bool, pad: bool, confirm: bool) -> Vec<KeyHint> {
-    let hint = |keys: &[&str], action: &str| KeyHint {
-        keys: keys.iter().map(|k| (*k).into()).collect(),
-        action: action.into(),
-    };
-    let menu = crate::modules::gameinput::mnk::vk_name(crate::modules::gameinput::menu_key());
-    if pad {
-        return vec![hint(&["Esc"], "Cancel"), hint(&[&menu], "Hide")];
-    }
-    if listening {
-        return vec![hint(&["Esc"], "Cancel"), hint(&["Delete"], "Clear"), hint(&[&menu], "Hide")];
-    }
-    if confirm {
-        return vec![
-            hint(&["Enter"], "Apply"), hint(&["←", "→"], "Change"), hint(&["↑", "↓"], "Cancel"), hint(&[&menu], "Hide"),
-        ];
-    }
-    vec![
-        hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"),
-        hint(&["Tab"], "Next tab"), hint(&[&menu], "Hide"),
-    ]
 }
 
 fn value(opt: &Opt, number: Option<f64>) -> String {

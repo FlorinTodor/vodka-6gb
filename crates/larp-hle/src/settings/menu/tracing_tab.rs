@@ -4,27 +4,10 @@
 
 use super::*;
 use super::change::Steps;
+pub(super) use super::catalog::Line;
 use super::pathtracing::{DLAA_MOST, LOOKS, PICTURES, VERSION, large, launcher, line_of, look, picture, relaunch};
 use larp_gpu::path_tracing::{self as tracing_, PROFILES, TAKEN};
 use larp_overlay::settings::{Control, Info, Setting};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Line {
-    Power,
-    Split,
-    Profile,
-    Picture,
-    Look,
-    Relaunch,
-    Rendered,
-    Upscaling,
-    Denoiser,
-    Paths,
-    Card,
-    /// One of [`TAKEN`].
-    Taken(u8),
-    Once,
-}
 
 /// Where a profile that is none of the four stands: tuned by hand.
 const USUAL: usize = 1;

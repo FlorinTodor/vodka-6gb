@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
+// VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The engine's frames as the rest of the program counts them: which one it is at, how many a second the player wants at the most, whether the world
@@ -67,9 +69,42 @@ pub(super) fn begins(_: Duration) -> u64 {
 static DRAWN: AtomicU64 = AtomicU64::new(0);
 static WITH_THE_WORLD: AtomicBool = AtomicBool::new(false);
 
+// Normal's HDR workaround requires two continuous seconds of world draws.
+// Keep this distinct from the persistent world flag used by input and capture.
+#[derive(Default)]
+struct WorldTimer {
+    since: AtomicU64,
+    epoch: std::sync::OnceLock<Instant>,
+}
+
+impl WorldTimer {
+    fn frame(&self, draws: u64) {
+        let in_world = draws >= 500;
+        if in_world != (self.since.load(Relaxed) != 0) {
+            let stamp = if in_world {
+                self.epoch.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+            } else { 0 };
+            self.since.store(stamp, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn elapsed(&self) -> Option<Duration> {
+        let start = self.since.load(std::sync::atomic::Ordering::Acquire).checked_sub(1)?;
+        Some(self.epoch.get()?.elapsed().saturating_sub(Duration::from_millis(start)))
+    }
+}
+
+static HDR_WORLD: WorldTimer = WorldTimer { since: AtomicU64::new(0), epoch: std::sync::OnceLock::new() };
+
+pub(crate) fn hdr_world_ready() -> bool {
+    HDR_WORLD.elapsed().is_some_and(|age| age >= Duration::from_secs(2))
+}
+
 /// A frame is over; `draws`: all since the start.
 pub(super) fn ends(draws: u64) {
-    let world = draws.saturating_sub(DRAWN.swap(draws, Relaxed)) >= WORLD;
+    let frame_draws = draws.saturating_sub(DRAWN.swap(draws, Relaxed));
+    HDR_WORLD.frame(frame_draws);
+    let world = frame_draws >= WORLD;
     WITH_THE_WORLD.store(world, Relaxed);
     if world {
         IN_THE_WORLD.store(true, Relaxed);
@@ -106,7 +141,7 @@ pub(super) fn usual() -> Duration {
 }
 
 /// It shows another one.
-pub(super) fn shown(each: u32) {
+pub(super) fn shown(each: u32, source: Option<super::framegen::Generator>) {
     static RATE: Mutex<Option<Rate>> = Mutex::new(None);
     static PLAY: Mutex<Play> = Mutex::new(Play::NONE);
     let (now, drawn) = (Instant::now(), DRAWN.load(Relaxed));
@@ -114,7 +149,7 @@ pub(super) fn shown(each: u32) {
         let mut rate = RATE.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = rate.get_or_insert_with(|| Rate::from(now, Duration::ZERO, drawn));
         let (took, usual) = (now.saturating_duration_since(rate.last), SHOWN.usual());
-        SHOWN.one(took);
+        SHOWN.present(took, each, source);
         if world_drawn() {
             crate::engine::jobs::frame(took);
         }
@@ -147,19 +182,30 @@ fn ms(microseconds: u32) -> f32 {
 /// The frames the window has shown: how many, and how long the last of them took (microseconds), each in the place its number leaves over.
 struct Shown {
     all: AtomicU64,
-    took: [AtomicU32; 1 << 14],
+    took: [AtomicU64; 1 << 14],
 }
 
-static SHOWN: Shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU32::new(0) }; 1 << 14] };
+static SHOWN: Shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU64::new(0) }; 1 << 14] };
 
 impl Shown {
     /// One more. (One thread shows them.)
-    fn one(&self, took: Duration) {
+    fn present(&self, took: Duration, each: u32, source: Option<super::framegen::Generator>) {
+        use super::framegen::Generator::*;
+        // One atomic sample keeps timing, actual presents and provider together.
+        // The lower 32 bits remain the full microsecond reading for pacing.
+        let provider = match source { Some(Dlss(_)) => 1u64, Some(Fsr) => 2, Some(Xess(_)) => 3, None => 0 };
         let n = self.all.load(Relaxed);
-        self.took[n as usize % self.took.len()].store(took.as_micros().try_into().unwrap_or(u32::MAX), Relaxed);
-        self.all.store(n + 1, Relaxed);
+        let us = u32::try_from(took.as_micros()).unwrap_or(u32::MAX);
+        let sample = (provider << 48) | (u64::from(each.clamp(1, 65535)) << 32) | u64::from(us);
+        self.took[n as usize % self.took.len()].store(sample, Relaxed);
+        self.all.store(n + 1, std::sync::atomic::Ordering::Release);
         // SAFETY: only the address counts.
         unsafe { WakeByAddressAll(self.all.as_ptr().cast()) };
+    }
+
+    #[cfg(test)]
+    fn one(&self, took: Duration) {
+        self.present(took, 1, None);
     }
 
     /// The one in the middle of the last ninety, by how long they took: a few long ones do not change that.
@@ -174,21 +220,51 @@ impl Shown {
 
     /// How long they took, from the last one back. (The first is left out: nobody knows how long it took. So is the one whose place the next gets.)
     fn back(&self) -> impl Iterator<Item = u32> {
-        let all = self.all.load(Relaxed);
+        self.samples().map(|n| n as u32)
+    }
+
+    fn samples(&self) -> impl Iterator<Item = u64> {
+        let all = self.all.load(std::sync::atomic::Ordering::Acquire);
         (all.saturating_sub(self.took.len() as u64 - 1).max(1)..all).rev().map(|n| self.took[n as usize % self.took.len()].load(Relaxed))
     }
 
     fn last_minute(&self) -> Vec<f32> {
-        let mut gone = 0;
-        let within = |&t: &u32| {
-            let within = gone < 60_000_000u64;
-            gone += u64::from(t);
-            within
-        };
-        let mut times: Vec<_> = self.back().take_while(within).map(ms).collect();
-        times.reverse();
-        times
+        self.hud().0
     }
+
+    fn hud(&self) -> (Vec<f32>, Option<(f32, &'static str)>, usize) {
+        let mut times = Vec::new();
+        let (mut elapsed, mut recent) = (0u64, 0.0f32);
+        let (mut total, mut base) = (0u64, 0usize);
+        let mut provider = 0;
+        let mut same_run = true;
+        for sample in self.samples() {
+            if elapsed >= 60_000_000 { break; }
+            let micros = sample as u32;
+            let time = ms(micros);
+            let source = sample >> 48;
+            if times.is_empty() { provider = source; }
+            same_run &= source == provider;
+            // Both rates use just the latest continuous run, up to a second.
+            // A reset can show one frame while keeping the same provider.
+            if same_run && recent < 1000.0 {
+                total += (sample >> 32) & 0xffff;
+                base += 1;
+                recent += time;
+            }
+            elapsed += u64::from(micros);
+            times.push(time);
+        }
+        times.reverse();
+        let name = match provider { 1 => Some("DLSS"), 2 => Some("FSR"), 3 => Some("XeSS"), _ => None };
+        (times, name.map(|name| (total as f32 / base as f32, name)), base)
+    }
+}
+
+/// Game frame times, displayed frames per game frame and the number of
+/// trailing times covered by that rate. The graph retains the full history.
+pub(crate) fn hud() -> (Vec<f32>, Option<(f32, &'static str)>, usize) {
+    SHOWN.hud()
 }
 
 /// How long the frames of the last minute took, in milliseconds, the oldest first. (Of very many the last.)
@@ -319,6 +395,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn f9_switching_providers_restarts_both_rates_but_keeps_graph_history() {
+        use super::super::framegen::Generator::*;
+        let history = Shown { all: AtomicU64::new(0), took: [const { AtomicU64::new(0) }; 1 << 14] };
+        for _ in 0..51 { history.present(Duration::from_millis(10), 1, None); }
+        for _ in 0..10 { history.present(Duration::from_millis(50), 4, Some(Dlss(3))); }
+        let (times, generated, count) = history.hud();
+        assert_eq!((times.len(), count, generated), (60, 10, Some((4.0, "DLSS"))));
+        let window = &times[times.len() - count..];
+        assert_eq!(1000.0 * count as f32 * generated.unwrap().0 / window.iter().sum::<f32>(), 80.0);
+        history.present(Duration::from_millis(16), 1, None);
+        let (times, generated, count) = history.hud();
+        assert_eq!((times.len(), count, generated), (61, 1, None));
+    }
+
+    #[test]
+    fn f9_counts_each_displayed_frame_in_the_engine_window() {
+        use super::super::framegen::Generator::*;
+        let history = Shown { all: AtomicU64::new(0), took: [const { AtomicU64::new(0) }; 1 << 14] };
+        let push = |count, source| history.present(Duration::from_micros(16667), count, source);
+        push(1, None);
+        for _ in 0..60 { push(2, Some(Fsr)); }
+        for _ in 0..30 {
+            push(2, Some(Fsr));
+            push(1, Some(Fsr));
+        }
+        let (times, reading, recent) = history.hud();
+        assert_eq!(recent, 60);
+        assert_eq!(reading, Some((1.5, "FSR")));
+        assert!((reading.unwrap().0 * 1000.0 / times[119] - 90.0).abs() < 0.01);
+        assert!(times.iter().all(|&ms| ms == 16.667));
+        push(2, Some(Fsr));
+        assert_eq!(history.hud().1, Some((1.5, "FSR")));
+        push(4, Some(Xess(3)));
+        push(1, Some(Xess(3)));
+        assert_eq!(history.hud().1, Some((2.5, "XeSS")));
+        push(6, Some(Dlss(5)));
+        assert_eq!(history.hud().1, Some((6.0, "DLSS")));
+        push(1, None);
+        assert_eq!(history.hud().1, None);
+        push(1, Some(Fsr));
+        assert_eq!(history.hud().1, Some((1.0, "FSR")));
+    }
+
+    #[test]
     fn the_rate_is_said_every_few_seconds_with_the_longest_frame() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
@@ -369,7 +489,7 @@ mod tests {
 
     #[test]
     fn the_last_minute_is_kept_frame_by_frame() {
-        let shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU32::new(0) }; 1 << 14] };
+        let shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU64::new(0) }; 1 << 14] };
         let one = |ms| shown.one(Duration::from_millis(ms));
         assert!(shown.last_minute().is_empty());
         one(9000);
@@ -387,7 +507,7 @@ mod tests {
 
     #[test]
     fn what_is_usual_a_few_long_ones_do_not_change() {
-        let shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU32::new(0) }; 1 << 14] };
+        let shown = Shown { all: AtomicU64::new(0), took: [const { AtomicU64::new(0) }; 1 << 14] };
         let some = |n, ms| (0..n).for_each(|_| shown.one(Duration::from_millis(ms)));
         some(30, 16);
         assert_eq!(shown.usual(), Duration::ZERO, "too few");
@@ -415,6 +535,20 @@ mod tests {
         SHOWN.one(Duration::from_millis(16));
         assert_eq!(waits.join().unwrap(), Some(shown + 1));
         assert_eq!(next(shown, Duration::ZERO), Some(shown + 1));
+    }
+
+    #[test]
+    fn hdr_world_timer_resets_on_a_light_frame() {
+        let timer = WorldTimer::default();
+        assert_eq!(timer.elapsed(), None);
+        timer.epoch.set(Instant::now() - Duration::from_secs(3)).unwrap();
+        timer.since.store(1, Relaxed);
+        timer.frame(500);
+        assert!(timer.elapsed().unwrap() >= Duration::from_secs(2));
+        timer.frame(499);
+        assert_eq!(timer.elapsed(), None);
+        timer.frame(1500);
+        assert!(timer.since.load(Relaxed) > 1);
     }
 
     #[test]

@@ -1,3 +1,14 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
+// VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
+// VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
+// VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
+// VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
+// VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
+// VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -64,7 +75,93 @@ pub(crate) const TOUCH: [(&str, u8); 11] = [
     ("controller_swipe_left_hold", 1),
     ("controller_swipe_right_hold", 1),
 ];
-const SIZE: usize = WITH_EDGE + TOUCH.len();
+const WITH_TOUCH: usize = WITH_EDGE + TOUCH.len();
+
+// Append after touch so earlier desktop and runtime builds keep every
+// existing byte. Use the numeric values, independent of menu order.
+// Scale vibration by ten and haptics boost by four to keep fractions.
+pub(crate) const DUALSENSE: [(&str, u8); 19] = [
+    ("controller_connection", 1),
+    ("controller_vibration_strength", 10),
+    ("controller_haptics_boost", 4),
+    ("controller_trigger_strength", 1),
+    ("controller_trigger_aim", 1),
+    ("controller_trigger_shoot", 1),
+    ("controller_trigger_brake", 1),
+    ("controller_trigger_gas", 1),
+    ("controller_trigger_stiffness", 1),
+    ("controller_speaker", 1),
+    ("controller_speaker_volume", 1),
+    ("controller_mute_button", 1),
+    ("controller_speaker_phone", 1),
+    ("controller_cop_scanner", 1),
+    ("controller_light_bar", 1),
+    ("controller_light_bar_color", 1),
+    ("controller_light_bar_jason", 1),
+    ("controller_light_bar_lucia", 1),
+    ("controller_wanted_stars", 1),
+];
+const WITH_DUALSENSE: usize = WITH_TOUCH + DUALSENSE.len();
+// Append the settings in their own units, including peaks above 255 nits.
+// A zeroed or absent tail from an older launcher carries no HDR preferences.
+pub(crate) const HDR: [&str; 5] = ["hdr", "hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"];
+const WITH_HDR: usize = WITH_DUALSENSE + 2 * HDR.len();
+// Store the rate in FPS. Zero or an absent tail leaves Native at the shared default.
+const WITH_RATE: usize = WITH_HDR + 2;
+// Append the view and horizontal field of view. Preserve all old offsets.
+// Zero means there was no choice or the launcher predates these defaults.
+pub(crate) const CAMERA: [&str; 2] = ["first_person", "first_person_fov"];
+const WITH_CAMERA: usize = WITH_RATE + CAMERA.len();
+// Preserve earlier offsets. Encode the switch and reach in tenths of a degree.
+// As with the other byte settings, zero on the wire means no preference.
+pub(crate) const WARP: [(&str, u8); 2] = [("frame_warp", 1), ("frame_warp_reach", 10)];
+const WITH_WARP: usize = WITH_CAMERA + WARP.len();
+// Append the optional lamp filter. Older mappings leave this byte zero.
+const WITH_LAMPS: usize = WITH_WARP + 1;
+// Leave every earlier byte in place. A zeroed tail carries no preferences.
+pub(crate) const EFFECTS: [(&str, u8); 5] = [
+    ("depth_of_field", 1),
+    ("vignette", 1),
+    ("aim_vignette", 1),
+    ("dark_edges", 1),
+    ("heat_haze", 1),
+];
+const WITH_EFFECTS: usize = WITH_LAMPS + EFFECTS.len();
+// Keep the earlier offsets. Use the actual setting value, so rearranging
+// the menu cannot change what a different version of the player receives.
+pub(crate) const NEURAL: [(&str, u8); 10] = [
+    ("neural_rendering", 1),
+    ("neural_rendering_scale", 100),
+    ("neural_rendering_passes", 1),
+    ("neural_rendering_style", 1),
+    ("neural_rendering_strength", 100),
+    ("neural_rendering_detail", 100),
+    ("neural_rendering_local_tone", 100),
+    ("neural_rendering_skin_detail", 100),
+    ("neural_rendering_auto_mask", 1),
+    ("neural_rendering_preset", 1),
+];
+const WITH_NEURAL: usize = WITH_EFFECTS + NEURAL.len();
+// Use stable provider/filter IDs, percentages for the six render scales
+// and tenths for strength. The player looks up its own exact scale value.
+pub(crate) const IMAGE_QUALITY: [(&str, u8); 5] = [
+    ("upscaler", 1),
+    ("upscaler_mode", 100),
+    ("upscaler_sharpening", 10),
+    ("upscaler_sharpener", 1),
+    ("ray_reconstruction", 1),
+];
+const WITH_IMAGE_QUALITY: usize = WITH_NEURAL + IMAGE_QUALITY.len();
+pub(crate) const LATENCY: [(&str, u8); 2] = [("reflex", 1), ("anti_lag", 1)];
+const WITH_LATENCY: usize = WITH_IMAGE_QUALITY + LATENCY.len();
+pub(crate) const GENERATION: [(&str, u8); 2] = [("frame_generation", 1), ("frame_generator", 1)];
+const WITH_GENERATION: usize = WITH_LATENCY + GENERATION.len();
+const SIZE: usize = WITH_GENERATION + 1;
+
+pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
+    // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
+    if value == -1.0 { 101 } else { (value * f64::from(unit)).round() as u8 }
+}
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -113,6 +210,18 @@ pub(crate) struct Defaults {
     pub(crate) buttons: Option<[[u8; 16]; 5]>,
     pub(crate) edge: [u8; 4],
     pub(crate) touch: [u8; TOUCH.len()],
+    pub(crate) dualsense: [u8; DUALSENSE.len()],
+    pub(crate) hdr: [Option<u16>; HDR.len()],
+    pub(crate) frame_rate: Option<u16>,
+    pub(crate) camera: [Option<u8>; CAMERA.len()],
+    pub(crate) warp: [u8; WARP.len()],
+    pub(crate) shadow_smoothing: Option<bool>,
+    pub(crate) effects: [u8; EFFECTS.len()],
+    pub(crate) neural: [u8; NEURAL.len()],
+    pub(crate) image_quality: [u8; IMAGE_QUALITY.len()],
+    pub(crate) latency: [u8; LATENCY.len()],
+    pub(crate) generation: [u8; GENERATION.len()],
+    pub(crate) raw_reflections: Option<bool>,
 }
 
 impl Default for Defaults {
@@ -129,6 +238,18 @@ impl Default for Defaults {
             buttons: None,
             edge: [UNSET; 4],
             touch: [UNSET; TOUCH.len()],
+            dualsense: [UNSET; DUALSENSE.len()],
+            hdr: [None; HDR.len()],
+            frame_rate: None,
+            camera: [None; CAMERA.len()],
+            warp: [UNSET; WARP.len()],
+            shadow_smoothing: None,
+            effects: [UNSET; EFFECTS.len()],
+            neural: [UNSET; NEURAL.len()],
+            image_quality: [UNSET; IMAGE_QUALITY.len()],
+            latency: [UNSET; LATENCY.len()],
+            generation: [UNSET; GENERATION.len()],
+            raw_reflections: None,
         }
     }
 }
@@ -193,6 +314,18 @@ impl Channel {
             buttons,
             edge,
             touch,
+            dualsense,
+            hdr,
+            frame_rate,
+            camera,
+            warp,
+            shadow_smoothing,
+            effects,
+            neural,
+            image_quality,
+            latency,
+            generation,
+            raw_reflections,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -214,9 +347,42 @@ impl Channel {
                     }
                 }
                 // Keep a missing profile distinct from an explicit Off.
-                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch)) {
+                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch).chain(dualsense)) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
+                // These pairs are written once before spawning the game.
+                for (pair, value) in bytes[WITH_DUALSENSE..WITH_HDR].chunks_exact(2).zip(hdr) {
+                    let encoded = value.and_then(|v| v.checked_add(1)).unwrap_or(0);
+                    for (byte, part) in pair.iter().zip(encoded.to_le_bytes()) {
+                        byte.store(part, Ordering::Release);
+                    }
+                }
+                for (byte, part) in bytes[WITH_HDR..WITH_RATE].iter().zip(frame_rate.unwrap_or(0).to_le_bytes()) {
+                    byte.store(part, Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_RATE..WITH_CAMERA].iter().zip(camera) {
+                    byte.store(value.and_then(|v| v.checked_add(1)).unwrap_or(0), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_CAMERA..WITH_WARP].iter().zip(warp) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                bytes[WITH_WARP].store(shadow_smoothing.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
+                for (byte, value) in bytes[WITH_LAMPS..WITH_EFFECTS].iter().zip(effects) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_EFFECTS..WITH_NEURAL].iter().zip(neural) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_NEURAL..WITH_IMAGE_QUALITY].iter().zip(image_quality) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_IMAGE_QUALITY..WITH_LATENCY].iter().zip(latency) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_LATENCY..WITH_GENERATION].iter().zip(generation) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                bytes[WITH_GENERATION].store(raw_reflections.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -303,9 +469,89 @@ impl Channel {
     }
 
     pub(crate) fn touch(&self) -> [u8; TOUCH.len()] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_TOUCH, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_EDGE + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; TOUCH.len()])
+    }
+
+    pub(crate) fn dualsense(&self) -> [u8; DUALSENSE.len()] {
+        self.with_bytes::<WITH_DUALSENSE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_TOUCH + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; DUALSENSE.len()])
+    }
+
+    pub(crate) fn generation(&self) -> [u8; GENERATION.len()] {
+        self.with_bytes::<WITH_GENERATION, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_LATENCY + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; GENERATION.len()])
+    }
+
+    pub(crate) fn raw_reflections(&self) -> Option<bool> {
+        match self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].load(Ordering::Acquire)).ok()? {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
+        self.with_bytes::<WITH_LATENCY, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_IMAGE_QUALITY + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; LATENCY.len()])
+    }
+
+    pub(crate) fn image_quality(&self) -> [u8; IMAGE_QUALITY.len()] {
+        self.with_bytes::<WITH_IMAGE_QUALITY, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_NEURAL + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; IMAGE_QUALITY.len()])
+    }
+
+    pub(crate) fn neural(&self) -> [u8; NEURAL.len()] {
+        self.with_bytes::<WITH_NEURAL, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_EFFECTS + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; NEURAL.len()])
+    }
+
+    pub(crate) fn effects(&self) -> [u8; EFFECTS.len()] {
+        self.with_bytes::<WITH_EFFECTS, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_LAMPS + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; EFFECTS.len()])
+    }
+
+    pub(crate) fn shadow_smoothing(&self) -> Option<bool> {
+        match self.with_bytes::<WITH_LAMPS, _>(|bytes| bytes[WITH_WARP].load(Ordering::Acquire)).ok()? {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn warp(&self) -> [u8; WARP.len()] {
+        self.with_bytes::<WITH_WARP, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_CAMERA + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; WARP.len()])
+    }
+
+    pub(crate) fn camera(&self) -> [Option<u8>; CAMERA.len()] {
+        self.with_bytes::<WITH_CAMERA, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_RATE + i].load(Ordering::Acquire).checked_sub(1))
+        }).unwrap_or([None; CAMERA.len()])
+    }
+
+    pub(crate) fn frame_rate(&self) -> Option<u16> {
+        self.with_bytes::<WITH_RATE, _>(|bytes| {
+            u16::from_le_bytes(std::array::from_fn(|i| bytes[WITH_HDR + i].load(Ordering::Acquire)))
+        }).ok().filter(|&fps| fps > 0)
+    }
+
+    pub(crate) fn hdr(&self) -> [Option<u16>; HDR.len()] {
+        self.with_bytes::<WITH_HDR, _>(|bytes| {
+            std::array::from_fn(|i| {
+                let start = WITH_DUALSENSE + 2 * i;
+                let pair = std::array::from_fn(|j| bytes[start + j].load(Ordering::Acquire));
+                u16::from_le_bytes(pair).checked_sub(1)
+            })
+        }).unwrap_or([None; HDR.len()])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -348,6 +594,60 @@ mod tests {
     }
 
     #[test]
+    fn older_desktop_mapping_has_no_latency_choices_and_keeps_image_quality() {
+        let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+        let name = HSTRING::from(format!(r"Local\VodkaNativeKeys-v1-{id}"));
+        // SAFETY: the name lives through creation. The channel owns the new mapping.
+        let desktop = unsafe {
+            let raw = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, WITH_IMAGE_QUALITY as u32, &name,
+            ).unwrap();
+            Channel(OwnedHandle::from_raw_handle(raw.0))
+        };
+        desktop.with_bytes::<WITH_IMAGE_QUALITY, _>(|bytes| {
+            bytes[WITH_IMAGE_QUALITY - 1].store(2, Ordering::Release);
+        }).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.latency(), [UNSET; LATENCY.len()]);
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
+        assert_eq!(game.image_quality(), [UNSET, UNSET, UNSET, UNSET, 1]);
+    }
+
+    #[test]
+    fn older_desktop_mapping_has_no_generation_choices_and_keeps_latency() {
+        let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+        let name = HSTRING::from(format!(r"Local\VodkaNativeKeys-v1-{id}"));
+        // SAFETY: the name lives through creation. The channel owns the new mapping.
+        let desktop = unsafe {
+            let raw = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, WITH_LATENCY as u32, &name,
+            ).unwrap();
+            Channel(OwnedHandle::from_raw_handle(raw.0))
+        };
+        desktop.with_bytes::<WITH_LATENCY, _>(|bytes| {
+            bytes[WITH_LATENCY - 1].store(2, Ordering::Release);
+        }).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
+        assert_eq!(game.latency(), [UNSET, 1]);
+        assert_eq!(game.raw_reflections(), None);
+    }
+
+    #[test]
+    fn raw_reflections_preserve_off_and_the_existing_generation_pair() {
+        for choice in [None, Some(true), Some(false)] {
+            let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+            let defaults = Defaults { generation: [3, 1], raw_reflections: choice, ..Defaults::default() };
+            let desktop = Channel::connect(&id, Some(defaults)).unwrap();
+            let game = Channel::connect(&id, None).unwrap();
+            assert_eq!(game.generation(), [3, 1]);
+            assert_eq!(game.raw_reflections(), choice);
+            desktop.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].store(3, Ordering::Release)).unwrap();
+            assert_eq!(game.raw_reflections(), None);
+        }
+    }
+
+    #[test]
     fn shortcut_defaults_survive_a_restart_and_the_hint_is_per_launch() {
         assert!(Channel::connect("bad", None).is_err());
         let id = format!("{:032x}", GUID::new().unwrap().to_u128());
@@ -364,6 +664,18 @@ mod tests {
             sticks: [25, 0, 175, 1],
             edge: [1, 16, 0, UNSET],
             touch: [3, 60, 1, 0, 1, 2, 3, 16, UNSET, 7, 8],
+            hdr: [Some(1), Some(4000), Some(0), None, Some(500)],
+            frame_rate: Some(25),
+            camera: [Some(2), Some(91)],
+            warp: [0, 19],
+            shadow_smoothing: Some(false),
+            effects: [1, 0, UNSET, 1, 0],
+            neural: [1, 25, 3, 0, 40, 75, 100, 101, 0, UNSET],
+            image_quality: [2, 67, 0, 2, 1],
+            latency: [2, 0],
+            generation: [5, 1],
+            raw_reflections: Some(true),
+            dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
         let desktop = Channel::connect(&id, Some(defaults)).unwrap();
@@ -380,6 +692,18 @@ mod tests {
             assert_eq!(game.buttons(), defaults.buttons);
             assert_eq!(game.edge(), defaults.edge);
             assert_eq!(game.touch(), defaults.touch);
+            assert_eq!(game.dualsense(), defaults.dualsense);
+            assert_eq!(game.hdr(), defaults.hdr);
+            assert_eq!(game.frame_rate(), defaults.frame_rate);
+            assert_eq!(game.camera(), defaults.camera);
+            assert_eq!(game.warp(), defaults.warp);
+            assert_eq!(game.shadow_smoothing(), defaults.shadow_smoothing);
+            assert_eq!(game.effects(), defaults.effects);
+            assert_eq!(game.neural(), defaults.neural);
+            assert_eq!(game.image_quality(), defaults.image_quality);
+            assert_eq!(game.latency(), defaults.latency);
+            assert_eq!(game.generation(), defaults.generation);
+        assert_eq!(game.raw_reflections(), defaults.raw_reflections);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -393,6 +717,17 @@ mod tests {
         assert_eq!(game.buttons(), None);
         assert_eq!(game.edge(), [UNSET; 4]);
         assert_eq!(game.touch(), [UNSET; TOUCH.len()]);
+        assert_eq!(game.dualsense(), [UNSET; DUALSENSE.len()]);
+        assert_eq!(game.hdr(), [None; HDR.len()]);
+        assert_eq!(game.frame_rate(), None);
+        assert_eq!(game.camera(), [None; CAMERA.len()]);
+        assert_eq!(game.warp(), [UNSET; WARP.len()]);
+        assert_eq!(game.shadow_smoothing(), None);
+        assert_eq!(game.effects(), [UNSET; EFFECTS.len()]);
+        assert_eq!(game.neural(), [UNSET; NEURAL.len()]);
+        assert_eq!(game.image_quality(), [UNSET; IMAGE_QUALITY.len()]);
+        assert_eq!(game.latency(), [UNSET; LATENCY.len()]);
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

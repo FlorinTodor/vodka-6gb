@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Experimental NVIDIA Reflex 2 Frame Warp (`nvngx_latewarp.dll`, NGX Feature ID 15).
 //!
@@ -37,6 +40,8 @@ mod field;
 mod margin;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+// Capability belongs to this launch. The player's preference can change every frame.
+static ARMED: AtomicBool = AtomicBool::new(false);
 static ENV_INIT: OnceLock<CameraTuning> = OnceLock::new();
 
 // Adapted from tomk134/vodka-fw v0.7.0-fw4 (02792df) with the Build 21
@@ -139,6 +144,10 @@ pub(crate) enum WarpState {
     CalibratingMouse = 7,
     /// Single-plane present (HUD baked into the scene buffer): warp skipped to keep HUD still.
     NoUiPlane = 8,
+    /// The launcher did not request NVIDIA support.
+    NotRequested = 9,
+    /// No usable depth and camera sample reached this present.
+    NoInputs = 10,
 }
 
 impl WarpState {
@@ -152,6 +161,8 @@ impl WarpState {
             6 => Self::Stretched,
             7 => Self::CalibratingMouse,
             8 => Self::NoUiPlane,
+            9 => Self::NotRequested,
+            10 => Self::NoInputs,
             _ => Self::Ready,
         }
     }
@@ -179,7 +190,8 @@ pub(super) fn resized() {
 }
 
 pub(super) fn failed() {
-    NGX_FAILED.store(true, Ordering::Relaxed);
+    NGX_FAILED.store(true, Ordering::Release);
+    hustler_input::set_warp_tracking(false);
     note(WarpState::NgxFailed);
 }
 
@@ -192,10 +204,22 @@ pub(super) fn installed() -> bool {
     })
 }
 
-/// INI-only. A restart installs both the callbacks and the dispatch hooks.
+/// A staged runtime can be armed once NGX starts, even with the switch Off.
+/// Hook installation is a startup operation. Frame selection remains live.
+pub(super) fn arm() {
+    ARMED.store(true, Ordering::Release);
+}
+
+pub(super) fn prepared() -> bool {
+    ARMED.load(Ordering::Acquire) && !NGX_FAILED.load(Ordering::Acquire)
+}
+
 pub(crate) fn install() {
-    if wants_inputs() {
-        camera_tuning();
+    if prepared() {
+        if active() {
+            camera_tuning();
+        }
+        hustler_input::set_warp_tracking(active());
         hustler_input::install_warp_callbacks(hustler_input::WarpCallbacks {
             raw_mouse: record_mouse_counts,
             consumed_look: |x, y| mark_input_consumed([x, y]),
@@ -207,32 +231,71 @@ pub(crate) fn install() {
 }
 
 pub(crate) fn enable(on: bool) {
-    if ENABLED.swap(on, Ordering::AcqRel) != on {
-        GENERATION.fetch_add(1, Ordering::AcqRel);
-        STATE.store(WarpState::Ready as u8, Ordering::Relaxed);
+    if active() == on {
+        return;
+    }
+    ENABLED.store(false, Ordering::Release);
+    // Never train the first frame after a switch on movement from the last
+    // enabled interval. Discard unpublished mouse counts and held stick rates too.
+    hustler_input::set_warp_tracking(false);
+    if let Some(pose) = POSE.0.get() {
+        let mut tracker = pose.lock().unwrap_or_else(|e| e.into_inner());
+        *tracker = PoseTracker::new(*camera_tuning());
+    }
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    STATE.store(WarpState::Ready as u8, Ordering::Relaxed);
+    ENABLED.store(on, Ordering::Release);
+    if on && prepared() {
+        camera_tuning();
+        hustler_input::set_warp_tracking(true);
     }
 }
 
 fn active() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Acquire)
 }
 
 pub(super) fn wants_inputs() -> bool {
-    active() && installed() && !NGX_FAILED.load(Ordering::Relaxed)
+    active() && prepared()
 }
 
-/// In words, and whether something is wrong. (The words of the normal renderer.)
-pub(crate) fn status() -> Option<(String, bool)> {
+fn current_state() -> Option<WarpState> {
     if !active() {
         return None;
     }
-    let state = if !installed() {
+    Some(if !installed() {
         WarpState::MissingDll
-    } else if NGX_FAILED.load(Ordering::Relaxed) {
+    } else if NGX_FAILED.load(Ordering::Acquire) {
         WarpState::NgxFailed
+    } else if !prepared() {
+        WarpState::NotRequested
     } else {
         WarpState::from_u8(STATE.load(Ordering::Relaxed))
-    };
+    })
+}
+
+/// Keep the saved preference editable even when this launch cannot run it.
+pub(crate) fn menu_status() -> Option<&'static str> {
+    use WarpState::*;
+    Some(match current_state()? {
+        MissingDll => "nvngx_latewarp.dll missing (Launcher -> Get Runtimes or copy to dlss/)",
+        NotRequested => "NVIDIA support is off. Enable NVIDIA runtimes and restart.",
+        NgxFailed => "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)",
+        BlockedByFg if !with_fg_active() => "Paused: frame generation is on and LARP_FRAME_WARP_WITH_FG=0",
+        BlockedByFg => "Paused: frame generation needs DLSS-G and a separate scene",
+        FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)",
+        Stretched => "Paused: picture stretched to the window",
+        NoUiPlane => "Paused: no separate UI plane (HUD is part of the scene)",
+        NoInputs => "Waiting for depth and camera data. Check the upscaler if this persists.",
+        CalibratingMouse => "NVIDIA Reflex 2 (calibrating mouse...)",
+        Ready => "NVIDIA Reflex 2 ready (warps while the camera turns)",
+        Active => "NVIDIA Reflex 2 (NGX)",
+    })
+}
+
+/// Compact F9 status and whether something is wrong.
+pub(crate) fn status() -> Option<(String, bool)> {
+    let state = current_state()?;
     let (text, problem) = match state {
         WarpState::Ready => ("Ready", false),
         WarpState::Active => {
@@ -240,6 +303,8 @@ pub(crate) fn status() -> Option<(String, bool)> {
             let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
             return Some((format!("{degrees:.1}°, {age:.1} ms"), false));
         }
+        WarpState::NoInputs => ("Waiting for scene data", false),
+        WarpState::NotRequested => ("NVIDIA support off", true),
         WarpState::MissingDll => ("Missing Frame Warp library", true),
         WarpState::NgxFailed => ("NVIDIA feature failed", true),
         WarpState::BlockedByFg => ("Off with frame generation", false),
@@ -402,7 +467,7 @@ pub(crate) struct ConsumedInput {
 
 /// Snapshot both axes and both devices under one lock at viewport capture.
 pub(crate) fn snapshot_consumed() -> ConsumedInput {
-    if !active() {
+    if !wants_inputs() {
         return ConsumedInput::default();
     }
     let tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1159,7 +1224,7 @@ pub(super) fn publish_view(view: Option<View>, c: ConsumedInput) {
 /// A submitted miss reached presentation. An abandoned recording or an
 /// earlier miss superseded on the same present does not take this path.
 pub(crate) fn missed_present() {
-    if active() {
+    if wants_inputs() {
         POSE.lock()
             .unwrap_or_else(|e| e.into_inner())
             .missed_present();
@@ -1575,10 +1640,12 @@ impl Slot {
         device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
+        color_state: D3D12_RESOURCE_STATES,
         format: DXGI_FORMAT,
         size: [u32; 2],
         ui: bool,
         inputs: Option<&framegen::Inputs>,
+        generating: bool,
         bare: bool,
     ) -> Picture {
         let mut picture = Picture::default();
@@ -1592,7 +1659,7 @@ impl Slot {
         let path = path(
             ui,
             stretched,
-            framegen::on(),
+            generating,
             with_fg_active() && bare,
             fg_field(),
             FIELD_REFUSED.load(Ordering::Relaxed),
@@ -1600,9 +1667,7 @@ impl Slot {
         let inputs = inputs.and_then(framegen::Inputs::warp);
         let (Ok(path), Some(inputs)) = (path, inputs) else {
             missed_present();
-            if let Err(reason) = path {
-                note(reason);
-            }
+            note(path.err().unwrap_or(WarpState::NoInputs));
             return picture;
         };
         let target = predict(&inputs, path);
@@ -1631,6 +1696,7 @@ impl Slot {
                 device,
                 list,
                 color,
+                color_state,
                 format,
                 size,
                 &inputs,
@@ -1656,6 +1722,7 @@ impl Slot {
         device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
+        color_state: D3D12_RESOURCE_STATES,
         format: DXGI_FORMAT,
         size: [u32; 2],
         inputs: &WarpFrameInputs,
@@ -1690,11 +1757,11 @@ impl Slot {
         }
         let out = self.output.as_ref()?;
         self.depth = Some(inputs.depth.clone());
-        // SAFETY: the renderer leaves the scene at home. The copy is in READ.
+        // SAFETY: engine textures arrive in COMMON, NR output in PIXEL_SHADER_RESOURCE.
         // Restore both color states even on a partial NGX failure.
         unsafe {
             list.ResourceBarrier(&[
-                transition(color, D3D12_RESOURCE_STATE_COMMON, READ),
+                transition(color, color_state, READ),
                 transition(out, REST, WRITE),
             ])
         };
@@ -1724,7 +1791,7 @@ impl Slot {
         unsafe {
             list.ResourceBarrier(&[
                 transition(out, WRITE, REST),
-                transition(color, READ, D3D12_RESOURCE_STATE_COMMON),
+                transition(color, READ, color_state),
             ])
         };
         if !ok && result.is_none() {

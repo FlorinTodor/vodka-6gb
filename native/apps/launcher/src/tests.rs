@@ -1,4 +1,12 @@
+// VODKA Continued, 2026-12-28. Check raw reflections in the standalone NVIDIA launch environment.
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
+// VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Verify explicit key binding selection.
 // VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
@@ -41,6 +49,83 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn desktop_package_options_require_separate_play_and_valid_combinations() {
+    let dir = Folder::new("desktop packages");
+    let id = "0123456789abcdef0123456789abcdef";
+    for action in ["plan", "prepare", "play"] {
+        assert!(dir.session(action, &["--desktop-mfg-from", "2"]).is_err());
+        assert!(dir.session(action, &["--desktop-int8", "auto-precision"]).is_err());
+    }
+    for opts in [
+        &["--desktop-mfg-from", "4"][..],
+        &["--desktop-mfg-from", "3", "--desktop-mfg-from", "2"],
+        &["--desktop-mfg-from", "3", "--desktop-int8-fg", "m-perf"],
+        &["--desktop-mfg-from", "2", "--desktop-mfg-file"],
+        &["--desktop-mfg-file", "local.dll"],
+        &["--desktop-int8", "off"], &["--desktop-int8", "unknown"],
+        &["--desktop-int8", "m-int8", "--mfg"],
+        &["--desktop-int8", "l-int8", "--dlss-int8", "auto-performance"],
+        &["--desktop-int8", "m-perf", "--desktop-int8-fg", "m-perf"],
+        &["--hosted", "--desktop-mfg-from", "3"],
+        &["--no-nvidia", "--desktop-int8-fg", "m-int8"],
+    ] {
+        let mut args = vec!["--desktop-stop", id];
+        args.extend_from_slice(opts);
+        assert!(dir.session("play", &args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn desktop_packages_are_verified_per_start_and_custom_paths_do_not_fall_back() {
+    let dir = Folder::new("desktop packages");
+    let id = "0123456789abcdef0123456789abcdef";
+    let get = |cmd: &Command, key: &str| cmd.get_envs()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key)).and_then(|(_, value)| value.map(OsStr::to_owned));
+    let mut requests = vec![];
+    for (flag, fg) in [("--desktop-int8", "0"), ("--desktop-int8-fg", "1")] {
+        for mode in ["auto-precision", "auto-performance", "m-perf", "l-perf", "m-int8", "l-int8"] {
+            let mut opts = vec!["--desktop-stop", id, flag, mode];
+            if fg == "0" { opts.extend(["--desktop-mfg-from", "3"]); }
+            let session = dir.session("play", &opts).unwrap();
+            for ok in [true, false, true] {
+                let mut cmd = Command::new("unused");
+                session.desktop_packages.configure(&mut cmd, |name| {
+                    requests.push(name.to_string());
+                    ok.then(|| dir.0.clone())
+                });
+                assert_eq!(get(&cmd, "LARP_DLSS_INT8"), ok.then(|| mode.into()));
+                assert_eq!(get(&cmd, "LARP_DLSS_INT8_FG"), ok.then(|| fg.into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_INT8_MISSING"), (!ok).then(|| "1".into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FROM"), (fg == "0").then(|| "3".into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FILE"), (ok && fg == "0").then(|| dir.0.join("mfg/MFGUnlocker.dll").into_os_string()));
+                assert!(get(&cmd, "LARP_MFG_UNLOCKER").is_none());
+            }
+        }
+    }
+    assert_eq!(requests.iter().filter(|k| k.as_str() == "mfg").count(), 18);
+    assert_eq!(requests.iter().filter(|k| k.as_str() == "dlss-int8").count(), 36);
+    let invalid = dir.0.join("old.txt");
+    fs::write(&invalid, b"fixture only").unwrap();
+    for path in ["local.dll", invalid.to_str().unwrap()] {
+        let session = dir.session("play", &["--desktop-stop", id, "--desktop-mfg-from", "2",
+            "--desktop-mfg-file", path]).unwrap();
+        let mut cmd = Command::new("unused");
+        session.desktop_packages.configure(&mut cmd, |_| panic!("unexpected fallback"));
+        assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FROM"), Some("2".into()));
+        assert!(get(&cmd, "VODKA_NATIVE_MFG_FILE").is_none());
+    }
+    let path = dir.0.join("custom MFG.dll");
+    let session = dir.session("play", &["--desktop-stop", id, "--desktop-mfg-from", "2",
+        "--desktop-mfg-file", path.to_str().unwrap()]).unwrap();
+    for exists in [false, true] {
+        if exists { fs::write(&path, b"fixture only").unwrap(); }
+        let mut cmd = Command::new("unused");
+        session.desktop_packages.configure(&mut cmd, |_| panic!("unexpected fallback"));
+        assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FILE"), exists.then(|| path.clone().into_os_string()));
     }
 }
 
@@ -527,6 +612,222 @@ fn texture_cache_limit_only_applies_to_play() {
 }
 
 #[test]
+fn plan_finds_preset_overrides_with_inherited_windows_key_casing() {
+    let mut preview = Command::new("unused");
+    for (key, inherited, value) in [
+        ("LARP_DLSS_PRESET", "larp_dlss_preset", "K"),
+        ("LARP_RR_PRESET", "LaRp_rR_pReSeT", "F"),
+    ] {
+        preview.env_remove(inherited);
+        assert_eq!(preset_request(&preview, key), None);
+        preview.env(key, value);
+        assert_eq!(preset_request(&preview, key), Some(OsStr::new(value)));
+    }
+}
+
+#[test]
+fn direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation() {
+    const KEY: &str = "LARP_REFLEX_CPU_SLEEP";
+    const CHILD: &str = "VODKA_TEST_NVAPI_REFLEX";
+    const PROFILE: &str = "VODKA_NATIVE_ALLOW_PROFILE";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation"])
+            .env(CHILD, "1").env(KEY, "never").env(PROFILE, "1").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("direct reflex");
+    let cleared = |cmd: &Command, key: &str| cmd.get_envs().any(|(k, v)| k == key && v.is_none());
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let play = dir.session("play", args).unwrap();
+        let cmd = play.runtime(&dir.0, false);
+        assert!(cleared(&cmd, PROFILE));
+        let cpu = cmd.get_envs().find(|(k, _)| *k == KEY).map_or(Some(OsStr::new("never")), |(_, v)| v);
+        assert_eq!(cpu, Some(OsStr::new("never")), "{args:?}");
+    }
+    let standalone = dir.session("play", &["--nvidia"]).unwrap();
+    for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &["--no-nvidia"]).unwrap().runtime(&dir.0, false)] {
+        assert!(cleared(&cmd, KEY) && cleared(&cmd, PROFILE));
+    }
+}
+
+#[test]
+fn raw_reflections_override_is_limited_to_standalone_nvidia_play() {
+    const KEY: &str = "LARP_RR_RAW";
+    const CHILD: &str = "VODKA_TEST_RR_RAW";
+    if env::var_os(CHILD).is_none() {
+        for value in ["off", "on"] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::raw_reflections_override_is_limited_to_standalone_nvidia_play"])
+                .env(CHILD, "1").env(KEY, value).output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{value:?}: {log}");
+        }
+        return;
+    }
+    let dir = Folder::new("raw reflection setting");
+    for args in [&["--nvidia"][..], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", args).unwrap();
+        assert_eq!(preset_request(&session.runtime(&dir.0, false), KEY), env::var_os(KEY).as_deref());
+        assert_eq!(preset_request(&session.runtime(&dir.0, true), KEY), None);
+    }
+    for (action, args) in [("prepare", "--nvidia"), ("play", "--no-nvidia")] {
+        let cmd = dir.session(action, &[args]).unwrap().runtime(&dir.0, false);
+        assert!(cmd.get_envs().any(|(key, value)| key == KEY && value.is_none()));
+    }
+}
+
+#[test]
+fn standalone_forwards_only_the_streamline_reflex_diagnostics_for_nvidia() {
+    const CHILD: &str = "VODKA_TEST_SL_REFLEX";
+    let settings = [
+        ("LARP_SL_REFLEX_LIMIT", "output"),
+        ("LARP_SL_REFLEX_SLEEP", "off"),
+        ("LARP_SL_REFLEX_MARKERS_OPT", "true"),
+    ];
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::standalone_forwards_only_the_streamline_reflex_diagnostics_for_nvidia"])
+            .env(CHILD, "1").envs(settings).env("LARP_SL_REFLEX_OTHER", "1").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("streamline reflex");
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let cmd = dir.session("play", args).unwrap().runtime(&dir.0, false);
+        for (key, value) in settings {
+            let actual = cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map_or(Some(OsStr::new(value)), |(_, value)| value);
+            assert_eq!(actual, Some(OsStr::new(value)), "{args:?}: {key}");
+        }
+    }
+    let standalone = dir.session("play", &["--nvidia"]).unwrap();
+    assert!(standalone.runtime(&dir.0, false).get_envs().any(|(k, v)| k == "LARP_SL_REFLEX_OTHER" && v.is_none()));
+    for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &[]).unwrap().runtime(&dir.0, false)] {
+        for (key, _) in settings {
+            assert!(cmd.get_envs().any(|(k, v)| k == key && v.is_none()), "{key}");
+        }
+    }
+}
+
+#[test]
+fn reflex_with_xess_reaches_both_launch_paths_only_by_explicit_request() {
+    const KEY: &str = "LARP_REFLEX_WITH_XEFG";
+    const CHILD: &str = "VODKA_TEST_REFLEX_WITH_XEFG";
+    if env::var_os(CHILD).is_none() {
+        for value in ["1", "0", "on", " 1", ""] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::reflex_with_xess_reaches_both_launch_paths_only_by_explicit_request"])
+                .env(CHILD, "1").env(KEY, value).output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{value:?}: {log}");
+        }
+        return;
+    }
+    let dir = Folder::new("reflex with xess");
+    let requested = env::var_os(KEY).unwrap();
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", args).unwrap();
+        let cmd = session.runtime(&dir.0, false);
+        let actual = cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case(KEY))
+            .map_or(Some(requested.as_os_str()), |(_, value)| value);
+        assert_eq!(actual.is_some_and(|v| v == "1"), requested == "1", "{args:?}");
+    }
+    let plain = dir.session("play", &[]).unwrap().runtime(&dir.0, false);
+    assert!(plain.get_envs().any(|(key, value)| key == KEY && value.is_none()));
+}
+
+#[test]
+fn dlss_presets_only_reach_nvidia_play_from_the_selected_profile() {
+    const SR: &str = "LARP_DLSS_PRESET";
+    const RR: &str = "LARP_RR_PRESET";
+    const CHILD: &str = "VODKA_TEST_RR_PROFILE";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::dlss_presets_only_reach_nvidia_play_from_the_selected_profile"])
+            .env(CHILD, "1")
+            .env(SR, "J")
+            .env(RR, "E")
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("rr profile");
+    let path = dir.0.join("launcher-config.json");
+    let file = path.to_str().unwrap();
+    let id = "0123456789abcdef0123456789abcdef";
+    let values = |cmd: Command| {
+        [SR, RR].map(|key| cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v.map(|s| s.to_owned())))
+    };
+    let play = |args: &[&str]| dir.session("play", args).unwrap().runtime(&dir.0, false);
+    let cleared = [Some(None), Some(None)];
+    // Without an explicit launcher, remove both inherited hints.
+    assert_eq!(values(play(&["--nvidia"])), cleared);
+    assert_eq!(values(play(&["--nvidia", "--hosted"])), [None, None]);
+    let desktop = play(&["--nvidia", "--desktop-stop", id]);
+    assert_eq!(values(desktop), [Some(Some("J".into())), Some(Some("E".into()))]);
+    assert_eq!(values(play(&["--desktop-stop", id])), cleared);
+    for (sr, rr) in [
+        ("default", "auto"), ("default", "default"), ("J", "auto"), ("K", "default"),
+        ("L", "D"), ("M", "E"), ("F", "F"), ("13", "6"), ("J", "bad"), ("", ""),
+    ] {
+        let text = serde_json::json!({"launch": {"dlssPreset": sr, "rrPreset": rr}}).to_string();
+        fs::write(&path, &text).unwrap();
+        let expected: [Option<Option<std::ffi::OsString>>; 2] = [
+            Some(matches!(sr, "J" | "K" | "L" | "M").then(|| sr.into())),
+            Some(matches!(rr, "default" | "D" | "E" | "F").then(|| rr.into())),
+        ];
+        for action in ["play", "plan"] {
+            let mut session = dir.session(action, &["--launcher-config", file]).unwrap();
+            assert_eq!(values(session.runtime(&dir.0, false)), cleared);
+            session.nvidia = true; // Remembered from preparation.
+            assert_eq!(values(session.runtime(&dir.0, false)), expected);
+            assert_eq!(values(session.runtime(&dir.0, true)), cleared);
+            assert_eq!(values(session.tool("shadermaker.exe")), cleared);
+            session.skip_nvidia = true;
+            assert_eq!(values(session.runtime(&dir.0, false)), cleared);
+        }
+        let explicit = play(&["--nvidia", "--desktop-stop", id, "--launcher-config", file]);
+        assert_eq!(values(explicit), expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
+fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
+    let dir = Folder::new("controller profile");
+    let path = dir.0.join("launcher-config.json");
+    fs::write(&path, r#"{"launch":{"dsTriggers":false,"dsHaptics":false,"dsTriggerStrength":"weak","dsLightbar":"amber"}}"#).unwrap();
+    let read = |session: &Session, check| {
+        session.runtime(&dir.0, check).get_envs().filter_map(|(key, value)| {
+            let key = key.to_str()?;
+            key.starts_with("LARP_DS_").then_some((key.to_owned(), value?.to_str()?.to_owned()))
+        }).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let expected = std::collections::BTreeMap::from([
+        ("LARP_DS_TRIGGERS".to_owned(), "0".to_owned()),
+        ("LARP_DS_HAPTICS".to_owned(), "0".to_owned()),
+        ("LARP_DS_TRIGGER_STRENGTH".to_owned(), "weak".to_owned()),
+        ("LARP_DS_LIGHTBAR".to_owned(), "amber".to_owned()),
+    ]);
+    let mut session = dir.session("play", &config).unwrap();
+    assert_eq!(read(&session, false), expected);
+    assert!(read(&session, true).is_empty());
+    assert!(read(&dir.session("play", &[]).unwrap(), false).is_empty());
+    session.pad_output = PadOutput::from_desktop(|key| expected.get(key).cloned());
+    assert_eq!(read(&session, false), expected);
+    session.pad_output = PadOutput::from_desktop(|_| Some("1".to_owned()));
+    assert!(read(&session, false).is_empty());
+    fs::write(&path, r#"{"launch":{"dsTriggers":true,"dsHaptics":true,"dsTriggerStrength":"bad","dsLightbar":"dynamic"}}"#).unwrap();
+    assert!(read(&dir.session("plan", &config).unwrap(), false).is_empty());
+}
+
+#[test]
 fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
     let dir = Folder::new("profile with spaces");
     let path = dir.0.join("launcher-config.json");
@@ -541,7 +842,7 @@ fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
         let plain = dir.session(action, &[]).unwrap();
         assert_eq!(plain.resolution, "auto");
         assert!(plain.dred.is_none());
-        assert!(dir.session(action, &config).is_err());
+        assert_eq!(dir.session(action, &config).unwrap().resolution, "3440x1440");
         let overrides = [
             "--resolution",
             "1280x720",
@@ -775,9 +1076,7 @@ fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
         "LARP_MNK_BINDINGS",
         "LARP_OWNED",
         "LARP_MODS_DIR",
-        "larp_mods_dir_only",
-        "LARP_NO_MODS",
-        "LARP_ULTRAWIDE",
+        "LARP_MODS_DIR_ONLY",
     ] {
         assert!(is_launchers(kept.as_ref()), "{kept}");
     }
@@ -786,7 +1085,6 @@ fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
         "LARP_D3D12_BG_MODE",
         "LARP_CACHE_DIR",
         "LARP_GAME_DIR",
-        "VODKA_NATIVE_INSTALL_DIR",
         "HUSTLER_COLLECTS",
         "VODKA_NATIVE_ADAPTER",
         "PATH",
@@ -904,28 +1202,43 @@ fn optional_upscalers_are_enabled_only_for_staged_packages() {
 }
 
 #[test]
-fn standalone_mods_require_consent_and_validation_always_disables_them() {
-    let dir = Folder::new("mods");
-    assert!(dir.session("prepare", &["--mods"]).is_err());
-    assert!(dir.session("play", &["--mods", "--mods"]).is_err());
-    assert!(dir.session("play", &["--hosted", "--mods"]).is_err());
-    for action in ["plan", "play"] {
-        for flags in [&[][..], &["--mods"], &["--hosted"]] {
-            let session = dir.session(action, flags).unwrap();
-            for check in [false, true] {
-                let cmd = session.runtime(&dir.0, check);
-                let value = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
-                // Hosted play inherits the launcher's choice without overriding it.
-                let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
-                let off = check || flags.is_empty() || (!session.hosted && disabled);
-                assert_eq!(value("LARP_NO_MODS"), off.then_some(OsStr::new("1")));
-                let install = session.bin.parent().filter(|_| session.hosted);
-                assert_eq!(value("VODKA_NATIVE_INSTALL_DIR"), install.map(Path::as_os_str));
-                let ini = install.unwrap_or(&session.root).join("ultrawide");
-                assert_eq!(value("VODKA_NATIVE_ULTRAWIDE_DIR"), Some(ini.as_os_str()));
-            }
-        }
+fn all_launcher_presets_reach_the_native_host_without_enabling_mods() {
+    let dir = Folder::new("presets");
+    assert_eq!(larp_game::settings::RESOLUTIONS.len(), 24);
+    for preset in larp_game::settings::RESOLUTIONS {
+        let session = dir.session("plan", &["--resolution", preset.text]).unwrap();
+        let command = session.configured(&dir.0, false);
+        let var = |key: &str| command.get_envs().find(|(name, _)| *name == key).and_then(|(_, value)| value);
+        assert_eq!(var("LARP_RESOLUTION"), Some(std::ffi::OsStr::new(preset.text)));
+        assert_eq!(var("LARP_NO_MODS"), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(var("VODKA_NATIVE_ULTRAWIDE_DIR"), Some(session.root.join("ultrawide").as_os_str()));
     }
+    assert!(dir.session("plan", &["--resolution", "3441x1440"]).is_err());
+}
+
+#[test]
+fn ultrawide_auto_follows_the_profile_unless_a_size_is_selected() {
+    let dir = Folder::new("wide-auto");
+    let path = dir.0.join("launcher-config.json");
+    fs::write(&path, r#"{"launch":{"resolution":"default","ultrawide":true}}"#).unwrap();
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let enabled = |cmd: Command| cmd.get_envs().any(|(k, v)| k == "LARP_ULTRAWIDE" && v == Some(OsStr::new("1")));
+    for action in ["plan", "play"] {
+        for args in [&["--ultrawide"][..], &config] {
+            let s = dir.session(action, args).unwrap();
+            assert!(enabled(s.configured(&dir.0, false)));
+            assert!(!enabled(s.configured(&dir.0, true)));
+        }
+        for size in ["3840x1080", "5120x1440", "2560x1080", "1600x1200", "2160x1440", "1920x1200"] {
+            let s = dir.session(action, &[config[0], config[1], "--resolution", size]).unwrap();
+            assert_eq!(s.resolution, size);
+            assert!(!enabled(s.configured(&dir.0, false)));
+        }
+        assert!(dir.session(action, &["--ultrawide", "--resolution", "5120x1440"]).is_err());
+        assert!(dir.session(action, &["--hosted", "--ultrawide"]).is_err());
+        assert!(dir.session(action, &["--ultrawide", "--ultrawide"]).is_err());
+    }
+    assert!(dir.session("prepare", &["--ultrawide"]).is_err());
 }
 
 #[test]
@@ -990,32 +1303,6 @@ fn every_launcher_preset_reaches_standalone_play() {
 }
 
 #[test]
-fn inherited_mod_settings_are_isolated_except_for_an_explicit_stop() {
-    const CHILD: &str = "NATIVE_TEST_MOD_ENV";
-    if env::var_os(CHILD).is_none() {
-        let result = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "tests::inherited_mod_settings_are_isolated_except_for_an_explicit_stop"])
-            .env(CHILD, "1")
-            .env("LARP_NO_MODS", "1")
-            .env("LARP_MODS_DIR", "other")
-            .env("LARP_MODS_DIR_ONLY", "1")
-            .env("LARP_ULTRAWIDE", "1")
-            .output().unwrap();
-        let log = String::from_utf8_lossy(&result.stdout);
-        assert!(result.status.success() && log.contains("1 passed"), "{log}");
-        return;
-    }
-    let dir = Folder::new("mod-env");
-    let standalone = dir.session("play", &["--mods"]).unwrap().runtime(&dir.0, false);
-    let hosted = dir.session("play", &["--hosted"]).unwrap().runtime(&dir.0, false);
-    for name in ["LARP_NO_MODS", "LARP_MODS_DIR", "LARP_MODS_DIR_ONLY", "LARP_ULTRAWIDE"] {
-        assert!(!hosted.get_envs().any(|(key, _)| key == name), "{name} should be inherited");
-        let expected = (name == "LARP_NO_MODS").then_some(OsStr::new("1"));
-        assert!(standalone.get_envs().any(|(key, value)| key == name && value == expected), "{name}");
-    }
-}
-
-#[test]
 fn helper_plan_checks_the_nvidia_choice_without_fetching_or_preparing() {
     let dir = Folder::new("helper-plan");
     for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
@@ -1064,4 +1351,91 @@ fn changed_helper_stops_a_supervised_replacement_before_spawn() {
     let contents = fs::read_to_string(dir.0.join(name)).unwrap();
     assert!(contents.contains("test game again"));
     assert!(!contents.contains("test game ok"));
+}
+
+#[test]
+fn standalone_mods_require_consent_and_validation_always_disables_them() {
+    let dir = Folder::new("mods");
+    assert!(dir.session("prepare", &["--mods"]).is_err());
+    assert!(dir.session("play", &["--mods", "--mods"]).is_err());
+    assert!(dir.session("play", &["--hosted", "--mods"]).is_err());
+    for action in ["plan", "play"] {
+        for flags in [&[][..], &["--mods"], &["--hosted"]] {
+            let session = dir.session(action, flags).unwrap();
+            for check in [false, true] {
+                let cmd = session.runtime(&dir.0, check);
+                let value = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+                // Hosted play inherits the launcher's choice without overriding it.
+                let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+                let off = check || flags.is_empty() || (!session.hosted && disabled);
+                assert_eq!(value("LARP_NO_MODS"), off.then_some(OsStr::new("1")));
+                let install = session.bin.parent().filter(|_| session.hosted);
+                let mod_root = install.or_else(|| (!off).then_some(session.root.as_path()));
+                assert_eq!(value("VODKA_NATIVE_INSTALL_DIR"), mod_root.map(Path::as_os_str));
+                let ini = install.unwrap_or(&session.root).join("ultrawide");
+                assert_eq!(value("VODKA_NATIVE_ULTRAWIDE_DIR"), Some(ini.as_os_str()));
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_mod_settings_are_isolated_except_for_an_explicit_stop() {
+    const CHILD: &str = "NATIVE_TEST_MOD_ENV";
+    if env::var_os(CHILD).is_none() {
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::inherited_mod_settings_are_isolated_except_for_an_explicit_stop"])
+            .env(CHILD, "1")
+            .env("LARP_NO_MODS", "1")
+            .env("LARP_MODS_DIR", "other")
+            .env("LARP_MODS_DIR_ONLY", "1")
+            .env("LARP_ULTRAWIDE", "1")
+            .env("VODKA_NATIVE_VISE", "selected-identity")
+            .env("VODKA_NATIVE_INSTALL_DIR", env::temp_dir())
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("mod-env");
+    let standalone = dir.session("play", &["--mods"]).unwrap().runtime(&dir.0, false);
+    let hosted = dir.session("play", &["--hosted"]).unwrap().runtime(&dir.0, false);
+    let check = dir.session("play", &["--hosted"]).unwrap().runtime(&dir.0, true);
+    let shortcut = dir.session("play", &["--desktop-stop", "0123456789abcdef0123456789abcdef",
+        "--mods", "--mods-dir", dir.0.to_str().unwrap()]).unwrap().runtime(&dir.0, false);
+    for (name, expected) in [("LARP_MODS_DIR", dir.0.as_os_str()), ("LARP_MODS_DIR_ONLY", OsStr::new("1")),
+        ("LARP_NO_MODS", OsStr::new("1"))] {
+        assert!(shortcut.get_envs().any(|(k, v)| k == name && v == Some(expected)), "{name}");
+    }
+    let root = shortcut.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_INSTALL_DIR").unwrap().1;
+    assert_eq!(root, Some(env::temp_dir().as_os_str()));
+    assert!(standalone.get_envs().any(|(k, v)| k == "VODKA_NATIVE_INSTALL_DIR" && v.is_none()));
+    for (cmd, enabled) in [(&hosted, true), (&shortcut, true), (&standalone, false), (&check, false)] {
+        let actual = cmd.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_VISE").unwrap().1;
+        assert_eq!(actual, enabled.then_some(OsStr::new("selected-identity")));
+    }
+    for name in ["LARP_NO_MODS", "LARP_MODS_DIR", "LARP_MODS_DIR_ONLY", "LARP_ULTRAWIDE"] {
+        assert!(!hosted.get_envs().any(|(key, _)| key == name), "{name} should be inherited");
+        let expected = (name == "LARP_NO_MODS").then_some(OsStr::new("1"));
+        assert!(standalone.get_envs().any(|(key, value)| key == name && value == expected), "{name}");
+    }
+}
+
+#[test]
+fn a_standalone_folder_requires_an_explicit_request_and_is_never_used_for_validation() {
+    let dir = Folder::new("mods-dir");
+    let custom = dir.0.to_str().unwrap();
+    for args in [&["--mods-dir", custom][..], &["--mods", "--mods-dir", "."], &["--mods", "--mods-dir", custom, "--hosted"]] {
+        assert!(dir.session("play", args).is_err());
+    }
+    let args = ["--mods-dir", custom, "--mods"];
+    assert!(dir.session("prepare", &args).is_err());
+    for action in ["play", "plan"] {
+        let s = dir.session(action, &args).unwrap();
+        for check in [false, true] {
+            let cmd = s.runtime(&dir.0, check);
+            let active = !check && !env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+            assert_eq!(cmd.get_envs().any(|(k, v)| k == "LARP_MODS_DIR" && v == Some(dir.0.as_os_str())), active);
+        }
+    }
 }

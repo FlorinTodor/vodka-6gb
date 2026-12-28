@@ -1,3 +1,8 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Use normal game shutdown for desktop Stop.
 // VODKA Continued, 2026-12-27. Keep the optional texture cache from blocking startup.
 // VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
@@ -184,8 +189,10 @@ fn set_up() -> Result<Option<usize>, String> {
         for (hash, stage) in pack.programs() {
             pack.program(hash, stage)?;
         }
+        render::pipelines::validate_raw(pack);
         return Ok(None);
     }
+    settings::start_shadows(&at.data.join("settings.ini"));
     if let Some(threads) = render::only_compiles() {
         render::card()?;
         return render::compile_everything(&places, threads).map(|()| None);
@@ -203,26 +210,27 @@ fn set_up() -> Result<Option<usize>, String> {
         tracing::info!("the player closed the game before it was prepared");
         return Ok(None);
     }
-    let ultrawide = if render::only_collects() {
-        None
-    } else {
+    if !render::only_collects() {
         render::check_drawn(&places, None)?;
         render::before_the_card(&places);
-        // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
-        let started = unsafe { mods::start_ultrawide(&at.game, &own.info) };
+    }
+    // The interactive collector also draws the game before its first restart.
+    // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
+    let ultrawide = unsafe { crate::ultrawide::start_ultrawide(&at.game, &own.info) };
+    // Collection can restart the process. Leave third-party startup for play.
+    if !render::only_collects() {
         mods::load_mods();
-        started
-    };
+    }
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     if let Some(started) = ultrawide {
-        mods::settle_ultrawide(started);
+        crate::ultrawide::settle_ultrawide(started);
     }
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
     crashes(&at, base);
     let game = game(&at)?;
     session::begins(&game, &at.data);
-    let host = hustler_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open };
+    let host = hustler_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, toggle_menu: panels::toggle };
     // SAFETY: the program of this build, by the hash of the file it was made from; nothing of it has run, and this is its first thread.
     unsafe {
         engine::threads::recording_threads(base);

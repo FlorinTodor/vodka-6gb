@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Check frame generation in a focused test window.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
@@ -90,6 +92,8 @@ fn matches_output(requested: u32, accepted: u32, shown: u32) -> bool {
 
 #[test]
 fn generation_requires_the_accepted_extra_frames() {
+    assert!(matches_output(5, 5, 6));
+    assert!(!matches_output(5, 4, 6));
     assert!(matches_output(2, 2, 3));
     assert!(matches_output(2, 1, 2));
     assert!(!matches_output(2, 0, 1));
@@ -127,9 +131,19 @@ extern "system" fn begins(token: u64) -> u64 {
 #[test]
 #[ignore = "keep the test window focused, requires LARP_PC_STREAMLINE=1 and NVIDIA's files"]
 fn the_window_shows_more_frames_than_there_are() {
+    check_generated_output(2, false);
+}
+
+#[test]
+#[ignore = "run separately on a focused RTX 50 display with the 6x Streamline runtime"]
+fn the_window_sustains_six_on_a_capable_runtime() {
+    check_generated_output(5, true);
+}
+
+fn check_generated_output(extra: u32, require_six: bool) {
     let _card_test = crate::d3d::tests::one_at_a_time();
     crate::render::dlss::tests::simulate_dlss(true);
-    streamline::generate(Some(2.0));
+    streamline::generate(Some(f64::from(extra)));
     card::make().unwrap();
     assert!(framegen::on(), "{:?}", streamline::offered());
     let c = card::get().unwrap();
@@ -149,6 +163,7 @@ fn the_window_shows_more_frames_than_there_are() {
     reflex::POSTS.store(begins as *const () as usize, Release);
     let began = Instant::now();
     let mut n = 0;
+    let mut stable = 0u64;
     while began.elapsed() < Duration::from_secs(6) {
         assert!(popup.focused(), "frame generation test window lost focus");
         n += 1;
@@ -179,8 +194,19 @@ fn the_window_shows_more_frames_than_there_are() {
         };
         framegen::went(*framegen::recorded(copies.unwrap(), said));
         let planes = [plane(&scene, 0), plane(&over, 0)];
+        let before = streamline::sampled_presents();
         // SAFETY: pictures of the test's, there for the call.
         unsafe { screen.show(2, planes.as_ptr()) };
+        if require_six && began.elapsed() >= Duration::from_secs(3) {
+            assert_eq!(streamline::sampled_presents(), before + 1, "missing fresh present sample");
+            assert_eq!(streamline::generating(), 5);
+            assert_eq!(streamline::shown_each(), 6);
+            stable += 1;
+        }
+    }
+    if require_six {
+        assert!(stable >= 30, "too few consecutive 6x presents: {stable}");
+        println!("{stable} base frames and {} reported presents after warm-up", stable * 6);
     }
     println!("{n} frames in {:.1} s\n{}\n{}\n{}", began.elapsed().as_secs_f64(), framegen::line().unwrap(), reflex::line().unwrap(), screen.line());
     // SAFETY: a plain query.
@@ -296,6 +322,10 @@ fn fsr_framegen_gpu_readback() {
     for n in 0..2 {
         state.show_with(&planes, Some(Generator::Fsr), Some(scene.next(&gpu, n)), false).unwrap();
         assert_eq!(framegen::shown_for_one(), (n > 0).then_some(2.0));
+        let last = framegen::last_output().unwrap();
+        assert_eq!(last.name, "FSR");
+        let g = last.frames;
+        assert_eq!((g.limit, g.accepted, g.shown), (2, 2, n + 1));
     }
     let window = state.chain.as_ref().unwrap().window;
     state.air.settle(&gpu.queue).unwrap();
@@ -321,9 +351,23 @@ fn fsr_framegen_gpu_readback() {
     assert_eq!(eight(at(&shots[1], 40, 40)), [0, 255, 0]);
     assert_eq!(eight(at(&shots[1], 605, 500)), [0; 3], "capture was not the real frame");
     drop(shots);
+    // Drop a present while the context is primed. Even without a camera
+    // reset, the first picture after the gap cannot interpolate across it.
+    drop(state);
+    // SAFETY: zero planes means the engine supplies no array.
+    unsafe { screen.show(0, std::ptr::null()) };
+    assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
+    let mut state = lock(&screen.0);
+    for (n, expected) in [(2, 1), (3, 2)] {
+        state.show_with(&planes[..1], Some(Generator::Fsr), Some(scene.next(&gpu, n)), false).unwrap();
+        let sample = framegen::last_output().unwrap();
+        assert_eq!(sample.name, "FSR");
+        assert_eq!((sample.frames.accepted, sample.frames.shown), (2, expected));
+    }
     // A menu cuts history. Both the first frame back and a reset show just one picture.
     state.show_with(&planes, Some(Generator::Fsr), None, false).unwrap();
-    for (n, shown) in [(2, None), (3, Some(2.0)), (0, None)] {
+    assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
+    for (n, shown) in [(4, None), (5, Some(2.0)), (0, None)] {
         state.show_with(&planes[..1], Some(Generator::Fsr), Some(scene.next(&gpu, n)), false).unwrap();
         assert_eq!(framegen::shown_for_one(), shown);
     }
@@ -362,6 +406,15 @@ fn xess_framegen_gpu_readback() {
         if n == 0 { println!("XeSS FG offered {}x", x.offered); }
         if !name.contains("Intel") { assert_eq!(x.offered, 2); }
         assert_eq!(x.enabled, !off && !menu);
+        let last = framegen::last_output().unwrap();
+        if x.enabled {
+            assert_eq!(last.name, "XeSS");
+            assert_eq!(last.frames.limit, x.offered);
+            assert_eq!(last.frames.accepted, x.offered.min(4));
+            assert_eq!(last.frames.shown.max(1), framegen::shown_for_one().unwrap_or(1.0) as u32);
+        } else {
+            assert_eq!(last, framegen::Output::NONE);
+        }
         if off || menu {
             assert_eq!(framegen::shown_for_one(), None);
         } else if let Some(each) = framegen::shown_for_one() {
@@ -373,6 +426,7 @@ fn xess_framegen_gpu_readback() {
     let chain = state.chain.as_mut().unwrap();
     let window = chain.window;
     chain.change(&gpu.device, RENDER, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
     assert_eq!(chain.targets.len(), BUFFERS as usize);
     for n in 17..21 {
         state.show_with(&planes, Some(Generator::Xess(1)), Some(scene.next(&gpu, n)), true).unwrap();
@@ -382,6 +436,7 @@ fn xess_framegen_gpu_readback() {
     invalid = framegen::Inputs::synthetic(invalid.copies, framegen::Said { fov: f32::NAN, ..invalid.said });
     state.show_with(&planes, Some(Generator::Xess(1)), Some(invalid), true).unwrap();
     assert!(!state.chain.as_ref().unwrap().intel.as_ref().unwrap().enabled);
+    assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
     state.show_with(&planes, None, None, false).unwrap();
     assert!(!xefg::presents());
     assert_eq!(generated, [true; 3], "generation before and after off and menu");

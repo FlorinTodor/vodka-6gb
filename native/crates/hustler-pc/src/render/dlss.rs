@@ -1,3 +1,14 @@
+// VODKA Continued, 2026-12-28. Apply TAAU scale on the existing picture reset (ce75e9b6).
+// VODKA Continued, 2026-12-28. Share skuzadev's DLSS mode, adapter and exposure choices (a7faaf53, 90aeb8ff, 01a10509).
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
+// VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
+// VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
+// VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The title's FidelityFX entry points, shared by DLSS, FSR and XeSS.
@@ -18,7 +29,9 @@ use windows::core::Interface;
 /// Both sides of the size the engine draws at are multiples of this: it makes targets of a sixteenth of them.
 const GRID: i32 = 16;
 
+pub(crate) mod feedback;
 pub(super) mod latewarp;
+pub(crate) mod raw;
 pub(super) mod resolve;
 use super::framewarp;
 
@@ -54,13 +67,8 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the second transformer model,
-/// the preset here for every mode but DLAA.
-const PRESET_M: u32 = 13;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: NVIDIA's transformer preset for
-/// DLAA (M is made for the smaller render sizes); unless `LARP_DLSS_PRESET`
-/// names one.
-const PRESET_K: u32 = 11;
+#[path = "../../../../../crates/larp-gpu/src/dlss/sr.rs"]
+mod sr;
 
 /// `NVSDK_NGX_SUCCEED`.
 fn succeeded(result: u32) -> bool {
@@ -232,9 +240,8 @@ struct Ngx {
     evaluate: EvaluateFeature,
     release: ReleaseFeature,
     layout: Layout,
-    preset: u32,
-    /// The preset for DLAA (100%): `LARP_DLSS_PRESET`'s, else K.
-    dlaa_preset: u32,
+    preset: Option<u32>,
+    without_fp8: bool,
     rr_available: bool,
     rr_preset: u32,
 }
@@ -364,25 +371,9 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
-fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
-                },
-            }
-        }
-        Err(_) => PRESET_M,
-    }
-}
-
 fn preset_name(preset: u32) -> String {
     match preset {
+        0 => "NVIDIA default".to_owned(),
         1..=15 => char::from(b'A' + (preset - 1) as u8).to_string(),
         n => n.to_string(),
     }
@@ -431,6 +422,26 @@ fn select(asked: u32, ready: u32) -> u32 {
     [DLSS, FSR, XESS].into_iter().find(|&id| (asked == AUTO || asked == id) && ready & (1 << id) != 0).unwrap_or(0)
 }
 
+pub(crate) fn menu_backend(asked: u32) -> u32 {
+    if asked != AUTO && !PREPARED.load(Acquire) { return asked; }
+    frame_backend(asked, READY.load(Acquire), crate::settings::raw_running())
+}
+
+/// A DLL on disk alone cannot justify disabling the game's reflection filters.
+pub(crate) fn raw_ready() -> bool {
+    PREPARED.load(Acquire)
+        && REQUEST.load(Acquire) != 0
+        && RESETS.load(Acquire) != 0
+        && select(ASKED.load(Relaxed), READY.load(Acquire)) == DLSS
+        && rr_on()
+}
+
+/// Start protecting jitter on request, but keep it until the last external
+/// frame is retired. TAAU and Frame Warp capture alone need no override.
+pub(crate) fn needs_jitter() -> bool {
+    active() || select(ASKED.load(Relaxed), READY.load(Acquire)) != 0
+}
+
 fn backend(choice: u64) -> u32 { (choice >> 32) as u32 }
 
 pub(super) fn active() -> bool {
@@ -453,11 +464,19 @@ pub(super) fn rr_requested() -> bool {
 }
 
 fn rr_hint(value: Option<f64>) -> u32 {
+    if value == Some(larp_game::settings::RR_NVIDIA_DEFAULT) {
+        return 0;
+    }
     // Auto stays on D to avoid the night lighting flicker reported with F (#380).
     match value.map(|n| n as u32) {
         Some(n @ 4..=6) => n,
         _ => 4,
     }
+}
+
+/// As in Normal, an unknown release cannot establish that F is unsupported.
+fn rr_for_driver(preset: u32, driver: Option<u32>) -> u32 {
+    if preset == 6 && matches!(driver, Some(1..=57_999)) { 5 } else { preset }
 }
 
 pub(crate) fn choose_rr_preset(value: Option<f64>) {
@@ -482,15 +501,196 @@ pub(super) fn rr_runtime_present(folder: &str) -> bool {
         || std::env::current_exe().ok().is_some_and(|exe| exe.with_file_name(DLL).is_file())
 }
 
-/// How much of the output's width and height the engine draws where no option says it (`LARP_PC_DLSS_SCALE`; two thirds, "Quality", unless asked
-/// otherwise).
-fn usual_scale() -> f32 {
+// Native installs its own pool table and heap before the first settings
+// apply. Only that apply can certify the settled back-buffer dimensions.
+static BUDGETED: OnceLock<(u32, u32)> = OnceLock::new();
+const QUALITY: f32 = 2.0 / 3.0;
+const NEAR_NATIVE: f32 = 0.98;
+
+pub(crate) fn approve_output(output: (u32, u32)) {
+    let _ = BUDGETED.set(output);
+}
+
+fn series_s() -> bool {
+    static SMALL: OnceLock<bool> = OnceLock::new();
+    *SMALL.get_or_init(|| std::env::var("LARP_CONSOLE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("series-s")))
+}
+
+fn eligible(small: bool, id: u32, output: Option<(u32, u32)>) -> bool {
+    !small || (id == DLSS && matches!(output,
+        Some((1280, 720 | 800) | (1664, 936) | (1680, 1050) | (1920, 1080 | 1200) | (2560, 1440))))
+}
+
+// F10 follows the last size the engine supplied, even on a scaled mode.
+// Keep the original budget for the renderer so returning to that size
+// restores a saved DLAA request without another menu change or reset.
+static OBSERVED: AtomicU64 = AtomicU64::new(0);
+
+fn output_key(w: i32, h: i32) -> u64 {
+    if w <= 0 || h <= 0 { u64::MAX } else { (w as u64) << 32 | h as u64 }
+}
+
+fn matching_budget(approved: Option<(u32, u32)>, observed: u64) -> Option<(u32, u32)> {
+    approved.filter(|&(w, h)| observed == 0 || observed == output_key(w as i32, h as i32))
+}
+
+fn menu_budget() -> Option<(u32, u32)> {
+    matching_budget(BUDGETED.get().copied(), OBSERVED.load(Relaxed))
+}
+
+pub(crate) fn native_available() -> bool {
+    eligible(series_s(), select(ASKED.load(Relaxed), READY.load(Acquire)), menu_budget())
+}
+
+fn resolved_scale(scale: f32, small: bool, id: u32, output: Option<(u32, u32)>) -> f32 {
+    if small && scale >= NEAR_NATIVE && (scale != 1.0 || !eligible(small, id, output)) { QUALITY } else { scale }
+}
+
+pub(crate) fn taau_scale(scale: f32) -> f32 {
+    // A full-resolution DLSS budget does not authorize full-resolution TAAU.
+    resolved_scale(scale, series_s(), 0, None)
+}
+
+pub(crate) fn taau_status() -> &'static str {
+    if choice() == NATIVE_CAPTURE {
+        "Frame Warp uses its own render size. Your TAAU scale is saved."
+    } else if let Some(reason) = crate::scale::held() {
+        reason
+    } else if crate::scale::limited() {
+        "Series S uses 2/3 for full-resolution TAAU. Your choice is saved."
+    } else if crate::scale::pending() {
+        "Waiting for the next TAAU picture reset."
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn default_mode() -> f32 {
+    resolved_scale(usual_scale(), series_s(), select(ASKED.load(Relaxed), READY.load(Acquire)), menu_budget())
+}
+
+fn requested_scale() -> f32 {
+    match SCALE.load(Relaxed) {
+        0 => usual_scale(),
+        bits => f32::from_bits(bits),
+    }
+}
+
+/// Match Normal's default_scale. A valid legacy scale remains the fallback
+/// for a profile without an explicit upscaler mode.
+fn fallback_scale(series_s: bool, asked: Option<f32>) -> f32 {
+    asked.filter(|s| LEAST.contains(s)).unwrap_or(if series_s { QUALITY } else { 0.5 })
+}
+
+pub(crate) fn usual_scale() -> f32 {
     static SCALE: OnceLock<f32> = OnceLock::new();
     *SCALE.get_or_init(|| {
         let asked = std::env::var("LARP_PC_DLSS_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok());
-        asked.filter(|s| LEAST.contains(s)).unwrap_or(2.0 / 3.0)
+        fallback_scale(series_s(), asked)
     })
 }
+
+#[test]
+fn series_s_menu_recovers_on_return_to_the_budgeted_output() {
+    let approved = Some((1920, 1080));
+    for (observed, available) in [
+        (0, true), (output_key(1920, 1080), true), (output_key(3840, 2160), false),
+        (output_key(1920, 1200), false), (output_key(0, 0), false), (output_key(1920, 1080), true),
+    ] {
+        let budget = matching_budget(approved, observed);
+        assert_eq!(eligible(true, DLSS, budget), available);
+        assert_eq!(resolved_scale(1.0, true, DLSS, budget), if available { 1.0 } else { QUALITY });
+        assert!(eligible(false, DLSS, budget));
+    }
+}
+
+#[test]
+fn dlaa_checks_the_real_rectangle_in_both_directions() {
+    let full = (u64::from(DLSS) << 32) | u64::from(1.0f32.to_bits());
+    for (w, h) in [(1280, 720), (1280, 800), (1664, 936), (1680, 1050),
+        (1920, 1080), (1920, 1200), (2560, 1440)] {
+        let output = [w, h];
+        let size = [w as i32, h as i32];
+        let approved = Some((w, h));
+        assert_eq!(render_size(full, size, true, approved), (size, false));
+        assert_eq!(render_size(full, size, false, None), (size, false));
+        assert!(dlaa(full, output, true, approved));
+        for other in [None, Some((w + 1, h)), Some((w, h + 1))] {
+            assert!(!dlaa(full, output, true, other));
+            assert_eq!(render_size(full, size, true, other), (size.map(|n| side(n, 2.0 / 3.0)), true));
+        }
+    }
+    assert_eq!(render_size(full, [3840, 2160], true, Some((1920, 1080))), ([2560, 1440], true));
+    assert!(!dlaa(full, [3840, 2160], true, Some((3840, 2160))));
+    assert!(!dlaa(full, [0, 720], false, None));
+    let scaled = (u64::from(DLSS) << 32) | u64::from(QUALITY.to_bits());
+    assert!(!dlaa(scaled, [1280, 720], false, None));
+    assert!(!dlaa(NATIVE_CAPTURE, [1280, 720], false, None));
+    let fsr = (u64::from(FSR) << 32) | u64::from(1.0f32.to_bits());
+    assert_eq!(render_size(fsr, [1920, 1080], false, None), ([1920, 1072], false));
+}
+
+#[test]
+fn ngx_mode_and_reuse_follow_the_active_rectangle_not_the_capacity() {
+    let size = [1280, 720];
+    let native = FeatureSize::request(size, size, [1920, 1080], false, true);
+    assert_eq!((native.quality, native.capacity), (5, size));
+    for render in [[1280, 704], [1264, 720], [848, 480]] {
+        let sr = FeatureSize::request(render, size, size, false, true);
+        assert_eq!((sr.quality, sr.capacity), (2, size));
+        assert_ne!(sr, native);
+        assert_eq!(FeatureSize::request(render, size, size, true, true).capacity, render);
+    }
+    assert_eq!(FeatureSize::request(size, size, size, false, false).quality, 2);
+    let performance = FeatureSize::request([640, 352], size, size, false, false);
+    assert_eq!(performance.quality, 0);
+    assert_eq!(performance.capacity, size);
+    for (render, output) in [([640, 368], [1920, 1080]), ([1280, 720], [3840, 2160])] {
+        let ultra = FeatureSize::request(render, output, output, false, false);
+        assert_eq!((ultra.quality, ultra.capacity), (3, render));
+        let shifted = [render[0] + 16, render[1]];
+        assert!(!ultra.accepts(FeatureSize::request(shifted, output, output, false, false)));
+    }
+    assert_ne!(performance, FeatureSize::request([848, 480], size, size, false, false));
+}
+
+#[test]
+fn only_budgets_supported_by_normal_enable_series_s_native_mode() {
+    let supported = [(1280, 720), (1280, 800), (1664, 936), (1680, 1050),
+        (1920, 1080), (1920, 1200), (2560, 1440)];
+    for output in supported.into_iter().map(Some).chain([None, Some((0, 0)), Some((3840, 2160)),
+        Some((2560, 1600)), Some((3840, 1080)), Some((5120, 1440))]) {
+        for id in [0, DLSS, FSR, XESS] {
+            let allowed = id == DLSS && output.is_some_and(|s| supported.contains(&s));
+            assert_eq!(eligible(true, id, output), allowed);
+            assert_eq!(resolved_scale(1.0, true, id, output), if allowed { 1.0 } else { QUALITY });
+            assert!(eligible(false, id, output));
+            for scale in [0.33, 0.5, 0.77, 0.979, 0.98, 0.999, 1.0] {
+                assert_eq!(resolved_scale(scale, false, id, output), scale);
+                if scale < 1.0 {
+                    assert_eq!(resolved_scale(scale, true, id, output), if scale < 0.98 { scale } else { QUALITY });
+                }
+            }
+        }
+    }
+    let output = Some((1920, 1080));
+    assert!(eligible(true, select(AUTO, (1 << DLSS) | (1 << FSR)), output));
+    assert!(!eligible(true, select(AUTO, 1 << FSR), output));
+}
+
+#[test]
+fn scale_follows_the_console_unless_the_host_overrides_it() {
+    for value in [None, Some(f32::NAN), Some(0.0), Some(1.1)] {
+        assert_eq!(fallback_scale(false, value), 0.5);
+        assert_eq!(fallback_scale(true, value), 2.0 / 3.0);
+    }
+    for small in [true, false] {
+        for scale in [0.33, 0.5, 0.77, 1.0] {
+            assert_eq!(fallback_scale(small, Some(scale)), scale);
+        }
+    }
+}
+
 const LEAST: std::ops::RangeInclusive<f32> = 0.33..=1.0;
 
 /// What the player wants: the backend, and the part of the output's width and height that is drawn, as bits (0: the usual one).
@@ -515,19 +715,22 @@ pub(crate) fn choose_scale(scale: Option<f64>) {
 // Distinct from both the title's own path (0) and DLSS (upper word set).
 const NATIVE_CAPTURE: u64 = 1;
 
+fn frame_backend(asked: u32, ready: u32, raw: bool) -> u32 {
+    // An unrelated size reset can start before the next frame has had a
+    // chance to request stock filtering. It must not switch providers yet.
+    if raw { DLSS } else { select(asked, ready) }
+}
+
 fn choice() -> u64 {
-    let selected = select(ASKED.load(Relaxed), READY.load(Relaxed));
+    let selected = frame_backend(ASKED.load(Relaxed), READY.load(Acquire), crate::settings::raw_running());
     if selected == 0 {
         if framewarp::wants_inputs() {
             return NATIVE_CAPTURE;
         }
-        // (The size is no matter then: a change of it is none.)
+        // TAAU uses the title's initializer and its own scale.
         return 0;
     }
-    let scale = match SCALE.load(Relaxed) {
-        0 => usual_scale(),
-        bits => f32::from_bits(bits),
-    };
+    let scale = resolved_scale(requested_scale(), series_s(), selected, BUDGETED.get().copied());
     u64::from(selected) << 32 | u64::from(scale.to_bits())
 }
 
@@ -543,6 +746,7 @@ fn used(taken: u64) -> Option<f64> {
     (taken >> 32 != 0).then(|| (f64::from(f32::from_bits(taken as u32)) * 1e6).round() / 1e6)
 }
 
+#[cfg(test)]
 fn scale() -> f64 {
     used(taken()).unwrap_or_else(|| if taken() == NATIVE_CAPTURE { 1.0 } else { 2.0 / 3.0 })
 }
@@ -558,10 +762,20 @@ pub(crate) fn request_at(address: usize) {
 
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
-    let wanted = choice();
-    super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
+    raw::reset();
+    DISPATCH_SIZE.store(0, Relaxed);
+    feedback::clear();
     crate::engine::reflections::reset();
-    if TAKEN.swap(wanted, AcqRel) != wanted {
+    let wanted = choice();
+    // Keep the title initializer ready even if a provider fails during setup.
+    crate::scale::reset();
+    super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
+    let previous = TAKEN.swap(wanted, AcqRel);
+    if previous != wanted {
+        if matches!(backend(previous), DLSS | FSR | XESS) && backend(wanted) == 0 {
+            // This also covers automatic fallback after a provider failure.
+            crate::settings::upscaler_changed();
+        }
         GENERATION.fetch_add(1, Release);
         match used(wanted) {
             Some(scale) => tracing::info!("Upscaler {} at {scale:.4} of the output", backend(wanted)),
@@ -581,10 +795,16 @@ pub(crate) fn frame_begins() {
     let request = REQUEST.load(Acquire);
     let taken = TAKEN.load(Relaxed);
     // (Pictures given up at the last change may still lie in the card's memory; there is not room for many sets of them.)
-    let changed = (taken != NOTHING && taken != choice()) || crate::engine::reflections::pending();
+    let raw_reset = crate::settings::raw_frame_begins();
+    let wanted = choice();
+    let changed = raw_reset || (taken != NOTHING && taken != wanted) || crate::engine::reflections::pending()
+        || (wanted == 0 && crate::scale::pending());
     if request != 0 && changed && super::pictures_given_up() < super::GIVEN_UP {
         // SAFETY: a byte of the engine's that its own code sets to 1 for this.
         unsafe { (request as *mut u8).write_volatile(1) };
+        if raw_reset {
+            crate::settings::raw_reset_requested();
+        }
     }
 }
 
@@ -598,8 +818,10 @@ fn side(output: i32, scale: f64) -> i32 {
 pub(crate) fn prepare() -> bool {
     super::mip_bias::set_scale(None);
     let Some(card) = super::card::get() else { return false };
-    let warp = framewarp::wants_inputs();
-    if wanted() || warp {
+    // Hooks are installed only once. Arm a staged Frame Warp now so F10 can
+    // enable it later, without starting NGX on a launch that opted out.
+    let warp = wanted() && framewarp::installed();
+    if wanted() {
         match initialize(&card.device, warp) {
             Ok(said) => tracing::info!("DLSS: {said}"),
             Err(why) => {
@@ -613,7 +835,7 @@ pub(crate) fn prepare() -> bool {
     let mask = (u32::from(ngx().is_some() && REASON.get().is_none() && wanted()) << DLSS) | (u32::from(fsr::there()) << FSR) | (u32::from(xess::there()) << XESS);
     READY.store(mask, Release);
     PREPARED.store(true, Release);
-    mask != 0 || framewarp::wants_inputs()
+    mask != 0 || framewarp::prepared()
 }
 
 pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
@@ -623,6 +845,7 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
 pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, String> {
     let _held = lock();
     if ngx().is_some() {
+        if warp { framewarp::arm(); }
         return Ok("already initialized".into());
     }
     let (module, core) = load_core().inspect_err(|_| {
@@ -650,7 +873,7 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     let folders = model_dirs();
     // Pin every NR model before the first capability probe. Absence of the
     // optional model does not prevent Super Resolution from initializing.
-    let nr = nr::discover(device, &folders);
+    let (driver, without_fp8, nr) = nr::discover(device, &folders);
     // The core also searches these folders during delayed loads.
     let paths: &'static [*const u16] = Box::leak(folders.iter().map(|folder| {
         Box::leak(wide(folder).into_boxed_slice()).as_ptr()
@@ -699,12 +922,17 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     if warp && (!wanted() || there != Some(1)) {
         let _ = REASON.set(super::Unavailable::NoDlss);
     }
-    let preset = preset();
-    let dlaa_preset = if std::env::var_os("LARP_DLSS_PRESET").is_some() { preset } else { PRESET_K };
-    let rr_preset = RR_PRESET.load(Relaxed);
+    let preset = sr::asked_preset(std::env::var("LARP_DLSS_PRESET").ok().as_deref());
+    let requested = RR_PRESET.load(Relaxed);
+    let rr_preset = rr_for_driver(requested, driver);
+    if rr_available && rr_preset != requested && let Some(version) = driver {
+        tracing::warn!("DLSS RR: NVIDIA driver {}.{:02} is below 580.00, using preset E instead of F", version / 100, version % 100);
+    }
     tracing::info!("DLSS RR: available {rr_available}, preset {}", preset_name(rr_preset));
-    let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset, rr_available, rr_preset });
-    Ok(format!("ready ({core}, preset {})", preset_name(preset)))
+    let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, without_fp8, rr_available, rr_preset });
+    if warp { framewarp::arm(); }
+    let policy = preset.map_or_else(|| "Auto".to_owned(), preset_name);
+    Ok(format!("ready ({core}, SR preset {policy})"))
 }
 
 /// Where NVIDIA's model is (`nvngx_dlss.dll`): beside the program in `dlss`, unless somebody says otherwise.
@@ -750,27 +978,52 @@ pub(crate) extern "system" fn mode() -> u32 {
     if chosen == 7 { 6 } else { chosen }
 }
 
+/// A changed output cannot inherit another output's authorization.
+fn dlaa(selected: u64, output: [u32; 2], small: bool, approved: Option<(u32, u32)>) -> bool {
+    backend(selected) == DLSS && f32::from_bits(selected as u32) == 1.0 && !output.contains(&0)
+        && (!small || (approved == Some((output[0], output[1])) && eligible(true, DLSS, approved)))
+}
+
+fn render_size(selected: u64, output: [i32; 2], small: bool, approved: Option<(u32, u32)>) -> ([i32; 2], bool) {
+    if output.iter().all(|&v| v > 0) && dlaa(selected, output.map(|v| v as u32), small, approved) {
+        // DLAA uses the exact output, including 1080-line modes.
+        return (output, false);
+    }
+    let mismatch = small && backend(selected) != 0 && f32::from_bits(selected as u32) == 1.0;
+    let scale = if mismatch { f64::from(QUALITY) } else {
+        used(selected).unwrap_or_else(|| if selected == NATIVE_CAPTURE { 1.0 } else { f64::from(crate::scale::current()) })
+    };
+    (output.map(|n| side(n, scale)), mismatch)
+}
+
 /// In place of the engine's size for that library, which is the whole output on any console but the smaller one.
 pub(crate) extern "system" fn size(of: usize, width: *mut i32, height: *mut i32, out_width: i32, out_height: i32) -> i32 {
     // SAFETY: the function whose place this took, and the two numbers it writes.
     unsafe {
         let engine: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 = std::mem::transmute(SIZE.load(Acquire));
         engine(of, width, height, out_width, out_height);
-        let ratio = used(taken());
-        let scale = scale();
-        let rendered_w = side(out_width, scale);
-        if out_width > 0 && ratio.is_some() {
+        let selected = taken();
+        let ([rendered_w, rendered_h], mismatch) = render_size(
+            selected, [out_width, out_height], series_s(), BUDGETED.get().copied());
+        let observed = output_key(out_width, out_height);
+        if series_s() && OBSERVED.swap(observed, Relaxed) != observed && mismatch {
+            tracing::warn!(out_width, out_height, "Series S native mode unavailable for this output. Using Quality.");
+        }
+        if out_width > 0 && used(selected).is_some() {
             super::mip_bias::set_scale(Some(rendered_w as f32 / out_width as f32));
         }
+        if crate::settings::raw_running() {
+            raw::render_size([rendered_w as u32, rendered_h as u32]);
+        }
         width.write(rendered_w);
-        height.write(side(out_height, scale));
+        height.write(rendered_h);
         height.read()
     }
 }
 
 /// AMD's four functions, as ours.
 pub(crate) fn instead(name: &str) -> Option<usize> {
-    if !any() && !framewarp::wants_inputs() { return None; }
+    if !any() && !framewarp::prepared() { return None; }
     Some(match name {
         "ffxCreateContext" => create_context as *const () as usize,
         "ffxDestroyContext" => destroy_context as *const () as usize,
@@ -785,8 +1038,7 @@ struct Feature {
     of: u64,
     handle: usize,
     params: usize,
-    render: [u32; 2],
-    output: [u32; 2],
+    size: FeatureSize,
 }
 
 impl Drop for Feature {
@@ -838,13 +1090,14 @@ struct Features {
     sr: Slot,
     rr: Slot,
     last_rr: Option<bool>,
+    last_raw: Option<u64>,
 }
 
 #[derive(Default)]
 struct Slot {
     feature: Option<Arc<Feature>>,
     /// The sizes there could be none for: not tried again.
-    refused: Option<[[u32; 2]; 2]>,
+    refused: Option<FeatureSize>,
 }
 
 fn kind(desc: *const u8) -> u64 {
@@ -991,7 +1244,45 @@ fn quality(ratio: f32) -> i32 {
     }
 }
 
-fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32; 2], rr: bool) -> Result<Feature, String> {
+/// Match Normal's feature request. The allocated ceiling may equal the
+/// output even when the current frame is a much smaller SR subrectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeatureSize {
+    capacity: [u32; 2],
+    output: [u32; 2],
+    quality: i32,
+    auto_exposure: bool,
+}
+
+impl FeatureSize {
+    fn request(render: [u32; 2], output: [u32; 2], maximum: [u32; 2], rr: bool, allow_dlaa: bool) -> Self {
+        let quality = match quality(render[0] as f32 / output[0].max(1) as f32) {
+            5 if !allow_dlaa || render != output => 2,
+            mode => mode,
+        };
+        // NGX rejected an output-sized feature at Ultra Performance on
+        // RTX 3060 at both 1080p and 4K. Use the exact tiled input there.
+        let capacity = if rr || matches!(quality, 3 | 5) { render } else {
+            std::array::from_fn(|i| maximum[i].min(output[i]).max(render[i]))
+        };
+        Self { capacity, output, quality, auto_exposure: false }
+    }
+
+    fn for_sr(self, asked: Option<u32>, without_fp8: bool, flags: u32, has_texture: bool) -> Self {
+        let preset = sr::sr_preset(asked, without_fp8, self.quality);
+        let auto_exposure = flags & FFX_AUTO_EXPOSURE != 0 || !has_texture || sr::needs_auto_exposure(preset);
+        Self { auto_exposure, ..self }
+    }
+
+    // As in Normal, an automatic feature can keep its history if the
+    // texture returns. A manual feature needs replacing if it disappears.
+    fn accepts(self, request: Self) -> bool {
+        self.output == request.output && self.capacity == request.capacity && self.quality == request.quality
+            && (self.auto_exposure || !request.auto_exposure)
+    }
+}
+
+fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr: bool) -> Result<Feature, String> {
     let mut params = std::ptr::null_mut();
     // SAFETY: the core's function, which writes the pointer.
     let result = unsafe { (ngx.allocate)(&mut params) };
@@ -999,7 +1290,8 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
         return Err(format!("no parameters ({result:#x})"));
     }
     let map = Map { params, layout: ngx.layout };
-    let quality = quality(render[0] as f32 / output[0].max(1) as f32);
+    let FeatureSize { capacity: render, output, quality, auto_exposure } = size;
+    let preset = if rr { ngx.rr_preset } else { sr::sr_preset(ngx.preset, ngx.without_fp8, quality) };
     let has = |flag: u32| flags & flag != 0;
     let mut create = 0;
     for (on, flag) in [
@@ -1007,6 +1299,7 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
         (!has(FFX_DISPLAY_RESOLUTION_MV), DLSS_MV_LOW_RES),
         (has(FFX_MV_JITTERED), DLSS_MV_JITTERED),
         (has(FFX_DEPTH_INVERTED), DLSS_DEPTH_INVERTED),
+        (auto_exposure, DLSS_AUTO_EXPOSURE),
     ] {
         create |= if on { flag } else { 0 };
     }
@@ -1032,19 +1325,19 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
             c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
             c"RayReconstruction.Hint.Render.Preset.UltraQuality",
         ] {
-            map.set_u32(hint, ngx.rr_preset);
+            map.set_u32(hint, preset);
         }
         NGX_FEATURE_RAY_RECONSTRUCTION
     } else {
-        map.set_u32(c"DLSS.Hint.Render.Preset.DLAA", ngx.dlaa_preset);
         for hint in [
+            c"DLSS.Hint.Render.Preset.DLAA",
             c"DLSS.Hint.Render.Preset.Quality",
             c"DLSS.Hint.Render.Preset.Balanced",
             c"DLSS.Hint.Render.Preset.Performance",
             c"DLSS.Hint.Render.Preset.UltraPerformance",
             c"DLSS.Hint.Render.Preset.UltraQuality",
         ] {
-            map.set_u32(hint, ngx.preset);
+            map.set_u32(hint, preset);
         }
         NGX_FEATURE_SUPER_SAMPLING
     };
@@ -1056,21 +1349,41 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
         unsafe { (ngx.destroy)(params) };
         return Err(format!("no feature ({result:#x})"));
     }
-    tracing::info!("DLSS feature {feature_id}: {}x{} becomes {}x{}, mode {quality}, flags {create:#x}", render[0], render[1], output[0], output[1]);
-    Ok(Feature { handle: handle as usize, params: params as usize, render, output, of: taken() })
+    tracing::info!("DLSS feature {feature_id}: {}x{} becomes {}x{}, mode {quality}, preset {}, flags {create:#x}", render[0], render[1], output[0], output[1], preset_name(preset));
+    Ok(Feature { handle: handle as usize, params: params as usize, size, of })
 }
 
 /// Pictures DLSS made, and those it did not.
 static MADE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 
-/// The size of the last picture that was upscaled, and what it became: width and height of both.
-static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+// VODKA Continued, 2026-12-27. Feed the shared F9 resolution badge from the actual dispatch.
+// Pack the four D3D12 texture dimensions together so a resize never tears the reading.
+static DISPATCH_SIZE: AtomicU64 = AtomicU64::new(0);
 
-/// The size that is drawn and the size it becomes; nothing while no upscaler of ours is in use.
-pub(crate) fn sizes() -> Option<([u32; 2], [u32; 2])> {
-    let [w, h, to_w, to_h] = SIZES.each_ref().map(|n| n.load(Relaxed));
-    (active() && w > 0 && to_w > 0).then_some(([w, h], [to_w, to_h]))
+fn packed_size([rw, rh]: [u32; 2], [ow, oh]: [u32; 2]) -> u64 {
+    let sizes = [rw, rh, ow, oh];
+    if sizes.iter().any(|&n| n == 0 || n > u32::from(u16::MAX)) {
+        return 0;
+    }
+    sizes.into_iter().fold(0, |packed, n| (packed << 16) | u64::from(n))
+}
+
+fn unpacked_size(packed: u64) -> Option<([u32; 2], [u32; 2])> {
+    let [rw, rh, ow, oh] = [48, 32, 16, 0].map(|shift| (packed >> shift) as u16 as u32);
+    (packed != 0).then_some(([rw, rh], [ow, oh]))
+}
+
+pub(crate) fn dispatch_sizes() -> Option<([u32; 2], [u32; 2])> {
+    active().then(|| unpacked_size(DISPATCH_SIZE.load(Relaxed))).flatten()
+}
+
+#[test]
+fn the_hud_keeps_each_resolution_pair_together() {
+    let (render, output) = ([1280, 720], [1920, 1080]);
+    assert_eq!(unpacked_size(packed_size(render, output)), Some((render, output)));
+    assert_eq!(unpacked_size(packed_size([0, 720], output)), None);
+    assert_eq!(unpacked_size(packed_size(render, [1 << 16, 1080])), None);
 }
 
 /// What the log says of it now and then; nothing: it is not in use.
@@ -1115,6 +1428,9 @@ impl Given<'_> {
 }
 
 fn unavailable(id: u32, why: &str) {
+    if id == DLSS {
+        crate::settings::stand_down_raw("DLSS could not produce a picture.");
+    }
     READY.fetch_and(!(1 << id), AcqRel);
     failed(why);
     // frame_begins requests a safe size reset to the next available choice.
@@ -1169,14 +1485,12 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     d.reset = u8::from(reset);
     let list = d.command_list as usize;
     let mut objects = d.resources.map(|r| r.resource as usize);
-    if id != FSR { objects[4..6].fill(0); }
+    if id != FSR && !(id == DLSS && crate::settings::raw_running()) { objects[4..6].fill(0); }
     let (jitter, motion_scale, render, output) = (d.jitter, d.vectors_scale, d.render, d.upscale);
     let (milliseconds, before_exposure) = (d.frame_ms, d.pre_exposure);
     if output[0] > 0 {
         super::mip_bias::set_scale(Some(render[0] as f32 / output[0] as f32));
     }
-    let sizes = [render[0], render[1], output[0], output[1]];
-    SIZES.iter().zip(sizes).for_each(|(of, n)| of.store(n, Relaxed));
     let has = |flag: u32| ctx.flags & flag != 0;
     let said = super::framegen::Said {
         render,
@@ -1192,10 +1506,14 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     };
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
-    let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, reset });
+    let mut pass = feedback::Pass::default();
+    let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, output, reset, jitter });
     let recorded = super::hooks::upscale(list, objects, rr, |list: &ID3D12GraphicsCommandList7, given: &mut Given| {
         let capture = taken() == NATIVE_CAPTURE;
-        if !capture { given.prepare(output, ctx.flags & FFX_HDR != 0); }
+        if !capture {
+            given.prepare(output, ctx.flags & FFX_HDR != 0);
+            pass.filter = given.sharpen.as_ref().map(|flight| flight.mode());
+        }
         if capture || framewarp::wants_inputs() || super::framegen::on() || nr::active() {
             // SAFETY: an open list both are at home for, which keeps them.
             copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
@@ -1222,9 +1540,11 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
             let Some(ngx) = ngx() else { return };
             let picture = Picture {
                 render, output, reset, jitter, motion_scale, milliseconds, before_exposure,
-                matrices: given.guides.as_ref().and_then(|_| super::framegen::rr_matrices(&said)),
+                matrices: given.guides.as_ref().and_then(|guides| {
+                    guides.raw.as_ref().map(|g| g.matrices).or_else(|| super::framegen::rr_matrices(&said))
+                }),
             };
-            result = evaluate(ngx, ctx, list, given, &picture);
+            result = evaluate(ngx, ctx, list, given, &picture).map(|rr| pass.rr = rr);
         };
         dispatch();
         if result.is_ok() {
@@ -1235,11 +1555,15 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
         Ok(()) => {
             history.valid = true;
             if taken() != NATIVE_CAPTURE {
+                DISPATCH_SIZE.store(packed_size(render, output), Relaxed);
+                pass.recorded(id);
                 MADE.fetch_add(1, Relaxed);
             }
             FFX_OK
         }
         Err(why) => {
+            feedback::clear();
+            DISPATCH_SIZE.store(0, Relaxed);
             ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr = None;
             if id == 0 { framewarp::failed(); } else { unavailable(id, &why); }
             FFX_ERROR
@@ -1248,26 +1572,29 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
 }
 
 impl Slot {
-    fn ensure(&mut self, ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, render: [u32; 2], output: [u32; 2], rr: bool) -> Result<bool, String> {
-        // RR requires a fixed render size. SR can use a subrectangle of the existing allocation.
-        if self.feature.as_ref().is_some_and(|f| f.of == taken() && f.output == output
-            && (f.render == render || (!rr && render[0] <= f.render[0] && render[1] <= f.render[1]))) {
+    fn ensure(&mut self, ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, render: [u32; 2], output: [u32; 2], rr: bool, has_exposure: bool) -> Result<bool, String> {
+        let of = taken();
+        let size = FeatureSize::request(render, output, ctx.most, rr,
+            dlaa(of, output, series_s(), BUDGETED.get().copied()));
+        let size = if rr { size } else {
+            size.for_sr(ngx.preset, ngx.without_fp8, ctx.flags, has_exposure)
+        };
+        if self.feature.as_ref().is_some_and(|f| f.of == of && f.size.accepts(size)) {
             return Ok(false);
         }
-        let capacity = if rr { render } else { std::array::from_fn(|i| ctx.most[i].max(render[i])) };
-        if self.refused == Some([capacity, output]) {
+        if self.refused == Some(size) {
             return Err("there is no feature for this size".into());
         }
         drop(self.feature.take());
         let _held = lock();
-        match make(ngx, ctx.flags, list.as_raw(), capacity, output, rr) {
+        match make(ngx, ctx.flags, list.as_raw(), size, of, rr) {
             Ok(feature) => {
                 self.feature = Some(Arc::new(feature));
                 self.refused = None;
                 Ok(true)
             }
             Err(why) => {
-                self.refused = Some([capacity, output]);
+                self.refused = Some(size);
                 Err(why)
             }
         }
@@ -1310,56 +1637,80 @@ impl Picture {
     }
 }
 
-fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: &mut Given, picture: &Picture) -> Result<(), String> {
+fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: &mut Given, picture: &Picture) -> Result<bool, String> {
     let Picture { render, output, reset, .. } = *picture;
     let mut features = ctx.features.lock().unwrap_or_else(PoisonError::into_inner);
     let last = features.last_rr.take();
+    let last_raw = features.last_raw.take();
     let guides = given.guides.clone();
     let mut run = |guides: Option<&super::rr::Guides>| {
         let rr = guides.is_some();
+        let raw = guides.and_then(|g| g.raw.as_ref());
+        if raw.is_some_and(|g| !g.frame.current() || picture.matrices.is_none()) {
+            return Err("raw guide camera or epoch has expired".to_owned());
+        }
+        let epoch = raw.map(|g| g.frame.generation);
         let slot = if rr { &mut features.rr } else { &mut features.sr };
-        let made = slot.ensure(ngx, ctx, list, render, output, rr)?;
+        let made = slot.ensure(ngx, ctx, list, render, output, rr, given.exposure.is_some())?;
         let feature = slot.feature.as_ref().expect("feature was ensured");
-        given.keep = Some(feature.clone());
+        given.keep = Some(match given.keep.take() {
+            Some(previous) => Arc::new((previous, feature.clone())) as Arc<dyn Send + Sync>,
+            None => feature.clone(),
+        });
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         let _held = lock();
         let mut color = given.color;
-        let mut exposure = given.exposure;
+        let exposure = given.exposure.filter(|_| !rr && !feature.size.auto_exposure);
         if let Some(guides) = guides {
             let [diffuse, specular, normals, clean] = &guides.resources;
             color = clean;
-            // RR has no exposure controls. As in larp-gpu, only SR receives this texture.
-            exposure = None;
             map.set_resource(c"DLSS.Input.DiffuseAlbedo", diffuse.as_raw());
             map.set_resource(c"DLSS.Input.SpecularAlbedo", specular.as_raw());
             map.set_resource(c"GBuffer.Normals", normals.as_raw());
-            for name in [c"GBuffer.Roughness", c"DLSSD.SpecularHitDistance", c"DLSS.Input.Bias.Current.Color.Mask", c"GBuffer.SpecularMvec"] {
-                map.set_resource(name, std::ptr::null_mut());
-            }
+            // Clear optional bindings every evaluation, including a return to
+            // ordinary RR after a raw frame. The boot path uses hit distance.
+            map.set_resource(c"GBuffer.Roughness", std::ptr::null_mut());
+            map.set_resource(c"GBuffer.SpecularMvec", std::ptr::null_mut());
+            map.set_resource(c"DLSSD.SpecularHitDistance", raw.map_or(std::ptr::null_mut(), |g| g.hit.as_raw()));
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", raw.map_or(std::ptr::null_mut(), |g| g.reactive.as_raw()));
         }
         map.set_resource(c"Color", color.as_raw());
         map.set_resource(c"Output", given.target().as_raw());
         map.set_resource(c"Depth", given.depth.as_raw());
         map.set_resource(c"MotionVectors", given.motion.as_raw());
         map.set_resource(c"ExposureTexture", exposure.map_or(std::ptr::null_mut(), Interface::as_raw));
-        map.set_i32(c"Reset", i32::from(history_reset(last, rr, reset, made)));
+        map.set_i32(c"Reset", i32::from(history_reset(last, rr, reset || last_raw != epoch, made)));
         picture.parameters(&map, rr);
         // SAFETY: an open list, its live feature, parameters and input resources.
         let result = unsafe { (ngx.evaluate)(list.as_raw(), feature.handle as *const c_void, map.params, std::ptr::null()) };
-        if !succeeded(result) { return Err(format!("the core refuses ({result:#x})")); }
+        if !succeeded(result) {
+            // SR has a different parameter map. Clear the refused RR map
+            // here before the raw view and its camera can be retired.
+            if raw.is_some() {
+                map.set_resource(c"DLSSD.SpecularHitDistance", std::ptr::null_mut());
+                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", std::ptr::null_mut());
+                map.set_pointer(c"WorldToViewMatrix", std::ptr::null_mut());
+                map.set_pointer(c"ViewToClipMatrix", std::ptr::null_mut());
+            }
+            return Err(format!("the core refuses ({result:#x})"));
+        }
         features.last_rr = Some(rr);
+        features.last_raw = epoch;
+        if let Some(raw) = raw {
+            raw.evaluated.store(true, Release);
+        }
         Ok(())
     };
     if let Some(guides) = guides.as_deref().filter(|_| ngx.rr_available) {
         match run(Some(guides)) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(why) => {
                 static SAID: AtomicBool = AtomicBool::new(false);
                 once(&SAID, || tracing::warn!("DLSS RR: {why}, falling back to SR"));
             }
         }
     }
-    run(None)
+    run(None).map(|()| false)
 }
 
 #[cfg(test)]
@@ -1395,7 +1746,83 @@ pub(super) mod tests {
         let picture = Picture {
             render, output, reset, jitter: [0.0; 2], motion_scale: [1.0; 2], milliseconds: 16.0, before_exposure: 1.0, matrices: None,
         };
-        evaluate(NGX.get().unwrap(), ctx, list, given, &picture)
+        let used = evaluate(NGX.get().unwrap(), ctx, list, given, &picture)?;
+        assert_eq!(ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr, Some(used));
+        Ok(())
+    }
+
+    #[test]
+    fn sr_presets_follow_quality_and_adapter_independently_of_rr() {
+        for (width, mode, newer) in [(1920, 5, 11), (1280, 2, 11), (1120, 1, 11), (960, 0, 13), (640, 3, 12)] {
+            let quality = quality(width as f32 / 1920.0);
+            assert_eq!(mode, quality);
+            for without_fp8 in [true, false] {
+                for input in [None, Some("auto"), Some("default"), Some("A"), Some("E"), Some("9"), Some("N"), Some("99")] {
+                    let choice = sr::asked_preset(input);
+                    assert_eq!(choice, None);
+                    assert_eq!(sr::sr_preset(choice, without_fp8, quality), if without_fp8 { 11 } else { newer });
+                }
+                for (word, hint) in [("J", 10), ("K", 11), (" l ", 12), ("M", 13), ("0", 0)] {
+                    for name in [word, &hint.to_string()] {
+                        assert_eq!(sr::sr_preset(sr::asked_preset(Some(name)), without_fp8, quality), hint);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sr_exposure_tracks_the_requested_model_and_available_texture() {
+        let output = [1920, 1080];
+        let size = FeatureSize::request([960, 540], output, output, false, false);
+        for preset in [0, 10, 11, 12, 13] {
+            let size_with = |flags, texture| size.for_sr(Some(preset), false, flags, texture);
+            assert_eq!(size_with(0, true).auto_exposure, !matches!(preset, 10 | 11));
+            assert!(size_with(FFX_AUTO_EXPOSURE, true).auto_exposure);
+            assert!(size_with(0, false).auto_exposure);
+        }
+        let manual = size.for_sr(None, true, 0, true);
+        let auto = size.for_sr(None, true, 0, false);
+        assert!(size.for_sr(None, false, 0, true).auto_exposure);
+        assert!(!manual.auto_exposure && auto.auto_exposure);
+        assert!(auto.accepts(manual) && auto.accepts(auto) && manual.accepts(manual));
+        assert!(!manual.accepts(auto));
+        assert!(!auto.accepts(FeatureSize { quality: 1, ..manual }));
+        assert!(!auto.accepts(FeatureSize { output: [3840, 2160], ..manual }));
+        assert!(!auto.accepts(FeatureSize { capacity: [1280, 720], ..manual }));
+    }
+
+    fn check_sr_preset(map: &Map, feature: &Feature, ngx: &Ngx) {
+        let preset = sr::sr_preset(ngx.preset, ngx.without_fp8, feature.size.quality);
+        println!("NGX SR mode {}, preset {}, auto exposure {}", feature.size.quality, preset_name(preset), feature.size.auto_exposure);
+        for key in [
+            c"DLSS.Hint.Render.Preset.DLAA",
+            c"DLSS.Hint.Render.Preset.Quality",
+            c"DLSS.Hint.Render.Preset.Balanced",
+            c"DLSS.Hint.Render.Preset.Performance",
+            c"DLSS.Hint.Render.Preset.UltraPerformance",
+            c"DLSS.Hint.Render.Preset.UltraQuality",
+        ] {
+            assert_eq!(map.get_u32(key), Some(preset), "{key:?}");
+        }
+        let flags = map.get_i32(c"DLSS.Feature.Create.Flags").unwrap();
+        assert_eq!(flags & DLSS_AUTO_EXPOSURE != 0, feature.size.auto_exposure);
+    }
+
+    pub(in crate::render) fn check_sr_mode(context: *mut c_void, quality: i32, render: [u32; 2], frame: u32, texture_at_start: bool) {
+        // SAFETY: a live test context observed between calls on its thread.
+        let features = unsafe { &*context.cast::<Context>() }.features.lock().unwrap();
+        let feature = features.sr.feature.as_ref().unwrap();
+        let _held = lock();
+        let map = Map { params: feature.params as *mut Params, layout: NGX.get().unwrap().layout };
+        assert_eq!(map.get_i32(c"PerfQualityValue"), Some(quality));
+        let ngx = NGX.get().unwrap();
+        let preset = sr::sr_preset(ngx.preset, ngx.without_fp8, quality);
+        let started_manual = texture_at_start && matches!(preset, 10 | 11);
+        assert_eq!(feature.size.auto_exposure, !started_manual || frame >= 2);
+        assert_eq!(map.get_i32(c"Reset"), Some(i32::from(frame == 0 || (started_manual && frame == 2))));
+        check_sr_preset(&map, feature, ngx);
+        assert_eq!(feature.size.capacity, if quality == 3 { render } else { feature.size.output });
     }
 
     pub(in crate::render) fn last_picture(context: *mut c_void) -> (bool, i32) {
@@ -1408,12 +1835,25 @@ pub(super) mod tests {
         let _held = lock();
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         if rr {
+            assert_eq!(map.get_i32(c"DLSS.Feature.Create.Flags").unwrap() & DLSS_AUTO_EXPOSURE, 0);
             println!("NGX RR preset {}", preset_name(ngx.rr_preset));
             assert_eq!(map.get_i32(c"DLSS.Feature.Create.Flags"), Some(0x0b));
             assert_eq!(map.get_i32(c"DLSS.Denoise.Mode"), Some(1));
             assert_eq!(map.get_u32(c"DLSS.Roughness.Mode"), Some(1));
             assert_eq!(map.get_u32(c"DLSS.Use.HW.Depth"), Some(1));
-            assert_eq!(map.get_u32(c"RayReconstruction.Hint.Render.Preset.Quality"), Some(ngx.rr_preset));
+            for key in [
+                c"RayReconstruction.Hint.Render.Preset.DLAA",
+                c"RayReconstruction.Hint.Render.Preset.Quality",
+                c"RayReconstruction.Hint.Render.Preset.Balanced",
+                c"RayReconstruction.Hint.Render.Preset.Performance",
+                c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+                c"RayReconstruction.Hint.Render.Preset.UltraQuality",
+            ] {
+                assert_eq!(map.get_u32(key), Some(ngx.rr_preset), "{key:?}");
+            }
+        }
+        if !rr {
+            check_sr_preset(&map, feature, ngx);
         }
         (rr, map.get_i32(c"Reset").unwrap())
     }
@@ -1424,7 +1864,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn rr_f_uses_e_only_on_known_nvidia_drivers_before_580() {
+        for driver in [None, Some(0), Some(57_999), Some(58_000), Some(62_147)] {
+            for preset in [0, 4, 5] {
+                assert_eq!(rr_for_driver(preset, driver), preset);
+            }
+            assert_eq!(rr_for_driver(6, driver), if driver == Some(57_999) { 5 } else { 6 });
+        }
+        assert_eq!(rr_for_driver(rr_hint(Some(6.0)), Some(53_900)), 5);
+        assert_eq!(rr_for_driver(rr_hint(None), Some(53_900)), 4);
+    }
+
+    #[test]
     fn rr_auto_uses_d_and_history_follows_the_last_successful_mode() {
+        assert_eq!(rr_hint(Some(larp_game::settings::RR_NVIDIA_DEFAULT)), 0);
         assert_eq!([None, Some(0.0), Some(4.0), Some(5.0), Some(6.0)].map(rr_hint), [4, 4, 4, 5, 6]);
         for rr in [false, true] {
             assert!(history_reset(None, rr, false, false));
@@ -1525,6 +1978,16 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn loss_of_dlss_only_switches_provider_after_the_raw_filter_reset() {
+        let remaining = (1 << FSR) | (1 << XESS);
+        for (asked, fallback) in [(AUTO, FSR), (DLSS, 0)] {
+            assert_eq!(frame_backend(asked, remaining | (1 << DLSS), true), DLSS);
+            assert_eq!(frame_backend(asked, remaining, true), DLSS);
+            assert_eq!(frame_backend(asked, remaining, false), fallback);
+        }
+    }
+
+    #[test]
     fn a_choice_counts_from_the_next_reset_on() {
         use crate::render::mip_bias;
         let _card_test = crate::d3d::tests::one_at_a_time();
@@ -1554,7 +2017,9 @@ pub(super) mod tests {
         frame_begins();
         assert_eq!(byte, 1);
         resets();
-        assert_eq!((scale(), used(taken())), (1.0, Some(1.0)));
+        // No output has been certified by a title in this fixture.
+        let full = if series_s() { 0.666667 } else { 1.0 };
+        assert_eq!((scale(), used(taken())), (full, Some(full)));
         assert!(active_dlss());
         crate::render::streamline::generate(Some(2.0));
         for id in [FSR, XESS, DLSS] {
@@ -1564,15 +2029,22 @@ pub(super) mod tests {
             frame_begins();
             assert_eq!((byte, backend(taken())), (1, before));
             resets();
-            assert_eq!((backend(taken()), active_dlss(), scale()), (id, id == DLSS, 1.0));
+            assert_eq!((backend(taken()), active_dlss(), scale()), (id, id == DLSS, full));
             assert_eq!(crate::render::streamline::count(), if id == DLSS && crate::render::streamline::frames_there() { 2 } else { 0 });
         }
         assert_eq!(crate::render::streamline::requested(), 2);
         crate::render::streamline::generate(None);
-        assert_eq!(mip_bias::render_ratio(), 1.0);
+        assert_eq!(mip_bias::render_ratio(), full as f32);
+        // Saving an unrelated TAAU scale leaves the active provider alone.
+        byte = 0;
+        crate::scale::choose(Some("1/2"));
+        frame_begins();
+        assert_eq!((byte, backend(taken())), (0, DLSS));
         // Off, and another size meanwhile: one change, and none for the size.
         choose(Some(0.0));
+        assert!(needs_jitter());
         resets();
+        assert!(!needs_jitter());
         assert_eq!(crate::render::streamline::count(), 0);
         crate::render::streamline::generate(None);
         byte = 0;
@@ -1580,7 +2052,18 @@ pub(super) mod tests {
         frame_begins();
         assert_eq!((byte, used(taken())), (0, None));
         assert_eq!(mip_bias::render_ratio(), 0.0);
+        assert_eq!(crate::scale::current(), 0.5);
+        assert_eq!(render_size(0, [3840, 2160], false, None).0, [1920, 1088]);
+        assert_eq!(render_size(NATIVE_CAPTURE, [3840, 2160], false, None).0, [3840, 2160]);
+        crate::scale::choose(None);
+        frame_begins();
+        assert_eq!((byte, crate::scale::current()), (1, 0.5));
+        resets();
+        byte = 0;
+        frame_begins();
+        assert_eq!((byte, crate::scale::current()), (0, QUALITY));
         choose(None);
+        assert!(needs_jitter());
         resets();
         assert_eq!([side(3840, scale()), side(2160, scale())], [2560, 1440]);
         // A grid-rounded width supersedes the nominal ratio at reset.
@@ -1591,6 +2074,29 @@ pub(super) mod tests {
         assert_eq!((w, h), (1712, 960));
         assert_eq!(mip_bias::render_ratio(), 1712.0 / 2560.0);
         choose_scale(None);
+        // Reset to the standalone default at the next engine size reset.
+        let usual = resolved_scale(usual_scale(), series_s(), DLSS, None);
+        byte = 0;
+        frame_begins();
+        assert_eq!(byte, u8::from(usual != 2.0 / 3.0));
+        assert_eq!(taken() as u32, (2.0f32 / 3.0).to_bits());
+        resets();
+        assert_eq!(taken() as u32, usual.to_bits());
+        byte = 0;
+        frame_begins();
+        assert_eq!(byte, 0);
+        // Auto can fall through to another provider, then back to TAAU.
+        READY.store(1 << FSR, Release);
+        resets();
+        assert_eq!(backend(taken()), FSR);
+        assert!(needs_jitter());
+        READY.store(0, Release);
+        assert!(needs_jitter());
+        resets();
+        assert!(!needs_jitter());
+        choose(Some(f64::from(XESS)));
+        assert!(!needs_jitter());
+        choose(None);
         mip_bias::set_scale(None);
         request_at(0);
         READY.store(0, Relaxed);

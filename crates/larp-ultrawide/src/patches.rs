@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 //! The game build 1.0.2.1 patches. Each group is one function returning (rva, expected bytes, new bytes) edits;
 //! `patch_list` collects the groups the options ask for and checks every expected byte first (a different
 //! game build, or an exe that is already patched, changes nothing). To add a fix: write a group function,
@@ -1119,6 +1121,11 @@ impl Gate {
         self.0.store(Self::IN, std::sync::atomic::Ordering::Release);
     }
 
+    // The writer gave up before changing a byte. Wake any waiting host.
+    fn cancel(&self) {
+        self.0.store(Self::CLOSED, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn closed(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire) == Self::CLOSED
     }
@@ -1194,18 +1201,86 @@ fn patch_native_at(base: usize, o: &Options, original: (u32, u32)) -> bool {
     write_patches(base, &list, hud.filter(|_| plane_requested(o)))
 }
 
+// Windows x64 uses 4 KiB pages. A single edit can straddle two pages
+// with different permissions, and several edits may share a page.
+const PAGE: usize = 4096;
+
+fn pages(base: usize, list: &[Patch]) -> Vec<usize> {
+    let mut pages = Vec::new();
+    for (at, _, new) in list {
+        if new.is_empty() {
+            continue;
+        }
+        let first = base.wrapping_add(*at);
+        let last = first + (new.len() - 1);
+        pages.extend(((first & !(PAGE - 1))..=last).step_by(PAGE));
+    }
+    pages.sort_unstable();
+    pages.dedup();
+    pages
+}
+
+/// Ok(false) means no bytes changed. A restoration or cache failure
+/// cannot safely fall back to running with the stock settings.
+fn with_write_access(
+    pages: &[usize],
+    mut protect: impl FnMut(usize, u32) -> Option<u32>,
+    write: impl FnOnce() -> bool,
+) -> Result<bool, &'static str> {
+    let mut original = Vec::with_capacity(pages.len());
+    for &page in pages {
+        let Some(old) = protect(page, 0x40) else { break };
+        original.push((page, old));
+    }
+    let ready = original.len() == pages.len();
+    let flushed = !ready || write();
+    let mut restored = true;
+    for (page, old) in original.into_iter().rev() {
+        if protect(page, old).is_none() && protect(page, old).is_none() {
+            restored = false;
+        }
+    }
+    if !restored {
+        return Err("could not restore the original page permissions");
+    }
+    if !flushed {
+        return Err("could not flush the instruction cache");
+    }
+    Ok(ready)
+}
+
 fn write_patches(base: usize, list: &[Patch], plane: Option<usize>) -> bool {
-    // VODKA: nothing between begin and finish but the writes (a host settling waits for finish).
+    let pages = pages(base, list);
     if !GATE.begin() {
         eprintln!("uw: the host went on without the patches; none made");
         return false;
     }
-    for (at, _, new) in list {
-        let (to, mut old) = (base.wrapping_add(*at), 0u32);
-        unsafe {
-            VirtualProtect(to as *mut c_void, new.len(), 0x40, &mut old);
-            std::ptr::copy_nonoverlapping(new.as_ptr(), to as *mut u8, new.len());
-            VirtualProtect(to as *mut c_void, new.len(), old, &mut old);
+    let protect = |page, permissions| {
+        let mut old = 0;
+        // SAFETY: these are whole pages covering only previously validated sites.
+        let ok = unsafe { VirtualProtect(page as *mut c_void, PAGE, permissions, &mut old) };
+        (ok != 0).then_some(old)
+    };
+    let result = with_write_access(&pages, protect, || {
+        for (at, _, new) in list {
+            let to = base.wrapping_add(*at);
+            // SAFETY: every destination page is writable and the input lives in a separate vector.
+            unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), to as *mut u8, new.len()) };
+        }
+        // SAFETY: the current process and its entire instruction cache.
+        unsafe { FlushInstructionCache(GetCurrentProcess(), std::ptr::null(), 0) != 0 }
+    });
+    match result {
+        Ok(true) => {}
+        Ok(false) => {
+            GATE.cancel();
+            eprintln!("uw: could not make all required pages writable, no patches made");
+            return false;
+        }
+        Err(reason) => {
+            // Returning would allow startup with unsafe permissions or an incoherent image.
+            eprintln!("uw: {reason}, stopping before the game starts");
+            std::process::abort();
         }
     }
     if let Some(at) = plane {
@@ -1296,6 +1371,42 @@ pub fn memory_patcher(o: Options) {
 #[cfg(test)]
 mod tests {
     use super::Gate;
+
+    #[test]
+    fn access_failure_restores_pages_without_partial_writes() {
+        let pages = super::pages(0, &[
+            (super::PAGE - 1, vec![], vec![0; 2]),
+            (1, vec![], vec![0]),
+            (2 * super::PAGE, vec![], vec![0]),
+        ]);
+        assert_eq!(pages, [0, super::PAGE, 2 * super::PAGE]);
+        let mut changes = vec![];
+        let result = super::with_write_access(&pages, |at, protection| {
+            changes.push((at, protection));
+            (at < 2 * super::PAGE).then_some(if at == 0 { 2 } else { 32 })
+        }, || panic!("access failed"));
+        assert_eq!(result, Ok(false));
+        assert_eq!(&changes[3..], &[(super::PAGE, 32), (0, 2)]);
+        let gate = super::Gate::new();
+        assert!(gate.begin());
+        gate.cancel();
+        assert!(gate.closed() && !gate.settle() && !gate.begin());
+    }
+
+    #[test]
+    fn restore_and_flush_failures_cannot_claim_a_clean_fallback() {
+        let mut restored = Vec::new();
+        let result = super::with_write_access(&[0, super::PAGE], |at, mode| {
+            if mode == 0x40 {
+                return Some(32);
+            }
+            restored.push(at);
+            (at == 0).then_some(0x40)
+        }, || true);
+        assert!(result.is_err());
+        assert_eq!(restored, [super::PAGE, super::PAGE, 0]);
+        assert!(super::with_write_access(&[0], |_, _| Some(32), || false).is_err());
+    }
 
     #[test]
     fn only_the_supported_original_with_the_native_sections_qualifies() {

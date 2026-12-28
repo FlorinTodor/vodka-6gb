@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 //! Native mods: every `.dll` and `.asi` in the `mods` folder beside
 //! the installation or program (after the configured folder) is loaded before the title
 //! starts. Ported from LarpCity's `apps/larp/src/mods.rs` (the `mods\`
@@ -82,7 +83,7 @@ fn file_stem(path: &Path) -> String {
 /// for the host's result: left to the host once it has loaded, else loaded
 /// after it, as without a host.
 fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Result<(), u32>, mut event: impl FnMut(ModEvent)) {
-    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     let mut seen: HashSet<String> = HashSet::new();
     let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
         match load(&path) {
@@ -140,76 +141,6 @@ fn beside_program(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join(name))
 }
 
-/// Only publish a target after the image and every required patch agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UltrawideTarget {
-    pub output: (u32, u32),
-    pub ui: (u32, u32),
-}
-
-static TARGET: std::sync::OnceLock<UltrawideTarget> = std::sync::OnceLock::new();
-
-pub(crate) fn ultrawide_target() -> Option<UltrawideTarget> {
-    TARGET.get().copied()
-}
-
-/// The optional map hooks can use a separate UI plane on Series X once
-/// the host has successfully sized both back-buffer sets.
-static UI_PLANE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
-
-pub(crate) fn approve_ui_plane(ui: (u32, u32)) {
-    let small = std::env::var("LARP_CONSOLE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("series-s"));
-    if !small && larp_ultrawide::enable_ui_plane() {
-        let _ = UI_PLANE.set(ui);
-    }
-}
-
-pub(crate) fn approved_ui_plane() -> Option<(u32, u32)> {
-    UI_PLANE.get().copied()
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ResolutionPath {
-    Title,
-    Preset((u32, u32)),
-    Ini,
-}
-
-fn resolution_path(requested: Option<(u32, u32)>, toggled: bool) -> ResolutionPath {
-    match requested {
-        Some((w, h)) if larp_game::settings::title_lists(w, h) => ResolutionPath::Title,
-        Some(size) => ResolutionPath::Preset(size),
-        None if toggled => ResolutionPath::Ini,
-        None => ResolutionPath::Title,
-    }
-}
-
-/// # Safety
-/// The native program has passed the build check and no title code is running.
-pub(crate) unsafe fn start_ultrawide(game_dir: &Path, info: &larp_pe::ImageInfo) -> Option<larp_ultrawide::Started> {
-    let requested = std::env::var("LARP_RESOLUTION").ok().and_then(|v| larp_game::settings::output_choice(&v));
-    let custom = match resolution_path(requested, enabled("LARP_ULTRAWIDE")) {
-        ResolutionPath::Title => return None,
-        ResolutionPath::Preset(size) => Some(size),
-        ResolutionPath::Ini => None,
-    };
-    let dir = folder("VODKA_NATIVE_ULTRAWIDE_DIR").or_else(|| beside_program("ultrawide"))?;
-    // SAFETY: the hash was checked in start, and info describes the original sections.
-    let started = unsafe {
-        larp_ultrawide::start_native_at(dir, game_dir.to_owned(), custom, crate::system::window::first_screen, (info.timestamp, info.size_of_image))
-    };
-    tracing::info!(resolution = ?started.res, patching = started.patching, "VI-Ultrawide by outcome");
-    Some(started)
-}
-
-pub(crate) fn settle_ultrawide(started: larp_ultrawide::Started) {
-    if larp_ultrawide::settle() && started.patching && let Some(output) = started.res {
-        let _ = TARGET.set(UltrawideTarget { output, ui: started.ui.unwrap_or(output) });
-    } else if started.res.is_some() {
-        eprintln!("VI-Ultrawide could not apply the requested resolution. Using a listed size.");
-    }
-}
-
 fn report(event: ModEvent) {
     match event {
         ModEvent::Loaded(dll) => {
@@ -231,33 +162,89 @@ fn report(event: ModEvent) {
     }
 }
 
+// Reuse the same streaming Windows SHA-256 helper as Neural Rendering.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../../../crates/larp-gpu/src/dlss/nr/runtime/digest.rs"]
+mod digest;
+
+#[cfg(windows)]
+fn load_vise(root: &Path, identity: &str) -> Option<ModEvent> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    // Refuse conflicts and swapped files on every startup. Keep both files
+    // open without write or delete sharing while Windows loads the adapter.
+    let module = root.join("xinput1_4.dll");
+    let open = |path: &Path| {
+        let file = OpenOptions::new().read(true).share_mode(1)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_file() && meta.file_attributes() & 0x400 == 0).then_some(file)
+    };
+    let proxy = open(&module)?;
+    let core = open(&root.join("vise_core.dll"))?;
+    let (proxy_hash, core_hash) = identity.split_once(':')?;
+    let absent = |name: &str| matches!(root.join(name).symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
+    if proxy.metadata().ok()?.len() > 16 * 1024 * 1024
+        || digest::sha256(&proxy)? != proxy_hash
+        || digest::sha256(&core)? != core_hash
+        || !absent("xinput1_4.dll.off")
+        || !absent("xinput1_4.dll.disabled")
+    {
+        return None;
+    }
+    Some(match load_library(&module) {
+        Ok(()) => ModEvent::Loaded(module),
+        Err(code) => ModEvent::Failed(module, code),
+    })
+}
+
 /// A nonempty exclusive override also excludes the installation's VISE adapter.
 pub fn load_mods() {
-    if enabled("LARP_NO_MODS") {
-        tracing::info!("mods: off (LARP_NO_MODS=1)");
-        return;
-    }
     let custom = folder("LARP_MODS_DIR");
     let only = custom.is_some() && enabled("LARP_MODS_DIR_ONLY");
     let install = folder("VODKA_NATIVE_INSTALL_DIR").filter(|_| !only);
-    let dirs = [custom, install.as_ref().map(|d| d.join("mods")), beside_program("mods").filter(|_| !only)];
+    // Both launchers keep mods outside the generated cache. A direct
+    // invocation of the game still uses its adjacent mods folder.
+    let default = install.as_ref().map(|d| d.join("mods")).or_else(|| beside_program("mods"));
+    // Normal's Native mods switch is independent of the VISE loader.
+    let dirs = if enabled("LARP_NO_MODS") {
+        tracing::info!("native mods: off (LARP_NO_MODS=1)");
+        [None, None]
+    } else {
+        [custom, default.filter(|_| !only)]
+    };
     let mut seen = HashSet::new();
-    let mut folders: Vec<Vec<PathBuf>> = dirs.into_iter().flatten()
+    let vise = install.zip(std::env::var("VODKA_NATIVE_VISE").ok())
+        .filter(|(_, identity)| !identity.is_empty() && !enabled("VISE_XINPUT_NO_BOOTSTRAP"));
+    let folders: Vec<Vec<PathBuf>> = dirs.into_iter().flatten()
         .filter(|dir| {
             let Ok(canon) = dir.canonicalize() else { return false };
             seen.insert(canon.to_string_lossy().to_lowercase())
         })
         .filter_map(|dir| std::fs::read_dir(&dir).ok())
         .map(|entries| {
-            entries.flatten().map(|e| e.path())
-                .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
+            entries.flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .map(|e| e.path())
+                .filter(|p| has_ext(p, "dll") || has_ext(p, "asi"))
+                .filter(|p| vise.is_none() || !p.file_name().is_some_and(|name|
+                    name.eq_ignore_ascii_case("xinput1_4.dll") || name.eq_ignore_ascii_case("vise_core.dll")))
                 .collect()
         })
         .collect();
-    // The launcher verifies this specific adapter. It owns package discovery
-    // beside its scripts folder, including disabled items and vise.ini.
-    if let Some(root) = install && enabled("VODKA_NATIVE_VISE") && !enabled("VISE_XINPUT_NO_BOOTSTRAP") {
-        folders.push(vec![root.join("xinput1_4.dll")]);
+    // Reserve the verified names before ordinary mods can shadow either file.
+    #[cfg(windows)]
+    if let Some((root, identity)) = vise {
+        match load_vise(&root, &identity) {
+            Some(event) => report(event),
+            None => {
+                tracing::warn!("VISE adapter or core changed since launch");
+                eprintln!("VISE files changed or are unavailable. Check the Mods page and restart.");
+            }
+        }
     }
     load_folders(folders, load_library, report);
 }
@@ -266,23 +253,6 @@ pub fn load_mods() {
 mod tests {
     use super::{ModEvent, load_folders};
     use std::path::PathBuf;
-
-    #[test]
-    fn presets_take_precedence_over_the_ini_and_fit_the_native_pools() {
-        use super::{ResolutionPath::*, resolution_path};
-        use larp_game::settings::{SETTINGS, size_of, title_lists};
-        let resolution = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
-        for toggled in [false, true] {
-            for choice in resolution.choices {
-                let (w, h) = size_of(choice.value);
-                let expected = if title_lists(w, h) { Title } else { Preset((w, h)) };
-                assert_eq!(resolution_path(Some((w, h)), toggled), expected);
-                assert!(larp_ultrawide::host_covers_size((w, h)));
-            }
-        }
-        assert_eq!(resolution_path(None, false), Title);
-        assert_eq!(resolution_path(None, true), Ini);
-    }
 
     #[cfg(all(windows, target_pointer_width = "64"))]
     #[test]
@@ -348,29 +318,64 @@ mod tests {
             "install/mods/installed.dll", "install/xinput1_4.dll", "generation/mods/local.dll"] {
             fs::copy(&dll, dir.join(file)).unwrap();
         }
-        let run = |only: bool, off: bool, custom: bool| {
+        let hash = super::digest::sha256(fs::File::open(&dll).unwrap()).unwrap();
+        let identity = format!("{hash}:{hash}");
+        fs::copy(&dll, dir.join("install/vise_core.dll")).unwrap();
+        let standalone = Command::new(&child)
+            .args(["--exact", "mods::tests::win64_mod_loading", "--nocapture"])
+            .env_remove("LARP_MODS_DIR").env_remove("LARP_MODS_DIR_ONLY").env_remove("LARP_NO_MODS")
+            .env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE")
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&standalone.stdout);
+        assert!(standalone.status.success() && log.contains("attached local.dll in mods") && !log.contains("attached installed.dll"), "{log}");
+        let launch = |only: bool, off: bool, custom: bool, vise: bool, suppress: bool| {
             let result = Command::new(&child)
                 .args(["--exact", "mods::tests::win64_mod_loading", "--nocapture"])
                 .env("LARP_MODS_DIR", if custom { dir.join("custom") } else { PathBuf::new() })
                 .env("LARP_MODS_DIR_ONLY", if only { "1" } else { "0" })
                 .env("LARP_NO_MODS", if off { "1" } else { "0" })
                 .env("VODKA_NATIVE_INSTALL_DIR", dir.join("install"))
-                .env("VODKA_NATIVE_VISE", "1")
-                .env_remove("VISE_XINPUT_NO_BOOTSTRAP")
+                .env("VODKA_NATIVE_VISE", if vise { identity.as_str() } else { "" })
+                .env("VISE_XINPUT_NO_BOOTSTRAP", if suppress { "1" } else { "0" })
                 .output().unwrap();
             let log = String::from_utf8_lossy(&result.stderr);
             let out = String::from_utf8_lossy(&result.stdout);
             assert!(result.status.success() && out.contains("1 passed"), "{out} {log}");
             (out.lines().filter(|l| l.starts_with("attached ")).collect::<Vec<_>>().join("\n"), log.into_owned())
         };
+        let run = |only, off, custom| launch(only, off, custom, true, false);
         let (loaded, log) = run(false, false, true);
         assert!(log.contains("Mod first loaded (") && log.contains("Mod plugin: left to ViceHook.dll") && !log.contains(r"\\?\"), "{log}");
         let hosted = "attached first.dll in custom\nattached ViceHook.dll in custom";
-        let defaults = "attached installed.dll in mods\nattached local.dll in mods\nattached xinput1_4.dll in install";
+        let defaults = "attached installed.dll in mods\nattached xinput1_4.dll in install";
         assert_eq!(loaded, format!("{hosted}\n{defaults}"));
         assert_eq!(run(true, false, true).0, hosted);
-        assert_eq!(run(false, true, true).0, "");
+        assert_eq!(run(false, true, true).0, "attached xinput1_4.dll in install");
+        for (vise, suppress) in [(false, false), (true, true)] {
+            assert_eq!(launch(false, true, true, vise, suppress).0, "");
+            assert_eq!(launch(false, false, true, vise, suppress).0, format!("{hosted}
+attached installed.dll in mods"));
+        }
         assert_eq!(run(true, false, false).0, format!("attached first.dll in mods\n{defaults}"));
+        let adapter = dir.join("install/xinput1_4.dll");
+        fs::write(dir.join("install/mods/xinput1_4.dll"), b"invalid DLL").unwrap();
+        assert_eq!(run(false, false, true).0, format!("{hosted}\n{defaults}"));
+        for conflict in ["install/xinput1_4.dll.off", "install/xinput1_4.dll.disabled"] {
+            fs::write(dir.join(conflict), []).unwrap();
+            assert_eq!(run(false, true, false).0, "");
+            fs::remove_file(dir.join(conflict)).unwrap();
+        }
+        for path in [adapter, dir.join("install/vise_core.dll")] {
+            fs::remove_file(&path).unwrap();
+            assert_eq!(run(false, true, false).0, "");
+            // The binary is still loadable with a trailing byte, but its identity changed.
+            let mut changed = fs::read(&dll).unwrap();
+            changed.push(1);
+            fs::write(&path, changed).unwrap();
+            assert_eq!(run(false, true, false).0, "");
+            fs::copy(&dll, path).unwrap();
+        }
+        assert_eq!(run(false, true, false).0, "attached xinput1_4.dll in install");
         fs::write(dir.join("custom/ViceHook.dll"), b"invalid DLL").unwrap();
         let (loaded, log) = run(true, false, true);
         assert!(log.contains("Mod ViceHook did not load (Windows error") && log.contains("Mod plugin loaded ("), "{log}");
@@ -386,6 +391,12 @@ mod tests {
             |e| events.push(e),
         );
         events
+    }
+
+    #[test]
+    fn name_matching_folds_only_ascii_like_the_mods_page() {
+        let events = run(vec![vec!["a/Écho.dll"], vec!["b/écho.dll", "b/ÉCHO.dll"]], &[]);
+        assert_eq!(events, [ModEvent::Loaded("a/Écho.dll".into()), ModEvent::Loaded("b/écho.dll".into())]);
     }
 
     #[test]

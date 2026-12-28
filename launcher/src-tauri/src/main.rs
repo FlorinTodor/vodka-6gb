@@ -126,6 +126,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
+    native_play: bool,
     platform: platform::Capabilities,
     first_run: bool,
     app_version: String,
@@ -171,6 +172,8 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
     Ok(Bootstrap {
+        native_play: cfg!(windows) && std::env::current_exe().ok()
+            .and_then(|exe| native_helper(&exe)).is_some(),
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
         app_version: updater::CURRENT_VERSION.to_owned(),
@@ -484,6 +487,44 @@ fn reset_bindings(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
         |path| bindings::edit(path, &expected, None),
     ))
+}
+
+fn native_helper(launcher: &Path) -> Option<PathBuf> {
+    let helper = launcher.parent()?.join("native").join("vodka-native.exe");
+    helper.is_file().then_some(helper)
+}
+
+#[tauri::command]
+fn native_menu_key(state: State<'_, Launcher>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        state.runner.native_menu_key()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        None
+    }
+}
+
+#[tauri::command]
+async fn play_native(
+    app: AppHandle, state: State<'_, Launcher>, config: Config, shared_bindings: Option<bindings::Source>,
+) -> Reply<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, config, shared_bindings);
+        Err("Native play requires Windows".into())
+    }
+    #[cfg(windows)]
+    {
+        let state = state.inner().clone();
+        async_runtime::spawn_blocking(move || {
+            guarded_start(&state, Some(config), |config| {
+                reply(state.runner.start_native(app, &state.base, config, shared_bindings.as_ref()))
+            })
+        }).await.map_err(|e| e.to_string())?
+    }
 }
 
 #[tauri::command]
@@ -964,6 +1005,21 @@ fn open_directory(path: &Path) -> Result<()> {
     platform::open(path.as_os_str())
 }
 
+// Play native uses the standalone helper's fixed folder, separate from
+// regular and hosted logs. Accept no webview path and create nothing.
+fn native_log_folder() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VodkaContinued").join("Native");
+    (root.is_absolute() && fs::symlink_metadata(&root).ok()?.is_dir()).then_some(root)
+}
+
+#[tauri::command]
+fn open_native_logs() -> bool {
+    native_log_folder().is_some_and(|dir| open_directory(&dir).is_ok())
+}
+
 #[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     let logs = state.base.join("logs");
@@ -1028,6 +1084,11 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
 #[cfg(windows)]
 #[path = "../../../native/bridge.rs"]
 mod native_bridge;
+
+#[cfg(windows)]
+#[allow(dead_code)] // Both ends build this module. Only the game reports a live key.
+#[path = "../../../native/shortcuts.rs"]
+mod native_shortcuts;
 
 fn main() {
     // Before any DLL load: never pick up game mod proxies beside the launcher.
@@ -1113,6 +1174,8 @@ fn main() {
             save_bindings,
             reset_bindings,
             start_process,
+            play_native,
+            native_menu_key,
             stop_process,
             benchmark_history,
             open_benchmark_run,
@@ -1133,6 +1196,7 @@ fn main() {
             previous_releases,
             install_update,
             open_logs,
+            open_native_logs,
             open_cache,
             list_mods,
             list_mod_profiles,

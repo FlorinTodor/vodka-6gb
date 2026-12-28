@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Makes `render.pack`, the PC programs the game is drawn with, on the player's own PC and from the player's own copy of the game: nothing
 //! made from the game has to come with the port. `MAKE.cmd` starts it (docs/PC_RENDER.md, "A pack from your own game").
 //!
@@ -30,8 +31,8 @@ const HELP: &str = "\
 shadermaker: makes render.pack from your own copy of the game
 
   shadermaker make <folder of the game> <new render.pack> [<option> ...]
-  shadermaker fetch <bin folder> direct3d | nvidia
-                       gets files of Microsoft's or NVIDIA's from their own pages, and checks them
+  shadermaker fetch <bin folder> direct3d | nvidia | amd | intel
+                       downloads and verifies pinned files from the vendors
 
   --work <folder>      where it keeps the finished parts until the pack is there (beside the pack)
   --cache <folder>     the port's cache folder: what the game was seen to draw with there is used too

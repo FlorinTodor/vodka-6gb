@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-27. Apply the desktop startup restriction before device setup.
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
+// VODKA Continued, 2026-12-27. Log which DRED settings the native renderer requested.
+// VODKA Continued, 2026-12-27. Apply the launch cap to native local memory pressure and reporting.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
@@ -7,7 +11,7 @@
 //! before anything is made: a card that is not enough is named together with all it lacks.
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,6 +31,7 @@ pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
     amd: bool,
+    pub(super) nvidia: bool,
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
@@ -38,26 +43,73 @@ pub(super) fn get() -> Option<&'static Card> {
     CARD.get()
 }
 
-/// What this process has of the card's own memory, and how much of it Windows gives it (beyond that, some of it is put away elsewhere).
+/// Local usage and the effective budget for pressure decisions and F9.
+/// Keep the actual card size and non-local memory independent of this cap.
 pub(super) fn memory_used() -> Option<[u64; 2]> {
-    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    let [used, system] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    Some([used, local_budget(system)])
 }
 
-/// Tests: as if Windows gave us no more of the card's memory than so much (`LARP_PRETEND_BUDGET_MB`), as on a smaller card.
+pub(super) fn shared_usage() -> Option<[u64; 2]> {
+    memory_of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
+}
+
+fn requested_bytes(value: &str) -> Option<u64> {
+    let mb = value.trim().parse::<u64>().ok()?;
+    if mb < 512 { return None; }
+    mb.checked_mul(1 << 20)
+}
+
+pub(super) fn local_budget(system: u64) -> u64 {
+    // The request is per launch. Windows can revise its budget at any time.
+    static CAP: OnceLock<Option<u64>> = OnceLock::new();
+    let cap = CAP.get_or_init(|| {
+        let bytes = requested_bytes(&std::env::var("LARP_CARD_BUDGET_MB").ok()?)?;
+        tracing::info!("PC renderer: local memory budget capped at {} MiB", bytes >> 20);
+        Some(bytes)
+    });
+    capped_budget(system, *cap)
+}
+
+fn capped_budget(system: u64, cap: Option<u64>) -> u64 {
+    cap.map_or(system, |bytes| bytes.min(system))
+}
+
+static VRAM_LIMIT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_vram_limit_mb(mb: Option<u64>) {
+    VRAM_LIMIT_BYTES.store(mb.unwrap_or_default().saturating_mul(1 << 20), Relaxed);
+    if get().is_some() {
+        look();
+    }
+}
+
+fn cap_budget(room: u64, pretend_bytes: u64, launcher_bytes: u64, limit_bytes: u64) -> u64 {
+    [pretend_bytes, launcher_bytes, limit_bytes].into_iter().filter(|&cap| cap != 0).fold(room, u64::min)
+}
+
+/// Startup overrides and the live limit can only reduce the local DXGI budget.
 pub(super) fn pretended(room: u64) -> u64 {
-    static MOST: OnceLock<u64> = OnceLock::new();
-    room.min(*MOST.get_or_init(|| {
-        std::env::var("LARP_PRETEND_BUDGET_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mb| mb > 0).map_or(u64::MAX, |mb| mb << 20)
-    }))
+    static CAPS: OnceLock<[u64; 2]> = OnceLock::new();
+    let [pretend, launcher] = *CAPS.get_or_init(|| {
+        ["LARP_PRETEND_BUDGET_MB", "LARP_CARD_BUDGET_MB"].map(|name| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or_default().saturating_mul(1 << 20)
+        })
+    });
+    cap_budget(room, pretend, launcher, VRAM_LIMIT_BYTES.load(Relaxed))
 }
 
 /// So much of what Windows gives us is left free, or the card's memory is short.
 const SHORT: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn low_memory(used: u64, budget: u64) -> bool {
+    budget.saturating_sub(used) < SHORT
+}
+
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    IS_SHORT.store(memory_used().is_some_and(|[used, room]| low_memory(used, room)), Relaxed);
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
@@ -127,6 +179,26 @@ fn cards() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
 
 const AMD: u32 = 0x1002;
 
+fn preferred_is_amd<T>(cards: &[(T, DXGI_ADAPTER_DESC1)], requested: Option<&str>) -> bool {
+    let pick = match requested.filter(|id| !id.is_empty()) {
+        Some(id) => cards.iter().find(|(_, desc)| adapter_id(desc.AdapterLuid) == id),
+        None => cards.first(),
+    };
+    pick.is_some_and(|(_, desc)| desc.VendorId == AMD)
+}
+
+fn preferred_amd_adapter() -> bool {
+    static PREFERRED: OnceLock<bool> = OnceLock::new();
+    *PREFERRED.get_or_init(|| {
+        let requested = std::env::var("VODKA_NATIVE_ADAPTER").ok();
+        cards().is_ok_and(|all| preferred_is_amd(&all, requested.as_deref()))
+    })
+}
+
+pub(super) fn has_amd() -> bool {
+    get().map_or_else(preferred_amd_adapter, |card| card.amd)
+}
+
 pub(super) fn is_amd() -> bool {
     get().is_some_and(|card| card.amd)
 }
@@ -149,7 +221,9 @@ fn adapter_id(luid: LUID) -> String {
 
 /// Only the launcher-pinned GPU can be identified before D3D12 capability checks.
 fn pinned_amd<T>(cards: Vec<(T, DXGI_ADAPTER_DESC1)>, requested: &str) -> Option<(T, DXGI_ADAPTER_DESC1)> {
-    cards.into_iter().find(|(_, desc)| desc.VendorId == AMD && adapter_id(desc.AdapterLuid) == requested)
+    cards.into_iter().find(|(_, desc)| {
+        desc.VendorId == AMD && adapter_id(desc.AdapterLuid) == requested && native_startup_limit(desc.VendorId, &desc.Description).is_none()
+    })
 }
 
 pub(super) fn amd_before_device() -> Option<(Vec<u8>, LUID)> {
@@ -175,13 +249,16 @@ fn watched() {
         }
         if crash::watched() {
             let mut record: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
-            match D3D12GetDebugInterface(&mut record) {
-                Ok(()) => record.iter().for_each(|r| {
-                    if crash::on() {
+            match D3D12GetDebugInterface(&mut record).map(|()| record) {
+                Ok(Some(r)) => {
+                    let full = crash::on();
+                    if full {
                         r.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                     r.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                }),
+                    tracing::info!("PC renderer: DRED requested for {}", if full { "page faults and breadcrumbs" } else { "page faults" });
+                }
+                Ok(None) => tracing::warn!("PC renderer: DRED settings unavailable"),
                 Err(e) => tracing::warn!(error = %e, "PC renderer: there is no record of what the card does (LARP_D3D12_DRED)"),
             }
         }
@@ -251,6 +328,10 @@ pub(super) fn make() -> Result<(), String> {
             continue;
         }
         let name = String::from_utf16_lossy(&said.Description).trim_end_matches('\0').to_owned();
+        if let Some(why) = native_startup_limit(said.VendorId, &said.Description) {
+            refused.push(format!("{name}: {why}"));
+            continue;
+        }
         // This setting persists outside the installation. Never change it
         // during validation or ordinary native play.
         if said.VendorId == driver_profile::NVIDIA
@@ -295,7 +376,7 @@ pub(super) fn make() -> Result<(), String> {
         };
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
-        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, nvidia: said.VendorId == driver_profile::NVIDIA, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
@@ -306,6 +387,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_budget_and_pressure_boundaries() {
+        assert_eq!(requested_bytes("511"), None);
+        assert_eq!(requested_bytes("512"), Some(512 << 20));
+        assert_eq!(requested_bytes("17592186044416"), None);
+        let cap = requested_bytes("6144");
+        assert_eq!(capped_budget(0, cap), 0);
+        assert_eq!(capped_budget(4 << 30, cap), 4 << 30);
+        assert_eq!(capped_budget(8 << 30, cap), 6 << 30);
+        assert_eq!(capped_budget(8 << 30, None), 8 << 30);
+        assert!(!low_memory(4 << 30, (4 << 30) + SHORT));
+        assert!(low_memory(4 << 30, (4 << 30) + SHORT - 1));
+        assert!(low_memory(u64::MAX, 0));
+    }
+
+    #[test]
+    fn preferred_adapter_ignores_secondary_integrated_radeon_behind_discrete_gpu() {
+        let desc = |vendor, low| DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            AdapterLuid: LUID { HighPart: 0, LowPart: low },
+            ..Default::default()
+        };
+        let hybrid = [(1, desc(0x10de, 1)), (2, desc(AMD, 2))];
+        assert!(!preferred_is_amd(&hybrid, None));
+        assert!(!preferred_is_amd(&hybrid, Some("0000000000000001")));
+        assert!(preferred_is_amd(&hybrid, Some("0000000000000002")));
+        assert!(preferred_is_amd(&[(1, desc(AMD, 1)), (2, desc(0x10de, 2))], None));
+    }
+
+    #[test]
+    fn smallest_nonzero_cap_wins_without_raising_the_hardware_budget() {
+        assert_eq!(cap_budget(9, 0, 0, 0), 9);
+        assert_eq!(cap_budget(9, 3, 5, 7), 3);
+        assert_eq!(cap_budget(9, 0, 5, 7), 5);
+        assert_eq!(cap_budget(9, 7, 5, 3), 3);
+        assert_eq!(cap_budget(2, 7, 5, 3), 2);
+        assert_eq!(cap_budget(0, 7, 5, 3), 0);
+    }
+
+    #[test]
+    fn live_limit_round_trips_in_bytes() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        for (mb, bytes) in [(Some(6500), 6500 << 20), (Some(u64::MAX), u64::MAX), (Some(0), 0), (None, 0)] {
+            set_vram_limit_mb(mb);
+            assert_eq!(VRAM_LIMIT_BYTES.load(Relaxed), bytes);
+        }
+    }
+
+    #[test]
+    fn real_local_budget_can_be_capped_and_restored() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = crate::render::testgpu::Gpu::get() else { return };
+        // SAFETY: query the local segment of the test device's adapter.
+        let (name, room) = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(gpu.device.GetAdapterLuid()).unwrap();
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).unwrap();
+            (String::from_utf16_lossy(&adapter.GetDesc1().unwrap().Description), info.Budget)
+        };
+        let before = pretended(room);
+        set_vram_limit_mb(Some(6144));
+        let capped = pretended(room);
+        set_vram_limit_mb(None);
+        let restored = pretended(room);
+        eprintln!("{}: DXGI {room}, before {before}, capped {capped}, restored {restored}", name.trim_end_matches('\0'));
+        if std::env::var_os("LARP_PRETEND_BUDGET_MB").is_none() && std::env::var_os("LARP_CARD_BUDGET_MB").is_none() {
+            assert_eq!(before, room);
+        }
+        assert_eq!(capped, before.min(6_442_450_944));
+        assert_eq!(restored, before);
+    }
+
+    #[test]
     fn preparation_uses_only_the_pinned_amd_adapter() {
         let desc = |vendor, low| DXGI_ADAPTER_DESC1 {
             VendorId: vendor,
@@ -313,6 +467,11 @@ mod tests {
             ..Default::default()
         };
         let pick = |id| pinned_amd(vec![(1, desc(AMD, 1)), (2, desc(0x10de, 2)), (3, desc(AMD, 3))], id).map(|(n, _)| n);
+        let mut blocked = desc(AMD, 1);
+        for (c, unit) in blocked.Description.iter_mut().zip("RX 6800 XT".encode_utf16()) {
+            *c = unit;
+        }
+        assert!(pinned_amd(vec![(1, blocked), (3, desc(AMD, 3))], "fffffffe00000001").is_none());
         assert_eq!(pick("fffffffe00000003"), Some(3));
         assert_eq!(pick("fffffffe00000001"), Some(1));
         for id in ["fffffffe00000002", "fffffffe00000004", "0000000000000003", "3", ""] {

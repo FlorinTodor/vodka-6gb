@@ -1,22 +1,24 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
 //! Vehicle seat detection, camera auto-center hold (`auto` / `off` / `on`),
 //! and Cinematic Camera detection for mouse and keyboard on retail build
 //! 1.0.2.1 (`b99f876b`, RVAs from preferred base `0x140000000`).
 //!
 //! - Seat detection (`Driver` land vehicles, `BoatDriver` boats/watercraft,
-//!   `AircraftPilot` planes/helicopters/blimps, `Passenger`, `None`): read
+//!   `AircraftPilot` planes/helicopters/blimps, `DronePilot`, `Passenger`, `None`): read
 //!   purely from ECS component state so [`crate::mnk`] can apply per-seat
 //!   driving, boat-jump, and aircraft-yaw ergonomics.
 //! - Vehicle camera auto-center (`VehicleAutoCenter = auto | off | on`,
 //!   `F8` cycles live): hooks `0x1407c5ee1 -> 0x140b69900`; `auto` holds the
 //!   camera free for 1.5 s after mouse motion before letting the title center
-//!   behind the vehicle (GTA V PC feel).
+//!   behind the vehicle.
 //! - Cinematic Camera detection (`camCinematicDirector` / dominant rendered
 //!   director): lets [`crate::mnk`] yield `Space` back to `X` (Auto Drive)
 //!   and keep `LMB`/`RMB` on `RT`/`LT` for `SPEED 1 / 2 / 3` prompts.
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use larp_loader::callhook::{self, Regs};
@@ -67,7 +69,7 @@ const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
 const GLOBAL_COMP_REG_STRIDE: usize = 0x238;
 const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
 /// Vehicle ECS component table (`0x144db6340`) & tag manager (`0x1401a2a90`, `0x144efb330`):
-/// GTA VI checks `joaat("wheelchair")` (`0xb9c8d333`) in component `0x0d` (`+0x680` bitset)
+/// The title checks `joaat("wheelchair")` (`0xb9c8d333`) in component `0x0d` (`+0x680` bitset)
 /// 21 times in its own vehicle input dispatcher (`0x1412ae4e0`) to suppress driving controls.
 const VEH_COMP_STRIDE: usize = 0x0abb_dfe4;
 const VEH_COMP_MAP: usize = 0x0abb_dff0;
@@ -76,13 +78,15 @@ const VEH_COMP_TAGS: usize = 0x0d;
 const VEH_TAGS_BITSET_OFF: u64 = 0x680;
 const VEH_TAG_MGR: usize = 0x0856_6280;
 const VEH_TAG_WHEELCHAIR: u32 = 0xb9c8_d333;
+// The race drone has a helicopter model type and a separate drone tag.
+const VEH_TAG_DRONE: u32 = 0xbee6_6aeb;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AutoCenterMode {
     /// Never auto-center the vehicle camera.
     Off = 0,
-    /// Hold the vehicle camera free for 1.5 s after mouse motion (GTA V PC feel).
+    /// Hold the vehicle camera free for 1.5 s after mouse motion.
     #[default]
     Auto = 1,
     /// Stock console auto-center behavior.
@@ -125,6 +129,13 @@ pub enum Seat {
     BoatDriver,
     AircraftPilot,
     Passenger,
+    DronePilot,
+}
+
+impl Seat {
+    pub(crate) fn is_aircraft(self) -> bool {
+        matches!(self, Self::AircraftPilot | Self::DronePilot)
+    }
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -389,9 +400,17 @@ pub(crate) fn in_world() -> bool {
 
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
 pub fn seat() -> Seat {
+    seat_at(BASE.load(Ordering::Acquire))
+}
+
+/// Controller-only mode has the checked image but no keyboard driving hooks.
+pub(crate) fn controller_seat() -> Seat {
+    seat_at(crate::HOST.get().map_or(0, |host| host.image.base()))
+}
+
+fn seat_at(base: usize) -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);
-    let base = BASE.load(Ordering::Acquire);
     let (seat, veh_type, wheelchair) = if base == 0 || !in_play(base) {
         (Seat::None, None, false)
     } else {
@@ -409,10 +428,10 @@ pub fn seat() -> Seat {
                         // Wheelchairs keep the player in seat 0 while using on-foot
                         // LT/RT aim & shoot controls (matching `0x144efb330`); report
                         // `Passenger` so driving remaps stay off and auto-center holds.
-                        if is_wheelchair_veh(base, veh) {
+                        if vehicle_has_tag(base, veh, VEH_TAG_WHEELCHAIR) {
                             (Seat::Passenger, vt, true)
                         } else {
-                            (classify_driver_seat(vt), vt, false)
+                            (classify_driver_seat(vt, || vehicle_has_tag(base, veh, VEH_TAG_DRONE)), vt, false)
                         }
                     }
                     Some(veh) => (Seat::Passenger, vehicle_model_type(veh), false),
@@ -468,7 +487,7 @@ unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
     }
 }
 
-/// Whether GTA VI's vehicle Cinematic Camera (`camCinematicDirector`) or a non-gameplay
+/// Whether the title's vehicle Cinematic Camera (`camCinematicDirector`) or a non-gameplay
 /// camera director is currently active.
 pub fn is_cinematic_camera_active() -> bool {
     static LAST: AtomicBool = AtomicBool::new(false);
@@ -665,12 +684,26 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
     }
 }
 
-fn classify_driver_seat(veh_type: Option<u32>) -> Seat {
+fn classify_driver_seat(veh_type: Option<u32>, is_drone: impl FnOnce() -> bool) -> Seat {
     match veh_type {
-        Some(t) if t <= 31 && (VEH_TYPE_AIRCRAFT_MASK >> t) & 1 != 0 => Seat::AircraftPilot,
+        Some(t) if t <= 31 && (VEH_TYPE_AIRCRAFT_MASK >> t) & 1 != 0 => {
+            if is_drone() { Seat::DronePilot } else { Seat::AircraftPilot }
+        }
         Some(t) if t <= 31 && (VEH_TYPE_BOAT_MASK >> t) & 1 != 0 => Seat::BoatDriver,
         _ => Seat::Driver,
     }
+}
+
+// The two vehicle tags share a table. Remember just an index, never a table
+// pointer or a vehicle's membership. A rebuilt table can move or drop a tag.
+fn tag_bit(hint: &AtomicU32, count: u32, hash: u32, read: impl Fn(u32) -> u32) -> Option<u32> {
+    let cached = hint.load(Ordering::Relaxed);
+    if cached < count && read(cached) == hash {
+        return Some(cached);
+    }
+    let bit = (0..count).find(|&i| read(i) == hash)?;
+    hint.store(bit, Ordering::Relaxed);
+    Some(bit)
 }
 
 unsafe fn veh_has_tag(base: usize, veh_handle: u32, tag_hash: u32) -> bool {
@@ -703,15 +736,15 @@ unsafe fn veh_has_tag(base: usize, veh_handle: u32, tag_hash: u32) -> bool {
         if count == 0 || count > 8192 || !ptr_ok(hashes) {
             return false;
         }
-        let max_bits = (limit as u32).min(4096);
-        let Some(bit) = (0..count).find(|&i| {
-            ((hashes + u64::from(i) * 4) as *const u32).read_unaligned() == tag_hash
+        static WHEELCHAIR: AtomicU32 = AtomicU32::new(u32::MAX);
+        static DRONE: AtomicU32 = AtomicU32::new(u32::MAX);
+        let hint = if tag_hash == VEH_TAG_DRONE { &DRONE } else { &WHEELCHAIR };
+        let count = count.min(limit as u32).min(4096);
+        let Some(bit) = tag_bit(hint, count, tag_hash, |i| {
+            ((hashes + u64::from(i) * 4) as *const u32).read_unaligned()
         }) else {
             return false;
         };
-        if bit >= max_bits {
-            return false;
-        }
         let word_off = VEH_TAGS_BITSET_OFF + u64::from(bit >> 5) * 4;
         if word_off.checked_add(4).is_none_or(|end| end > elem_size) {
             return false;
@@ -721,7 +754,7 @@ unsafe fn veh_has_tag(base: usize, veh_handle: u32, tag_hash: u32) -> bool {
     }
 }
 
-unsafe fn is_wheelchair_veh(base: usize, veh: u64) -> bool {
+unsafe fn vehicle_has_tag(base: usize, veh: u64, tag_hash: u32) -> bool {
     let veh = veh & !0x0f;
     if !ptr_ok(veh) {
         return false;
@@ -729,7 +762,7 @@ unsafe fn is_wheelchair_veh(base: usize, veh: u64) -> bool {
     // SAFETY: pointer-checked `CVehicle`; `+0x9c` is its ECS handle.
     unsafe {
         let veh_handle = ((veh + 0x9c) as *const u32).read_unaligned();
-        veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR)
+        veh_has_tag(base, veh_handle, tag_hash)
     }
 }
 
@@ -765,16 +798,17 @@ mod tests {
     #[test]
     fn classify_driver_seat_separates_aircraft_boats_and_land_vehicles() {
         for air in [1, 5, 6] {
-            assert_eq!(classify_driver_seat(Some(air)), Seat::AircraftPilot);
+            assert_eq!(classify_driver_seat(Some(air), || false), Seat::AircraftPilot);
+            assert_eq!(classify_driver_seat(Some(air), || true), Seat::DronePilot);
         }
         for boat in [9, 10, 11] {
-            assert_eq!(classify_driver_seat(Some(boat)), Seat::BoatDriver);
+            assert_eq!(classify_driver_seat(Some(boat), || unreachable!()), Seat::BoatDriver);
         }
         for land in [0, 2, 7, 8, 12, 13] {
-            assert_eq!(classify_driver_seat(Some(land)), Seat::Driver);
+            assert_eq!(classify_driver_seat(Some(land), || unreachable!()), Seat::Driver);
         }
-        assert_eq!(classify_driver_seat(None), Seat::Driver);
-        assert_eq!(classify_driver_seat(Some(99)), Seat::Driver);
+        assert_eq!(classify_driver_seat(None, || unreachable!()), Seat::Driver);
+        assert_eq!(classify_driver_seat(Some(99), || unreachable!()), Seat::Driver);
     }
 
     #[test]
@@ -872,7 +906,22 @@ mod tests {
     }
 
     #[test]
-    fn wheelchair_tag_matches_engine_bitset_layout_and_bounds() {
+    fn vehicle_tag_hint_rechecks_moved_missing_and_truncated_entries() {
+        let hint = AtomicU32::new(u32::MAX);
+        let find = |hashes: &[u32]| {
+            tag_bit(&hint, hashes.len() as u32, VEH_TAG_DRONE, |i| hashes[i as usize])
+        };
+        assert_eq!(find(&[1, 2, VEH_TAG_DRONE]), Some(2));
+        assert_eq!(find(&[1, VEH_TAG_DRONE, 2]), Some(1));
+        assert_eq!(find(&[1]), None);
+        assert_eq!(find(&[]), None);
+        assert_eq!(find(&[1, 2]), None);
+        assert_eq!(find(&[VEH_TAG_DRONE]), Some(0));
+        assert_eq!(find(&[VEH_TAG_DRONE]), Some(0));
+    }
+
+    #[test]
+    fn vehicle_tags_match_engine_bitset_layout_and_bounds() {
         let mut arena = vec![0u8; VEH_COMP_POOLS + 16];
         let base = arena.as_ptr() as usize;
         let stride = 0x10usize;
@@ -888,9 +937,10 @@ mod tests {
         pools[VEH_COMP_TAGS * 2] = pool_buf.as_ptr() as u64;
         pools[VEH_COMP_TAGS * 2 + 1] = elem_size;
 
-        let mut hashes = [0x1111_1111u32; 40];
+        let mut hashes = [0x1111_1111u32; 48];
         hashes[37] = VEH_TAG_WHEELCHAIR; // word 1, bit 5
 
+        hashes[47] = VEH_TAG_DRONE;
         let mut table = vec![0u64; 8];
         let table_bytes = unsafe {
             std::slice::from_raw_parts_mut(table.as_mut_ptr().cast::<u8>(), table.len() * 8)
@@ -927,6 +977,16 @@ mod tests {
             );
             write_u32(pool_bytes, word_off, 1u32 << (37 & 31));
             assert!(veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+
+            // The drone shares the aircraft type. Only its own tag bit selects its layout.
+            let pilot = || classify_driver_seat(Some(5), || veh_has_tag(base, veh_handle, VEH_TAG_DRONE));
+            assert_eq!(pilot(), Seat::AircraftPilot);
+            write_u32(pool_bytes, word_off, 1 << (47 & 31));
+            assert_eq!(pilot(), Seat::DronePilot);
+            assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+            write_u32(mgr_bytes, 0x3c, 47);
+            assert_eq!(pilot(), Seat::AircraftPilot);
+            write_u32(pool_bytes, word_off, 1 << (37 & 31));
 
             // Bit index past manager limit -> rejected.
             write_u32(mgr_bytes, 0x3c, 37);

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Synchronize once before painting CPU-only backgrounds.
+// VODKA Continued, 2026-12-27. Keep solid text over translucent backgrounds, after skuzadev 678d3eda.
 //! A page as texels. Windows draws the words (GDI, in the letters of its own windows); the rest is done here.
 use std::ptr::null_mut;
 
@@ -63,21 +65,6 @@ impl Canvas {
         }
     }
 
-    /// Fills what of a box lies on the canvas; from one corner to the other.
-    fn fill(&mut self, from: [f32; 2], to: [f32; 2], colour: Colour) {
-        let size = self.size;
-        let span = |i: usize| {
-            let n = size[i];
-            let [a, b] = [from[i], to[i]].map(|v| v.round().clamp(0.0, n as f32) as usize);
-            // (However thin it is, it is seen.)
-            (a.min(n.saturating_sub(1)), if b > a { b } else { (a + 1).min(n) })
-        };
-        let ((left, right), (top, bottom)) = (span(0), span(1));
-        for row in self.texels().chunks_exact_mut(size[0]).take(bottom).skip(top) {
-            row[left..right].fill(texel(colour));
-        }
-    }
-
     fn font(&mut self, height: i32, bold: bool) -> HFONT {
         if let Some(&(.., font)) = self.fonts.iter().find(|f| (f.0, f.1) == (height, bold)) {
             return font;
@@ -93,11 +80,11 @@ impl Canvas {
         font
     }
 
-    fn words(&mut self, from: [f32; 2], to: [f32; 2], text: &str, height: f32, how: &How) {
+    fn words(&mut self, from: [f32; 2], to: [f32; 2], text: &str, height: f32, how: &How, colour: Colour) -> RECT {
         let wide: Vec<u16> = text.encode_utf16().collect();
         // (Windows reads the first letter even if it is told that there is none, and an empty Vec points nowhere.)
         if wide.is_empty() {
-            return;
+            return RECT::default();
         }
         let font = self.font((height.round() as i32).max(1), how.bold);
         let mut room = RECT { left: from[0].round() as i32, top: from[1].round() as i32, right: to[0].round() as i32, bottom: to[1].round() as i32 };
@@ -107,7 +94,7 @@ impl Canvas {
             Side::Right => DT_RIGHT,
         };
         let lines = if how.wrap { DT_WORDBREAK | DT_EDITCONTROL } else { DT_SINGLELINE | DT_VCENTER };
-        let [r, g, b] = how.colour.map(u32::from);
+        let [r, g, b] = colour.map(u32::from);
         // SAFETY: the canvas's own; the text is as long as is said.
         unsafe {
             let before = SelectObject(self.dc, font);
@@ -115,6 +102,7 @@ impl Canvas {
             DrawTextW(self.dc, wide.as_ptr(), wide.len() as i32, &mut room, side | lines | DT_NOPREFIX | DT_END_ELLIPSIS);
             SelectObject(self.dc, before);
         }
+        room
     }
 }
 
@@ -140,35 +128,65 @@ fn texel([r, g, b]: Colour) -> u32 {
     u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
 }
 
+/// Direct writes to one bitmap between GDI calls. All boxes and columns
+/// precede text, so they can share a single synchronized borrow.
+struct Background<'a> {
+    size: [usize; 2],
+    texels: &'a mut [u32],
+}
+
+impl Background<'_> {
+    /// Fills what of a box lies on the canvas; from one corner to the other.
+    fn fill(&mut self, from: [f32; 2], to: [f32; 2], colour: Colour) {
+        let size = self.size;
+        let span = |i: usize| {
+            let n = size[i];
+            let [a, b] = [from[i], to[i]].map(|v| v.round().clamp(0.0, n as f32) as usize);
+            // (However thin it is, it is seen.)
+            (a.min(n.saturating_sub(1)), if b > a { b } else { (a + 1).min(n) })
+        };
+        let ((left, right), (top, bottom)) = (span(0), span(1));
+        let rows = &mut self.texels[top * size[0]..bottom * size[0]];
+        for row in rows.chunks_exact_mut(size[0]) {
+            row[left..right].fill(texel(colour));
+        }
+    }
+}
+
 /// The page with text `em` texels high: its size, and its texels as [`super::Pane`] has them.
 pub(super) fn paint(page: &Page, em: f32) -> Result<([u32; 2], Vec<u32>), String> {
     let size = page.size.map(|n| (n * em).ceil().clamp(1.0, 8192.0) as usize);
     let mut canvas = Canvas::new(size)?;
-    canvas.texels().fill(texel(GROUND));
+    let mut background = Background { size, texels: canvas.texels() };
+    background.texels.fill(texel(GROUND));
     let px = |at: [f32; 2]| at.map(|n| n * em);
     let far = |at: [f32; 2], size: [f32; 2]| [(at[0] + size[0]) * em, (at[1] + size[1]) * em];
     for mark in &page.marks {
         match *mark {
-            Mark::Box { at, size, colour } => canvas.fill(px(at), far(at, size), colour),
+            Mark::Box { at, size, colour } => background.fill(px(at), far(at, size), colour),
             Mark::Columns { at, size, ref numbers, top, ref lines, colour } => {
                 let ([left, up], [right, down]) = (px(at), far(at, size));
                 let height = |n: f32| (n / top).clamp(0.0, 1.0) * (down - up);
                 let each = (right - left) / numbers.len().max(1) as f32;
                 for (i, &n) in numbers.iter().enumerate() {
                     let x = left + each * i as f32;
-                    canvas.fill([x, down - height(n)], [x + each, down], colour(n));
+                    background.fill([x, down - height(n)], [x + each, down], colour(n));
                 }
                 for &n in lines {
                     let y = down - height(n);
-                    canvas.fill([left, y], [right, y], super::page::EDGE);
+                    background.fill([left, y], [right, y], super::page::EDGE);
                 }
             }
             Mark::Words { .. } => {}
         }
     }
-    for mark in &page.marks {
-        if let Mark::Words { at, size, text, how } = mark {
-            canvas.words(px(*at), far(*at, *size), text, em * how.em, how);
+    // The preparation panel and fully opaque menus need no separate mask.
+    let opaque = page.covers == 1.0;
+    if opaque {
+        for mark in &page.marks {
+            if let Mark::Words { at, size, text, how } = mark {
+                canvas.words(px(*at), far(*at, *size), text, em * how.em, how, how.colour);
+            }
         }
     }
     let [width, height] = size;
@@ -177,7 +195,47 @@ pub(super) fn paint(page: &Page, em: f32) -> Result<([u32; 2], Vec<u32>), String
     for (i, t) in texels.iter_mut().enumerate() {
         *t = laid(*t, inside([i % width, i / width], size, round), page.covers);
     }
+    if opaque {
+        return Ok((size.map(|n| n as u32), texels));
+    }
+    // A 32-bit GDI bitmap has no reliable glyph alpha. White on black
+    // with grayscale antialiasing gives the coverage of each glyph.
+    // Reuse the same DIB as a mask. Each DrawTextW call clips to its own
+    // rectangle. Consume and clear it before another label overlaps it.
+    canvas.texels().fill(0);
+    for mark in &page.marks {
+        if let Mark::Words { at, size: area, text, how } = mark {
+            let room = canvas.words(px(*at), far(*at, *area), text, em * how.em, how, [255; 3]);
+            let mask = canvas.texels();
+            let x = |n: i32| n.clamp(0, width as i32) as usize;
+            let y = |n: i32| n.clamp(0, height as i32) as usize;
+            let colour = texel(how.colour);
+            for row in y(room.top)..y(room.bottom) {
+                for col in x(room.left)..x(room.right) {
+                    let i = row * width + col;
+                    let coverage = std::mem::take(&mut mask[i]) & 255;
+                    if coverage != 0 {
+                        let ink = laid(colour, inside([col, row], size, round), 1.0);
+                        texels[i] = glyph(texels[i], ink, coverage);
+                    }
+                }
+            }
+        }
+    }
     Ok((size.map(|n| n as u32), texels))
+}
+
+/// Both inputs are premultiplied, as required by the screen's ONE / INV_SRC_ALPHA blend.
+fn glyph(under: u32, ink: u32, coverage: u32) -> u32 {
+    if coverage == 255 {
+        return ink;
+    }
+    let mix = |shift: u32| {
+        let a = (under >> shift) & 255;
+        let b = (ink >> shift) & 255;
+        ((a * (255 - coverage) + b * coverage + 127) / 255) << shift
+    };
+    mix(24) | mix(16) | mix(8) | mix(0)
 }
 
 /// How far inside the panel's edge the middle of a texel lies (below nought: outside), where its corners are as round as this.
@@ -206,6 +264,55 @@ fn laid(t: u32, inside: f32, covers: f32) -> u32 {
 mod tests {
     use super::*;
     use crate::panels::page::{ACCENT, GOOD, TEXT, WARN};
+
+    #[test]
+    fn background_clips_boxes_and_paints_thin_lines_over_columns() {
+        let mut data = [texel(GROUND); 20];
+        let mut background = Background { size: [5, 4], texels: &mut data };
+        // Clip both ends. As in a small frame graph, subpixel columns and
+        // reference lines still get a pixel, and the last mark wins.
+        background.fill([-2.0, 1.0], [8.0, 6.0], GOOD);
+        background.fill([1.6, 1.0], [2.1, 4.0], WARN);
+        background.fill([0.0, 2.0], [5.0, 2.0], EDGE);
+        for (row, pixels) in data.chunks_exact(5).enumerate() {
+            let expected = match row {
+                0 => [GROUND; 5],
+                2 => [EDGE; 5],
+                _ => [GOOD, GOOD, WARN, GOOD, GOOD],
+            };
+            assert_eq!(pixels, expected.map(texel));
+        }
+    }
+
+    #[test]
+    fn text_coverage_and_background_opacity_are_independent() {
+        let solid = laid(texel(TEXT), 50.0, 1.0);
+        for percent in (40..=100).step_by(5) {
+            let base = laid(texel(GROUND), 50.0, percent as f32 / 100.0);
+            assert_eq!(glyph(base, solid, 0), base);
+            assert_eq!(glyph(base, solid, 255), 0xff00_0000 | texel(TEXT));
+            for coverage in 0..=255 {
+                let pixel = glyph(base, solid, coverage);
+                let alpha = pixel >> 24;
+                assert!(alpha >= base >> 24);
+                assert!([0, 8, 16].iter().all(|s| (pixel >> s) & 255 <= alpha));
+            }
+        }
+        assert_eq!(glyph(0, 0, 255), 0);
+    }
+
+    #[test]
+    fn windows_text_is_solid_on_a_translucent_panel() {
+        let mut page = Page::wide(20.0);
+        page.more(5.0);
+        page.words([1.0, 1.0], [18.0, 3.0], "Settings", How::of(TEXT).em(2.0).bold());
+        for opacity in [0.4, 0.8, 0.94, 1.0] {
+            page.covers = opacity;
+            let (_, texels) = paint(&page, 20.0).unwrap();
+            assert!(texels.contains(&laid(texel(GROUND), 20.0, opacity)));
+            assert!(texels.contains(&(0xff00_0000 | texel(TEXT))));
+        }
+    }
 
     #[test]
     fn a_page_becomes_texels_that_lie_over_a_picture() {

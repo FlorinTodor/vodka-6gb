@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Label the effective VRAM budget on F9.
 //! How the game runs, in a corner of the picture: how long its frames take, and what they cost the PC.
 use super::page::*;
 
@@ -21,6 +22,7 @@ pub(super) struct Figures {
     pub(super) memory: Option<[u64; 2]>,
     /// Pipelines that are being made.
     pub(super) waiting: u64,
+    pub(super) warp: Option<String>,
 }
 
 /// Columns of the graph.
@@ -102,6 +104,9 @@ impl Figures {
             line(&mut p, "on the screen", format!("{shown:.0} fps"), TEXT);
             line(&mut p, "of them generated", format!("{generated:.0} fps"), TEXT);
         }
+        if let Some(warp) = &self.warp {
+            line(&mut p, "frame warp", warp.clone(), TEXT);
+        }
         if let Some([hundredth, thousandth, longest]) = self.slow {
             for (what, t) in [("slowest 1%", hundredth), ("slowest 0.1%", thousandth), ("longest in a minute", longest)] {
                 line(&mut p, what, format!("{}   {}", rate(Some(t)), time(Some(t))), pace(t));
@@ -117,9 +122,9 @@ impl Figures {
             bar(&mut p, busy / 100.0, ACCENT);
         }
         if let Some([has, may]) = self.card_memory {
-            // (Beyond what Windows gives the game, the card's memory is swapped, and frames stop for it.)
+            // A lower player limit can trigger trimming before Windows needs to page.
             let part = has as f32 / may.max(1) as f32;
-            line(&mut p, "its memory", format!("{} of {}", gigabytes(has), gigabytes(may)), full(part));
+            line(&mut p, "VRAM budget", format!("{} of {}", gigabytes(has), gigabytes(may)), full(part));
             bar(&mut p, part, full(part));
         }
         if self.processor.is_some() || self.memory.is_some() {
@@ -214,13 +219,16 @@ mod tests {
         assert_eq!(short.text(), ["50 fps", "20.0 ms", "1% 50 fps"]);
         let few = f.page(true);
         assert!(!few.text().iter().any(|t| t.contains("card") || t.contains("memory")), "{:?}", few.text());
+        f.warp = Some("calibrating".into());
+        assert!(f.page(true).text().windows(2).any(|pair| pair == ["frame warp", "calibrating"]));
+        assert_eq!(f.page(false).text(), short.text());
         f.card = Some(97.4);
         f.card_memory = Some([11 << 30, 10 << 30]);
         f.processor = Some([41.6, 55.0]);
         f.memory = Some([13 << 30, 512 << 20]);
         f.waiting = 12;
         let all = f.page(true);
-        for said in ["97%", "11.0 GB of 10.0 GB", "game 42%   all 55%", "game 13.0 GB   free 0.5 GB", "12"] {
+        for said in ["97%", "VRAM budget", "11.0 GB of 10.0 GB", "game 42%   all 55%", "game 13.0 GB   free 0.5 GB", "12"] {
             assert!(all.text().contains(&said), "{said}: {:?}", all.text());
         }
         assert!(all.size[1] > few.size[1]);

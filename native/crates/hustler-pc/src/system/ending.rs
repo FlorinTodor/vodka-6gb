@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Return native restart requests to the supervising helper.
 //! The end of the game (docs/PC_SYSTEM.md, "The end").
 //!
 //! The player closes the window, the game ends itself or begins anew, or something in it breaks. In each case what it wants kept has to be on
@@ -12,6 +13,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, Duplica
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessId, TerminateProcess, WaitForSingleObject};
 
 use super::imports::Ours;
+use super::restart;
 use super::tasks::lock;
 use super::{saves, text};
 
@@ -222,6 +224,17 @@ pub(super) fn anew(_program: &str, arguments: &str) {
     use std::os::windows::process::CommandExt;
     let arguments = arguments.to_owned();
     end_then("it begins anew", move || {
+        // A supervised collector answers its waiting parent, a game its launcher.
+        // Direct starts without a matching helper keep the original path.
+        if let Some(id) = std::env::var_os(restart::KEY) {
+            match restart::send(&id.to_string_lossy(), &arguments) {
+                Ok(()) => gone(restart::EXIT),
+                Err(e) => {
+                    tracing::error!("could not request a native restart: {e}");
+                    gone(1);
+                }
+            }
+        }
         let mut this: HANDLE = std::ptr::null_mut();
         // SAFETY: a handle of this process that the new one inherits.
         let handed = unsafe {

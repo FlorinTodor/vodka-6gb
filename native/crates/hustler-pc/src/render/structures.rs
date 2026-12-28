@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-26. Extend ClemEsBot1's instance guard to compacted structures.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/d400e8dd7a39c2ddb2f8676a94e706d290329264
 // VODKA Continued, 2026-12-26. Adapted from hungryshark (HungrySharkNet), Darner #1192, GPL-3.0-or-later.
 // https://git.gtahub.st/TrustNo1/Darner/pulls/1192 at 483874ab00e6784d7c228a741975ae241c60a3ad
 //! The recorder's part of [`super::super::rays`]: structures are built, brought up to date, made smaller, and bound.
@@ -302,8 +304,8 @@ impl Recorder {
         let mut build = Build { to: job.to, of: job.of, again, instances, geometries: Vec::with_capacity(geometries.len()), notes: 0, size: None };
         let triangles: u32 = geometries.iter().map(Geometry::triangles).sum();
         let kept = if top { 4 * u64::from(job.of.count) } else { 4 * (geometries.len() as u64 + 2) + 36 * u64::from(triangles) };
-        let is = Built { flags: job.of.wanted(), sum, small: again && before.is_some_and(|b| b.small) };
-        let place = all.built(job.to, is, kept, top);
+        let is = Built { flags: job.of.wanted(), sum, top, small: again && before.is_some_and(|b| b.small) };
+        let place = all.built(job.to, is, kept);
 
         let mut first = 0;
         for (i, (g, &[mut numbers_at, mut corners_at])) in geometries.iter().zip(&places).enumerate() {
@@ -393,6 +395,8 @@ impl Recorder {
             }
             let at = u64::from(d[14]) | u64::from(d[15]) << 32;
             let bad = match r.rays.at(at) {
+                _ if at == job.to => Some("an instance of the structure being built"),
+                Some((_, Some(built))) if built.top => Some("an instance of another top-level structure"),
                 Some((_, Some(built))) if built.flags & !0x3f == 0 => None,
                 Some((_, Some(_))) => Some("an instance of a structure with odd flags"),
                 Some((_, None)) => Some("an instance of a structure nobody built"),

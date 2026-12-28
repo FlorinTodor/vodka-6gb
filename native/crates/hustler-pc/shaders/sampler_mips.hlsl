@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test only. On a 4x4 texture these gradients select mip 2 before bias.
 Texture2D<float4> levels : register(t0);

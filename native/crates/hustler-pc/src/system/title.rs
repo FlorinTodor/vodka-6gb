@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! What the game asks about itself, the machine and what comes with it ("The game and its machine" in docs/PC_SYSTEM.md): a PC with all of the game on
 //! its disk and no network.
 use std::ffi::{c_char, c_void};
@@ -79,11 +80,41 @@ pub(super) extern "system" fn machine(out: *mut Machine) -> *mut Machine {
     out
 }
 
-/// Whether the picture goes out in high dynamic range, and with it what the screen can do: its darkest, its brightest, and that all over. (Not yet:
-/// the window shows the ordinary picture.)
-pub(super) extern "system" fn high_range(_wish: u32, _out: *mut [f32; 3]) -> u32 {
-    const OFF: u32 = 2;
-    OFF
+/// Both preferences ask for HDR. Windows already chose the refresh rate and colour space together.
+pub(super) extern "system" fn high_range(wish: u32, out: *mut [f32; 3]) -> u32 {
+    range_result(wish, out, crate::render::hdr::title_info)
+}
+
+fn range_result(wish: u32, out: *mut [f32; 3], query: impl FnOnce() -> Result<Option<[f32; 3]>, ()>) -> u32 {
+    // PreferHdr = 0, PreferRefreshRate = 1. Neither is a request to turn it off.
+    if wish > 1 {
+        return 0;
+    }
+    match query() {
+        Err(()) => 0, // Unknown
+        Ok(None) => 2, // Disabled
+        Ok(Some(info)) => {
+            if !out.is_null() {
+                // SAFETY: the title supplies room for minimum, peak and full-frame luminance.
+                unsafe { out.write_unaligned(info) };
+            }
+            1 // Enabled
+        }
+    }
+}
+
+#[test]
+fn hdr_preferences_and_optional_luminance() {
+    let info = [0.001, 800.0, 350.0];
+    for wish in [0, 1] {
+        let mut out = [0.0; 3];
+        assert_eq!(range_result(wish, &mut out, || Ok(Some(info))), 1);
+        assert_eq!(range_result(wish, std::ptr::null_mut(), || Ok(Some(info))), 1);
+        assert_eq!(range_result(wish, &mut out, || Ok(None)), 2);
+        assert_eq!(range_result(wish, &mut out, || Err(())), 0);
+        assert_eq!(out, info);
+    }
+    assert_eq!(high_range(2, std::ptr::null_mut()), 0);
 }
 
 /// The screen stays on as long as the game runs, whether it asks for that or not.

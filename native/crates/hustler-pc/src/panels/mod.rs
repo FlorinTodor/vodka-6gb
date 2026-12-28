@@ -1,13 +1,28 @@
-//! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9) and the player's settings (F10).
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
+// VODKA Continued, 2026-12-27. Port the performance advisor and F11 from main (f71bf6b6).
+// VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
+// VODKA Continued, 2026-12-27. Cycle the saved overlay on the panel thread.
+// VODKA Continued, 2026-12-27. Route the active settings menu key.
+// VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
+// VODKA Continued, 2026-12-26. Refresh frame generation status while its setting is selected.
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
+//! Panels of ours over the picture (`docs/PC_RENDER.md`, "Panels"): how the game runs (F9 by default) and the player's settings (F10 by default).
 //!
 //! A thread of its own has them. It hears the keys from the window, reads the pads while the menu is open, does what the player wants, and paints a
 //! panel anew when something on it has changed. The renderer asks with every picture what lies over it: a look at one number as long as nothing does.
+mod advisor;
+mod controller;
 mod controls;
 mod figures;
 mod load;
 mod menu;
 mod page;
 mod paint;
+mod progress;
 pub(crate) mod waiting;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
@@ -38,6 +53,7 @@ pub(crate) struct Pane {
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
+static ALERTS: AtomicU8 = AtomicU8::new(1);
 /// The size of the pictures the panels lie over: width, height.
 static PICTURE: AtomicU64 = AtomicU64::new(0);
 /// Something lies over them.
@@ -47,6 +63,10 @@ static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
 
 /// What the thread hears of.
 enum Event {
+    Alert,
+    Restyle,
+    /// Process every hotkey press in order, including during a pending menu edit.
+    Cycle,
     /// The menu was opened or closed, there are more or fewer figures, or the picture has another size.
     Changed,
     /// A key went down while the menu is open; again and again as long as it is held.
@@ -70,14 +90,25 @@ pub fn install() {
         Ok(_) => _ = THREAD.set(say),
         Err(e) => tracing::warn!("panels: there are none: {e}"),
     }
-    let begins = std::env::var("LARP_PERF_OVERLAY").unwrap_or_default();
-    let figures = match begins.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => 0,
-        "mini" | "small" | "simple" => 1,
-        _ => 2,
-    };
-    FIGURES.store(figures, Relaxed);
-    if figures > 0 {
+    // Settings are loaded before the worker starts.
+    if FIGURES.load(Relaxed) != 0 {
+        tell(Event::Changed);
+    }
+}
+
+/// Wake the worker even if a scene script changed an otherwise static menu.
+pub(crate) fn restyle() {
+    tell(Event::Restyle);
+}
+
+pub(crate) fn set_alerts(mode: u8) {
+    if ALERTS.swap(mode, Relaxed) != mode {
+        tell(Event::Changed);
+    }
+}
+
+pub(crate) fn set_overlay(mode: u8) {
+    if FIGURES.swap(mode, Relaxed) != mode {
         tell(Event::Changed);
     }
 }
@@ -114,16 +145,27 @@ enum For {
 
 /// ... with the menu `open` or not.
 fn meant(message: u32, wparam: usize, lparam: isize, open: bool) -> For {
+    route(message, wparam, lparam, open, mnk::menu_key(), mnk::panel_key(), open && mnk::capturing_rebind())
+}
+
+fn route(message: u32, wparam: usize, lparam: isize, open: bool, menu: u8, panel: u8, capturing: bool) -> For {
     const ALT: isize = 1 << 29;
     const F4: usize = 0x73;
-    const F9: usize = 0x78;
-    const F10: usize = 0x79;
+    const PRINT_SCREEN: usize = 0x2c;
+    // Page Up and Page Down turn pages in the open menu. Let rebind capture
+    // explain a reserved key instead of accidentally changing the overlay.
+    let figures = panel != 0 && wparam == usize::from(panel) && !(open && (capturing || matches!(panel, 0x21 | 0x22)));
     match (wparam, message) {
-        (F9 | F10, WM_KEYUP | WM_SYSKEYUP) => For::Nobody,
-        (F9, WM_KEYDOWN | WM_SYSKEYDOWN) => For::Figures,
-        (F10, WM_KEYDOWN | WM_SYSKEYDOWN) => For::Opening,
-        // (Windows closes the window for it, and that ends the game.)
         (F4, WM_SYSKEYDOWN) if lparam & ALT != 0 => For::Windows,
+        (_, WM_KEYUP | WM_SYSKEYUP) if wparam == usize::from(menu) => For::Nobody,
+        (_, WM_KEYDOWN | WM_SYSKEYDOWN) if wparam == usize::from(menu) => For::Opening,
+        // Windows may deliver Print Screen only on release. Handle it once even when both arrive.
+        (PRINT_SCREEN, WM_KEYDOWN | WM_SYSKEYDOWN) if panel as usize == PRINT_SCREEN => For::Nobody,
+        (PRINT_SCREEN, WM_KEYUP | WM_SYSKEYUP) if panel as usize == PRINT_SCREEN => {
+            if open && capturing { For::Menu } else { For::Figures }
+        }
+        (_, WM_KEYUP | WM_SYSKEYUP) if figures => For::Nobody,
+        (_, WM_KEYDOWN | WM_SYSKEYDOWN) if figures => For::Figures,
         (_, WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR) if open => For::Nobody,
         (_, WM_KEYDOWN | WM_SYSKEYDOWN) if open => For::Menu,
         _ => For::Windows,
@@ -136,13 +178,23 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     if THREAD.get().is_none() {
         return false;
     }
-    let again = lparam & STILL_DOWN != 0;
+    let again = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & STILL_DOWN != 0;
+    if wparam == 0x7a && matches!(message, WM_KEYUP | WM_SYSKEYUP) && mnk::ALERT_KEY.release() {
+        return true;
+    }
     match meant(message, wparam, lparam, open()) {
-        For::Windows => return false,
-        For::Figures if !again => {
-            FIGURES.store((FIGURES.load(Relaxed) + 1) % 3, Relaxed);
-            tell(Event::Changed);
+        // The overlay shortcut, menu and rebind capture all get first refusal.
+        For::Windows if wparam == 0x7a && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) => {
+            if again {
+                return mnk::ALERT_KEY.reserved();
+            }
+            if !mnk::ALERT_KEY.press() {
+                return false;
+            }
+            tell(Event::Alert);
         }
+        For::Windows => return false,
+        For::Figures if !again => tell(Event::Cycle),
         For::Opening if !again => {
             OPEN.fetch_xor(true, Relaxed);
             tell(Event::Changed);
@@ -244,17 +296,72 @@ fn leaves() -> Vec<Leaf> {
     use larp_game::settings::Page;
     let all = settings::shown();
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
-    vec![leaf("Picture", Page::Picture), leaf("The engine's own", Page::Untested), controls::leaf()]
+    let status = hustler_input::edge::unavailable();
+    let touch = hustler_input::touchpad::unavailable();
+    // Build the labels and capture help from the same live report status
+    // as the touch rows. The last frame can predate a reconnect.
+    let mut controls = controller::leaf(touch.is_none() && hustler_input::touchpad::split_requested());
+    for option in all.iter().filter(|o| o.def.page == Page::Controller) {
+        let mut row = item(option);
+        use larp_game::settings::{Target, TouchOption};
+        if let Target::Touch(key) = option.def.target {
+            if let Some(reason) = touch {
+                row.is = Is::Unavailable(reason);
+                row.about = "Connect a DualSense or DualShock 4 with HID enabled and full reports. Saved gestures stay intact.".into();
+            } else if !hustler_input::touchpad::map_ready() {
+                if key == TouchOption::TouchInvert {
+                    row.is = Is::Unavailable("No map hook");
+                }
+                if matches!(key, TouchOption::Touchpad | TouchOption::TouchSpeed | TouchOption::TouchInvert) {
+                    row.about = "Map gestures unavailable this launch. Swipes still work. Check NativeAim and MenuMouse or use controller-only mode.".into();
+                }
+            } else if key == TouchOption::Touchpad && !hustler_input::touchpad::zoom_ready() {
+                row.about = "One finger moves the map. Pinch zoom unavailable this launch. Swipes work outside the map.".into();
+            }
+        } else if let Some(reason) = status {
+            row.is = Is::Unavailable(reason);
+            row.about = "Connect a DualSense Edge with native HID input enabled. Full reports unlock these choices. Saved assignments stay intact.".into();
+        }
+        controls.items.push(row);
+    }
+    vec![leaf("Picture", Page::Picture), leaf("Engine", Page::Untested), controls::leaf(), controls]
+}
+
+fn unavailable(why: render::Unavailable) -> (&'static str, &'static str) {
+    use render::Unavailable::*;
+    match why {
+        NotRequested => ("Not requested", "Prepare with --nvidia and launch with NVIDIA support to request DLSS and Streamline."),
+        MissingRuntime => ("Runtime missing", "Check the NVIDIA driver and native runtime files, then prepare again with --nvidia."),
+        Unsupported => ("Unsupported", "Streamline found no support for the required features on this adapter."),
+        UpdateDriver => ("Driver too old", "Streamline needs a newer graphics driver."),
+        UpdateWindows => ("OS too old", "Streamline needs a newer version of Windows."),
+        Scheduling => ("Scheduling off", "Streamline requires hardware-accelerated GPU scheduling in Windows."),
+        InitFailed => ("Startup failed", "The NVIDIA runtime could not start. Check the play log for details."),
+        NotReady => ("Not ready", "The renderer is still waiting for the NVIDIA runtime or display. Reopen settings to check again."),
+        DlssOff => ("DLSS off", "Select DLSS as the upscaler to use this option. Your preference is preserved."),
+        NoDlss => ("Unavailable", "NGX did not offer DLSS. Check the driver and installed DLSS model."),
+    }
 }
 
 fn item(o: &settings::Shown) -> Item {
     use larp_game::settings::When;
+    if let Some(why) = o.unavailable {
+        let (value, about) = unavailable(why);
+        return Item { key: o.def.key, label: o.def.label, about: about.into(), when: None, is: Is::Unavailable(value) };
+    }
+    let when = match o.def.when {
+        When::Now => None,
+        When::Reset => Some("The engine makes its pictures anew for it, which takes a moment."),
+        When::Start(_) => Some("It counts from the next start on."),
+    };
     let is = match &o.fixed {
         Some((value, by)) => Is::Fixed { value: value.clone(), by },
         None => {
             let usual = if o.usual.is_empty() { "default".into() } else { format!("default ({})", o.usual) };
             let mut of: Vec<_> = std::iter::once(usual).chain(o.def.choices.iter().map(|c| c.text.to_owned())).collect();
-            let at = if let Some(custom) = &o.custom {
+            let at = if let Some((value, next)) = &o.custom && o.def.target != larp_game::settings::Target::TextureBias {
+                return Item { key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is: Is::Custom { of, value: value.clone(), next: next + 1 } };
+            } else if let Some((custom, _)) = &o.custom {
                 of.push(custom.clone());
                 of.len() - 1
             } else {
@@ -263,12 +370,14 @@ fn item(o: &settings::Shown) -> Item {
             Is::One { of, at }
         }
     };
-    let when = match o.def.when {
-        When::Now => None,
-        When::Reset => Some("The engine makes its pictures anew for it, which takes a moment."),
-        When::Start(_) => Some("It counts from the next start on."),
-    };
-    Item { key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is }
+    let mut about = o.def.about.to_owned();
+    if o.def.target == larp_game::settings::Target::AntiLag {
+        let status = crate::render::antilag::status();
+        if !status.is_empty() {
+            about = status;
+        }
+    }
+    Item { key: o.def.key, label: o.def.label, about, when, is }
 }
 
 /// What the thread has.
@@ -278,10 +387,14 @@ struct Panels {
     pads: Pads,
     /// The figures: how much of them is painted, and when they are painted anew.
     figures: u8,
+    style: settings::Appearance,
+    advisor: advisor::Advisor,
+    progress: progress::Progress,
+    view: advisor::View,
     load: Option<Load>,
     next: Option<Instant>,
-    /// The panels as they were painted last: the menu, the figures.
-    painted: [Option<Arc<Pane>>; 2],
+    /// The menu, figures and notice. Only two are visible at a time.
+    painted: [Option<Arc<Pane>>; 3],
     /// The size of the picture they were painted for.
     picture: [u32; 2],
     failed: bool,
@@ -294,10 +407,16 @@ impl Panels {
     const FIGURES: Duration = Duration::from_millis(250);
 
     fn run(mut self, heard: &Receiver<Event>) {
+        let hidden = progress::hidden(
+            crate::start::desktop::keys().is_some_and(|keys| keys.hide_pipeline_banner()),
+            &std::env::var("LARP_HIDE_PIPELINE_BANNER").unwrap_or_default(),
+            &std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default(),
+        );
+        self.progress.start(hidden, render::pipeline_progress);
         loop {
             let event = if self.menu.is_some() {
                 heard.recv_timeout(Self::PADS)
-            } else if let Some(next) = self.next {
+            } else if let Some(next) = self.next.into_iter().chain(self.advisor.deadline()).chain(self.progress.next).min() {
                 heard.recv_timeout(next.saturating_duration_since(Instant::now()))
             } else {
                 heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -315,8 +434,25 @@ impl Panels {
         let packed = PICTURE.load(Relaxed);
         let picture = [(packed >> 32) as u32, packed as u32];
         let another = std::mem::replace(&mut self.picture, picture) != picture;
-        let figures = FIGURES.load(Relaxed);
         let mut menu_changed = another;
+        if matches!(event, Some(Event::Cycle)) {
+            // Refreshing the menu discards its pending edit. Finish it first,
+            // including a pending overlay selection that this press advances.
+            if let Some(menu) = &mut self.menu
+                && let Some(act) = menu.settle()
+            {
+                done(menu, act);
+            }
+            let result = settings::cycle_overlay();
+            if let Err(why) = &result {
+                tracing::warn!("panels: perf_overlay: {why}");
+            }
+            if let Some(menu) = &mut self.menu {
+                menu.renew(leaves());
+                menu.cycled(result);
+                menu_changed = true;
+            }
+        }
         if open() && self.menu.is_none() {
             let mut menu = Menu::new(leaves());
             if let Some(first) = settings::trouble().or_else(|| mnk::trouble().into_iter().next()) {
@@ -333,7 +469,20 @@ impl Panels {
                 acts.extend(menu.settle());
                 acts.push(Act::Close);
             }
+            if menu.connection_changed("controller_edge_left_fn", hustler_input::edge::unavailable)
+                || menu.connection_changed("controller_touchpad", hustler_input::touchpad::unavailable)
+            {
+                menu.renew(leaves());
+                menu_changed = true;
+            }
+            let pad = hustler_input::pads_now();
+            let nav = self.pads.read(Pads::buttons(&pad), now);
+            let cancel = matches!(event, Some(Event::Key { vk: 0x1b, again: false }));
             match event {
+                _ if menu.capturing() => {}
+                Some(Event::Key { vk: 0x2e, again: false }) if !menu.listens() => {
+                    acts.extend(menu.resetting());
+                }
                 Some(Event::Key { vk, again }) if menu.listens() => {
                     if !again {
                         acts.extend(menu.heard(vk));
@@ -350,11 +499,17 @@ impl Panels {
             if menu.listens() {
                 acts.extend(mnk::take_rebind_mouse_vk().map(|vk| menu.heard(vk)).unwrap_or_default());
             }
-            if let Some(what) = self.pads.read(Pads::buttons(&hustler_input::pads_now()), now) {
+            if let Some(what) = nav && !menu.capturing() {
                 // (No button of a pad can be a key.)
                 let what = if menu.listens() { menu.heard(0x1b) } else { menu.act(what, now) };
                 acts.extend(what);
                 menu_changed = true;
+            }
+            if menu.capturing() {
+                self.pads.again = None;
+                let held = hustler_input::remap::held(&pad);
+                acts.extend(menu.capture(held, cancel || !open(), now));
+                menu_changed |= !menu.capturing();
             }
             acts.extend(menu.due(now));
             menu_changed |= !acts.is_empty();
@@ -366,19 +521,60 @@ impl Panels {
                 mnk::set_capturing_rebind(false);
                 OPEN.store(false, Relaxed);
                 self.menu = None;
+            } else {
+                menu_changed |= menu.refresh_generation(now, render::streamline::generation);
             }
         }
-        let figures_due = figures > 0 && (another || figures != self.figures || self.next.is_none_or(|next| now >= next));
-        if !menu_changed && !figures_due && figures == self.figures {
+        let figures = FIGURES.load(Relaxed);
+        let mode = advisor::Mode::from_setting(ALERTS.load(Relaxed));
+        let old = self.view;
+        if matches!(event, Some(Event::Alert)) {
+            self.advisor.press(old);
+        }
+        let menu = self.menu.is_some();
+        self.advisor.update(now, mode, menu || figures != 0, render::frames::so_far(), |fps, need_busy| {
+            let compact_only = !menu && figures == 1 && mode != advisor::Mode::Always;
+            load::sample(fps, need_busy && !compact_only)
+        });
+        self.view = self.advisor.view(mode, mnk::menu_key(), mnk::panel_key() == 0x7a);
+        menu_changed |= menu && old != self.view;
+        let before = self.style;
+        if menu_changed || another || matches!(event, Some(Event::Restyle)) || figures != self.figures {
+            self.style = settings::appearance(self.menu.as_mut().and_then(Menu::preview));
+        }
+        let opacity_changed = before.opacity != self.style.opacity;
+        menu_changed |= self.menu.is_some() && (opacity_changed || before.menu != self.style.menu);
+        let progress_changed = if picture.contains(&0) {
+            self.progress.next = None;
+            false
+        } else {
+            self.progress.tick(now, render::pipeline_progress)
+        };
+        let notice_changed = another || opacity_changed || menu != self.painted[0].is_some()
+            || old.banner_changed(self.view) || (!menu && progress_changed);
+        let move_panel = notice_changed || before.position != self.style.position || before.scale != self.style.scale;
+        let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
+        if !menu_changed && !figures_due && !notice_changed && figures == self.figures {
             return;
         }
         self.figures = figures;
-        if picture[0] == 0 {
+        if picture.contains(&0) {
+            mnk::ALERT_KEY.arm(false);
             return;
         }
         if menu_changed {
-            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|page| self.paint(&page, 1.0, Place::Middle));
+            self.painted[0] = self.menu.as_ref().map(Menu::page).and_then(|mut page| {
+                self.view.menu(&mut page);
+                self.paint(page, self.style.menu, Place::Middle)
+            });
         }
+        if notice_changed {
+            self.painted[2] = if menu { None } else {
+                self.progress.notice(self.view.notice()).and_then(|page| self.paint(page, 1.0, Place::Panel(4)))
+            };
+        }
+        // Only consume F11 for an actionable warning or a toggleable bar.
+        mnk::ALERT_KEY.arm(!menu && self.view.takes_key() && (self.painted[2].is_some() || mode == advisor::Mode::Always));
         if figures == 0 {
             (self.painted[1], self.next, self.load) = (None, None, None);
         } else if figures_due {
@@ -388,10 +584,12 @@ impl Panels {
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::streamline::shown_for_one();
             if all {
+                numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
             }
-            let place = if settings::panel_left() { Place::Left } else { Place::Right };
-            self.painted[1] = self.paint(&numbers.page(all), settings::panel_scale(), place);
+            let mut page = numbers.page(all);
+            self.view.figures(&mut page, all);
+            self.painted[1] = self.paint(page, self.style.scale, Place::Figures(self.style.position));
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
         let any = !panes.is_empty();
@@ -400,19 +598,18 @@ impl Panels {
     }
 
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
-    fn paint(&mut self, page: &Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
-        let [width, height] = self.picture.map(|n| n as f32);
-        // Text is a little over a sixtieth of the picture high, and smaller where the panel would not fit.
-        let em = (height / 64.0 * scale).min(0.94 * width / page.size[0]).min(0.94 * height / page.size[1]).max(6.0);
-        match paint::paint(page, em) {
+    fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
+        page.covers = self.style.opacity;
+        let (room, top) = if matches!(place, Place::Figures(_)) {
+            below_notice(self.picture, self.painted[2].as_deref().map(|p| (p.at[1], p.size[1])))?
+        } else {
+            (self.picture, 0)
+        };
+        let em = fit(room, page.size, scale);
+        match paint::paint(&page, em) {
             Ok((size, texels)) => {
-                let free = [0, 1].map(|i| self.picture[i].saturating_sub(size[i]));
-                let margin = em.round() as u32;
-                let at = match place {
-                    Place::Middle => free.map(|n| n / 2),
-                    Place::Left => free.map(|n| margin.min(n)),
-                    Place::Right => [free[0].saturating_sub(margin), margin.min(free[1])],
-                };
+                let mut at = place.at(room, size, em.round() as u32);
+                at[1] += top;
                 Some(Arc::new(Pane { at, size, texels }))
             }
             Err(why) => {
@@ -428,8 +625,37 @@ impl Panels {
 #[derive(Clone, Copy)]
 enum Place {
     Middle,
-    Left,
-    Right,
+    Panel(u8),
+    Figures(u8),
+}
+
+// The top notice and figures must never cover each other. Reserve its
+// actual raster height before sizing even a 250% top-center panel.
+fn below_notice([width, height]: [u32; 2], notice: Option<(u32, u32)>) -> Option<([u32; 2], u32)> {
+    let top = notice.map_or(0, |(y, h)| y.saturating_add(h));
+    let remaining = height.checked_sub(top)?;
+    (remaining > 0).then_some(([width, remaining], top))
+}
+
+// Apply the minimum text size before fitting, so even small outputs contain
+// the whole panel. Text and geometry always receive the same scale.
+fn fit(picture: [u32; 2], page: [f32; 2], scale: f32) -> f32 {
+    let [width, height] = picture.map(|n| n as f32);
+    (height / 64.0 * scale).max(6.0).min(0.94 * width / page[0]).min(0.94 * height / page[1])
+}
+
+impl Place {
+    fn at(self, picture: [u32; 2], size: [u32; 2], margin: u32) -> [u32; 2] {
+        let [w, h] = [0, 1].map(|i| picture[i].saturating_sub(size[i]));
+        let (Place::Panel(position) | Place::Figures(position)) = self else { return [w / 2, h / 2] };
+        let x = match position {
+            1 | 3 => w.saturating_sub(margin),
+            4 | 5 => w / 2,
+            _ => w.min(margin),
+        };
+        let y = if matches!(position, 2 | 3 | 5) { h.saturating_sub(margin) } else { h.min(margin) };
+        [x, y]
+    }
 }
 
 /// Does what the player wanted, and lets the menu say how it went.
@@ -440,6 +666,8 @@ fn done(menu: &mut Menu, act: Act) {
         Act::Set { key, to } if controls::has(key) => (key, controls::set(key, to)),
         Act::Set { key, to } => (key, settings::choose(key, to.checked_sub(1))),
         Act::Bind { key, to } => (key, controls::bind(key, to)),
+        Act::Pad { key, seat, button, at } => (key, settings::controller::bind(seat, button, at)),
+        Act::Told(key @ ("reset_pad" | "follow_pad")) => (key, settings::controller::reset(key == "follow_pad")),
         Act::Told(key) => (key, controls::told(key)),
     };
     if let Err(why) = &went {
@@ -454,9 +682,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlay_and_menu_capture_get_f11_before_the_advisor() {
+        for msg in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+            assert_eq!(route(msg, 0x7a, 0, false, 0x79, 0x7a, false), For::Figures);
+            assert_eq!(route(msg, 0x7a, 0, true, 0x79, 0x7a, true), For::Menu);
+            assert_eq!(route(msg, 0x7a, 0, true, 0x79, 0x78, false), For::Menu);
+            assert_eq!(route(msg, 0x7a, 0, false, 0x79, 0x78, false), For::Windows);
+        }
+    }
+
+    #[test]
+    fn the_top_notice_and_figures_never_overlap() {
+        assert_eq!(below_notice([4, 1], Some((0, 1))), None);
+        for picture in [[320, 180], [1080, 1920], [1920, 1080], [3440, 1440]] {
+            for position in 0..=5 {
+                for scale in [0.5, 1.0, 2.5] {
+                    let (room, top) = below_notice(picture, Some((7, 60))).unwrap();
+                    let page = [19.0, 28.0];
+                    let em = fit(room, page, scale);
+                    let size = page.map(|n| (n * em).ceil() as u32);
+                    let [x, y] = Place::Figures(position).at(room, size, em.round() as u32);
+                    assert!(y + top >= 67 && y + top + size[1] <= picture[1]);
+                    assert!(x + size[0] <= picture[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_positions_keep_the_edges_and_centers_at_every_size() {
+        let picture = [101, 81];
+        let panel = [30, 20];
+        let expected = [[5, 5], [66, 5], [5, 56], [66, 56], [35, 5], [35, 56]];
+        for (position, at) in expected.into_iter().enumerate() {
+            let place = Place::Panel(position as u8);
+            assert_eq!(place.at(picture, panel, 5), at);
+            for output in [[1, 1], [160, 90], [1280, 720], [3840, 2160]] {
+                for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5] {
+                    let page = [24.0, 40.0];
+                    let em = fit(output, page, scale);
+                    let size = page.map(|n| (n * em).ceil() as u32);
+                    let origin = place.at(output, size, em.round() as u32);
+                    assert!((0..2).all(|i| origin[i] + size[i] <= output[i]));
+                }
+            }
+        }
+        assert_eq!(Place::Middle.at(picture, panel, 5), [35, 30]);
+    }
+
+    #[test]
+    fn menu_key_routes_releases_and_keeps_alt_f4_available() {
+        for menu in [0x70u8, 0x71, 0x72, 0x73, 0x79] {
+            for open in [false, true] {
+                for down in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+                    assert_eq!(route(down, menu.into(), 0, open, menu, 0x78, false), For::Opening);
+                }
+                for up in [WM_KEYUP, WM_SYSKEYUP] {
+                    assert_eq!(route(up, menu.into(), 1 << 30, open, menu, 0x78, false), For::Nobody);
+                }
+                assert_eq!(route(WM_SYSKEYDOWN, 0x73, 1 << 29, open, menu, 0x78, false), For::Windows);
+            }
+            if menu != 0x79 {
+                assert_eq!(route(WM_SYSKEYDOWN, 0x79, 0, false, menu, 0x78, false), For::Windows);
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_key_respects_windows_navigation_capture_and_off() {
+        let route = |message, key, flags, open, panel, capture| super::route(message, key, flags, open, 0x79, panel, capture);
+        let route_key = |key, open, capture| route(WM_KEYDOWN, key as usize, 0, open, key, capture);
+        for vk in [0x21, 0x22, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x91] {
+            assert_eq!(route_key(vk, false, false), For::Figures);
+            assert_eq!(route_key(vk, true, true), For::Menu);
+        }
+        for vk in [0x21, 0x22] {
+            assert_eq!(route_key(vk, true, false), For::Menu);
+        }
+        assert_eq!(route(WM_SYSKEYDOWN, 0x73, 1 << 29, true, 0x73, false), For::Windows);
+        assert_eq!(route(WM_KEYDOWN, 0x78, 0, false, 0, false), For::Windows);
+        assert_eq!(route(WM_KEYDOWN, 0x78, 0, false, 0x70, false), For::Windows);
+        assert_eq!(route(WM_SYSKEYDOWN, 0x79, 0, false, 0, false), For::Opening);
+        assert_eq!(route(WM_CHAR, 0x70, 0, false, 0x70, false), For::Windows);
+        assert_eq!(route_key(0x2c, false, false), For::Nobody);
+        // Rebind must still be listening at release, even when there was a down.
+        for (down, up) in [(WM_KEYDOWN, WM_KEYUP), (WM_SYSKEYDOWN, WM_SYSKEYUP)] {
+            assert_eq!(route(down, 0x2c, 0, true, 0x2c, true), For::Nobody);
+            assert_eq!(route(up, 0x2c, 1 << 30, true, 0x2c, true), For::Menu);
+        }
+        assert_eq!(route(WM_KEYUP, 0x2c, 1 << 30, false, 0x2c, false), For::Figures);
+    }
+
+    #[test]
     fn a_custom_texture_bias_shows_its_value_and_can_turn_back_to_default() {
         let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "texture_bias").unwrap();
-        let shown = settings::Shown { def, usual: "off".into(), pick: None, custom: Some("-0.35".into()), fixed: None };
+        let shown = settings::Shown { def, usual: "off".into(), pick: None, custom: Some(("-0.35".into(), 0)), fixed: None, unavailable: None };
         let bias = item(&shown);
         let Is::One { of, at } = &bias.is else { panic!("the file's offset is editable") };
         assert_eq!(of[*at], "-0.35");

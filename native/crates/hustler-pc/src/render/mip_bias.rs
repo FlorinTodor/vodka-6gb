@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Extra bias for dynamic samplers (texture_bias, LARP_MIP_BIAS). Automatic
 //! modes fill in the upscaler bias only where the title did not supply it.
 //! A number shifts even a material sampler that already took word 12.

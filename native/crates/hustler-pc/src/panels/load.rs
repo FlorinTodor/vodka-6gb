@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 //! What the game costs the PC: how busy its processor and its graphics card are, and the memory of both.
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,27 @@ impl Load {
         figures.card = render::card_busy();
         figures.card_memory = render::card_memory_used();
         figures.waiting = render::pipelines_waiting();
+    }
+}
+
+/// The same available commit headroom as main. Free physical RAM alone
+/// says nothing about how much Windows can still commit.
+pub(super) fn sample(fps: f32, need_busy: bool) -> super::advisor::Sample {
+    // SAFETY: the structure is initialized and sized before the system fills it.
+    let commit = unsafe {
+        let mut all: MEMORYSTATUSEX = std::mem::zeroed();
+        all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&mut all) != 0).then_some(all.ullAvailPageFile)
+    };
+    let local = render::card_memory_used();
+    super::advisor::Sample {
+        fps, commit, local,
+        shared: render::shared_memory_used(),
+        short: local.is_some_and(render::memory_short),
+        cap: render::frame_cap(),
+        busy: need_busy.then(render::card_busy).flatten(),
+        waiting: render::pipelines_waiting(),
+        world: render::frames::world_drawn(),
     }
 }
 

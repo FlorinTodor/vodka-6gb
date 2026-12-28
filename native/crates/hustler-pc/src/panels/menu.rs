@@ -1,8 +1,17 @@
+// VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Preview native menu and overlay appearance changes.
+// VODKA Continued, 2026-12-27. Clear only the failed overlay save on a successful retry.
+// VODKA Continued, 2026-12-26. Keep the selected multiplier separate from DLSS-G output.
+// VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
 //! The player's settings on a panel: where the choice stands, what a key does to it, and how it looks. What comes of a change is not done here:
 //! every key is answered with what is to be done ([`Act`]).
 use std::time::{Duration, Instant};
 
 use super::page::*;
+use crate::render::streamline::Generation;
 
 /// How many lines there are for settings; with more of them the page moves along.
 const LINES: usize = 14;
@@ -13,12 +22,17 @@ const RESTS: Duration = Duration::from_millis(450);
 pub(super) enum Is {
     /// One of several, and which. The first is what it is if the player says nothing.
     One { of: Vec<String>, at: usize },
+    /// A file value between two choices. The first turn selects its lower or upper neighbour.
+    Custom { of: Vec<String>, value: String, next: usize },
     /// A key, or a button of the mouse.
     Key(String),
+    Pad { seat: Option<usize>, button: usize, value: String, hint: &'static str },
     /// It does something when it is told to.
     Does,
     /// An environment variable says it.
     Fixed { value: String, by: &'static str },
+    /// A status row, without actions or a save path.
+    Unavailable(&'static str),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -58,6 +72,7 @@ pub(super) enum Act {
     Set { key: &'static str, to: usize },
     /// A control gets a key; none: it has none any more.
     Bind { key: &'static str, to: Option<u8> },
+    Pad { key: &'static str, seat: Option<usize>, button: usize, at: usize },
     /// An [`Is::Does`] was told to.
     Told(&'static str),
     /// The next key is for a control, whatever it is; or not any more.
@@ -68,6 +83,20 @@ pub(super) enum Act {
 const ESCAPE: u8 = 0x1b;
 const DELETE: u8 = 0x2e;
 
+enum Notice {
+    Good,
+    Warning,
+    Failed(&'static str),
+}
+
+struct Capture {
+    key: &'static str,
+    seat: Option<usize>,
+    button: usize,
+    deadline: Instant,
+    ignored: Option<u16>,
+}
+
 pub(super) struct Menu {
     leaves: Vec<Leaf>,
     leaf: usize,
@@ -76,14 +105,17 @@ pub(super) struct Menu {
     /// The item the player is at has got another value, and nobody knows of it yet: since when.
     changed: Option<Instant>,
     listening: bool,
+    capture: Option<Capture>,
     /// What there is to say of the last change, and whether it went wrong.
-    said: Option<(String, bool)>,
+    said: Option<(String, Notice)>,
+    generation: Option<Generation>,
+    next_generation: Option<Instant>,
 }
 
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = vec![(0, 0); leaves.len()];
-        Menu { leaves, leaf: 0, places, changed: None, listening: false, said: None }
+        Menu { leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, generation: None, next_generation: None }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -97,21 +129,61 @@ impl Menu {
         self.changed = None;
     }
 
+    /// A connected pad can switch from short to full reports. Rebuild the
+    /// controller page on that transition, never over a pending choice.
+    pub(super) fn connection_changed(&self, key: &str, status: impl FnOnce() -> Option<&'static str>) -> bool {
+        if self.changed.is_some() {
+            return false;
+        }
+        let Some(row) = self.leaves.get(self.leaf).and_then(|leaf| leaf.items.iter().find(|i| i.key == key)) else {
+            return false;
+        };
+        let shown = match row.is {
+            Is::Unavailable(reason) => Some(reason),
+            _ => None,
+        };
+        status() != shown
+    }
+
+    /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.
+    pub(super) fn refresh_generation(&mut self, now: Instant, read: impl FnOnce() -> Option<Generation>) -> bool {
+        if !self.item().is_some_and(|i| i.key == "frame_generation" && !matches!(i.is, Is::Unavailable(_))) {
+            self.next_generation = None;
+            return self.generation.take().is_some();
+        }
+        if self.next_generation.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_generation = Some(now + Duration::from_millis(250));
+        let Some(state) = read() else { return false };
+        self.generation.replace(state) != Some(state)
+    }
+
     /// How it went with a change.
-    pub(super) fn went(&mut self, key: &str, how: Result<(), String>) {
+    pub(super) fn went(&mut self, key: &'static str, how: Result<(), String>) {
         let label = self.leaves.iter().flat_map(|leaf| &leaf.items).find(|item| item.key == key).map_or("", |item| item.label);
         let here = self.item().filter(|item| item.key == key).map(|item| item.when.unwrap_or_default());
         self.said = match (how, here) {
-            (Err(why), _) => Some((format!("{label}: {why}"), true)),
-            (Ok(()), Some(when)) => Some((format!("Kept. {when}").trim_end().to_owned(), false)),
+            (Err(why), _) => Some((format!("{label}: {why}"), Notice::Failed(key))),
+            (Ok(()), Some(when)) => Some((format!("Kept. {when}").trim_end().to_owned(), Notice::Good)),
             // (The player has gone on already.)
             (Ok(()), None) => return,
         };
     }
 
+    /// The shortcut works on any row. A successful retry clears its own
+    /// warning only. A temporary mode change need not have written anything.
+    pub(super) fn cycled(&mut self, result: Result<(), String>) {
+        match result {
+            Err(why) => self.went("perf_overlay", Err(why)),
+            Ok(()) if matches!(self.said, Some((_, Notice::Failed("perf_overlay")))) => self.said = None,
+            Ok(()) => {}
+        }
+    }
+
     /// Something is wrong that the player should know of.
     pub(super) fn tells(&mut self, wrong: String) {
-        self.said = Some((wrong, true));
+        self.said = Some((wrong, Notice::Warning));
     }
 
     /// The next key is for a control.
@@ -119,9 +191,52 @@ impl Menu {
         self.listening
     }
 
+    pub(super) fn resetting(&mut self) -> Option<Act> {
+        let item = self.item()?;
+        let Is::Pad { seat, button, .. } = item.is else { return None };
+        Some(Act::Pad { key: item.key, seat, button, at: button })
+    }
+
+    pub(super) fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Ignore the confirming press and anything already down when it lifts.
+    /// The next button counts, including B. Escape and timeout never save.
+    pub(super) fn capture(&mut self, held: u16, cancel: bool, now: Instant) -> Option<Act> {
+        let c = self.capture.as_mut()?;
+        if cancel || now >= c.deadline {
+            self.capture = None;
+            self.said = Some(("Rebind cancelled.".into(), Notice::Good));
+            return None;
+        }
+        let Some(ignored) = &mut c.ignored else {
+            if held & 1 == 0 {
+                c.ignored = Some(held);
+            }
+            return None;
+        };
+        *ignored &= held;
+        let fresh = held & !*ignored;
+        if fresh == 0 {
+            return None;
+        }
+        let capture = self.capture.take()?;
+        Some(Act::Pad {
+            key: capture.key, seat: capture.seat, button: capture.button, at: fresh.trailing_zeros() as usize,
+        })
+    }
+
     fn item(&mut self) -> Option<&mut Item> {
         let at = self.places.get(self.leaf)?.0;
         self.leaves.get_mut(self.leaf)?.items.get_mut(at)
+    }
+
+    /// Drawing can preview a choice while an arrow is held. Only settle writes it.
+    pub(super) fn preview(&mut self) -> Option<(&'static str, Option<usize>)> {
+        self.changed?;
+        let item = self.item()?;
+        if let Is::One { at, .. } = item.is { Some((item.key, at.checked_sub(1))) } else { None }
     }
 
     /// The value that nobody knows of yet, if it has stood long enough.
@@ -167,10 +282,22 @@ impl Menu {
         let item = self.item()?;
         let key = item.key;
         match &mut item.is {
+            Is::Custom { of, next, .. } => {
+                let at = if what == Do::Left { *next - 1 } else { *next };
+                item.is = Is::One { of: std::mem::take(of), at };
+                self.changed = Some(now);
+                None
+            }
             Is::One { of, at } => {
                 let n = of.len().max(1);
                 *at = (*at + if what == Do::Left { n - 1 } else { 1 }) % n;
                 self.changed = Some(now);
+                None
+            }
+            Is::Pad { seat, button, .. } if what == Do::Enter => {
+                self.capture = Some(Capture {
+                    key, seat: *seat, button: *button, deadline: now + Duration::from_secs(5), ignored: None,
+                });
                 None
             }
             Is::Key(_) if what == Do::Enter => {
@@ -180,10 +307,10 @@ impl Menu {
             Is::Does if what == Do::Enter => Some(Act::Told(key)),
             Is::Fixed { by, .. } => {
                 let said = format!("{by} in the environment says it; it is not changed here.");
-                self.said = Some((said, true));
+                self.said = Some((said, Notice::Warning));
                 None
             }
-            Is::Key(_) | Is::Does => None,
+            Is::Pad { .. } | Is::Key(_) | Is::Does | Is::Unavailable(_) => None,
         }
     }
 
@@ -192,7 +319,7 @@ impl Menu {
         self.listening = false;
         let mut acts = vec![Act::Listen(false)];
         match (self.item().map(|item| item.key), vk) {
-            (_, ESCAPE) => self.said = Some(("It stays as it was.".into(), false)),
+            (_, ESCAPE) => self.said = Some(("It stays as it was.".into(), Notice::Good)),
             (Some(key), DELETE) => acts.push(Act::Bind { key, to: None }),
             (Some(key), vk) => acts.push(Act::Bind { key, to: Some(vk) }),
             (None, _) => {}
@@ -236,16 +363,19 @@ impl Menu {
             let label = How::of(if this { TEXT } else { QUIET });
             p.words([MARGIN, y], [24.0, HIGH], item.label, if this { label.bold() } else { label });
             let (value, colour) = match &item.is {
+                _ if this && self.capturing() => ("Press a pad button".into(), WARN),
                 _ if this && self.listening => ("press a key or a mouse button".into(), WARN),
                 // (What nobody chose stands back.)
                 Is::One { of, at } => (of.get(*at).cloned().unwrap_or_default(), if *at == 0 { QUIET } else { VALUE }),
-                Is::Key(key) => (key.clone(), VALUE),
+                Is::Custom { value, .. } => (value.clone(), VALUE),
+                Is::Pad { value: key, .. } | Is::Key(key) => (key.clone(), VALUE),
                 Is::Does => ("Enter".into(), QUIET),
                 Is::Fixed { value, .. } => (value.clone(), QUIET),
+                Is::Unavailable(reason) => (reason.to_string(), WARN),
             };
             let room = ([25.6, y], [INSIDE - 24.4 - 1.5, HIGH]);
             p.words(room.0, room.1, value, How::of(if this && colour == QUIET { TEXT } else { colour }).at(Side::Right));
-            if this && matches!(item.is, Is::One { .. }) {
+            if this && matches!(item.is, Is::One { .. } | Is::Custom { .. }) {
                 p.words([24.2, y], [1.2, HIGH], "\u{2039}", How::of(ACCENT).em(1.3).bold());
                 p.words([WIDTH - MARGIN - 1.2, y], [1.2, HIGH], "\u{203a}", How::of(ACCENT).em(1.3).bold().at(Side::Right));
             }
@@ -262,18 +392,32 @@ impl Menu {
         p.more(0.35);
         let y = p.more(2.9);
         let item = items.get(at);
-        p.words([MARGIN, y], [INSIDE, 2.9], item.map_or("", |i| &i.about), How::of(TEXT).wrap());
+        let about = match item {
+            Some(Item { is: Is::Pad { hint, .. }, .. }) if self.capturing() => *hint,
+            _ => item.map_or("", |i| i.about.as_str()),
+        };
+        p.words([MARGIN, y], [INSIDE, 2.9], about, How::of(TEXT).wrap());
         let y = p.more(1.5);
         let when = || item.and_then(|i| i.when).map(|when| (when.to_owned(), QUIET));
-        let said = self.said.as_ref().map(|(text, wrong)| (text.clone(), if *wrong { BAD } else { GOOD }));
-        if let Some((text, colour)) = said.or_else(when) {
+        let wrong = matches!(self.said, Some((_, Notice::Warning | Notice::Failed(_))));
+        let said = self.said.as_ref().map(|(text, _)| (text.clone(), if wrong { BAD } else { GOOD }));
+        if let Some(g) = self.generation.filter(|_| !wrong) {
+            let rate = |n: u32| if n == 0 { "--".to_string() } else { format!("{n}x") };
+            let accepted = if g.accepted == 0 { "Off".to_string() } else { rate(g.accepted) };
+            let kept = if said.is_some() { "Kept.   " } else { "" };
+            let line = format!("{kept}DLSS-G   Driver max {}   Accepted {accepted}   Last shown {}", rate(g.limit), rate(g.shown));
+            p.words([MARGIN, y], [INSIDE, 1.5], line, How::of(QUIET).em(0.9));
+        } else if let Some((text, colour)) = said.or_else(when) {
             p.words([MARGIN, y], [INSIDE, 1.5], text, How::of(colour));
         }
         p.more(0.3);
         let y = p.more(2.0);
         p.fill([0.0, y], [WIDTH, 2.0], HEAD);
         let keys = match item.map(|i| &i.is) {
+            _ if self.capturing() => "Press a controller button within 5 seconds      Esc  cancel",
+            Some(Is::Pad { .. }) => "Enter / A  change      Delete  reset      Tab  next page      Esc  close",
             _ if self.listening => "Esc  as it was      Delete  no key",
+            Some(Is::Unavailable(_) | Is::Fixed { .. }) => "Up/Down  move      Tab  next page      Esc  close",
             Some(Is::Key(_)) => "Up/Down  move      Enter  another key      Tab  next page      Esc  close",
             Some(Is::Does) => "Up/Down  move      Enter  do it      Tab  next page      Esc  close",
             _ => "Up/Down  move      Left/Right  change      Tab  next page      Esc  close",
@@ -302,6 +446,79 @@ mod tests {
         let keys = vec![item("Jump", Is::Key("Space".into())), item("back", Is::Does), item("set", Is::Fixed { value: "on".into(), by: "LARP_SET" })];
         let many: Vec<Item> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"].into_iter().map(|k| one(k, 3)).collect();
         Menu::new(vec![Leaf { name: "Picture", items: many }, Leaf { name: "Keys", items: keys }])
+    }
+
+    #[test]
+    fn edge_rows_follow_full_reports_without_discarding_a_pending_edit() {
+        let t = Instant::now();
+        let key = "controller_edge_left_fn";
+        let page = |row| vec![Leaf { name: "Controller", items: vec![row] }];
+        let mut m = Menu::new(page(item(key, Is::Unavailable("No Edge report"))));
+        assert!(!m.connection_changed(key, || Some("No Edge report")));
+        assert!(m.act(Do::Right, t).is_empty());
+        assert_eq!(m.settle(), None);
+        assert!(m.connection_changed(key, || None));
+        m.renew(page(one(key, 18)));
+        assert!(!m.connection_changed(key, || None));
+        m.act(Do::Right, t);
+        assert!(!m.connection_changed(key, || Some("No Edge report")));
+        assert_eq!(m.due(t + RESTS), Some(Act::Set { key, to: 1 }));
+        assert!(m.connection_changed(key, || Some("No Edge report")));
+        assert!(!menu().connection_changed(key, || panic!("unrelated page")));
+    }
+
+    #[test]
+    fn generation_refresh_preserves_a_pending_choice_and_save_errors() {
+        let now = Instant::now();
+        let choices = ["default", "off", "2x", "3x", "4x"].map(String::from).to_vec();
+        let row = item("frame_generation", Is::One { of: choices, at: 3 });
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![row, one("other", 2)] }]);
+        let has = |m: &Menu, text: &str| m.page().marks.iter().any(|mark| matches!(mark, Mark::Words { text: t, .. } if t.contains(text)));
+        let low = Generation { limit: 2, accepted: 2, shown: 1 };
+        assert!(menu.refresh_generation(now, || Some(low)));
+        assert!(has(&menu, "Driver max 2x   Accepted 2x   Last shown 1x"));
+        assert!(menu.act(Do::Right, now).is_empty());
+        assert!(!menu.refresh_generation(now, || panic!("polled too soon")));
+        let later = now + Duration::from_millis(250);
+        assert!(menu.refresh_generation(later, || Some(Generation { limit: 4, ..low })));
+        assert!(has(&menu, "4x") && has(&menu, "Driver max 4x   Accepted 2x"));
+        assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "frame_generation", to: 4 }));
+        menu.went("frame_generation", Ok(()));
+        assert!(has(&menu, "Kept.   DLSS-G"));
+        menu.went("frame_generation", Err("read only".into()));
+        assert!(has(&menu, "read only") && !has(&menu, "Driver max"));
+        menu.act(Do::Down, later);
+        menu.refresh_generation(later, || panic!("unrelated row"));
+        assert!(!has(&menu, "Driver max"));
+    }
+
+    #[test]
+    fn unavailable_settings_have_no_change_prompt_or_save_action() {
+        let now = Instant::now();
+        let status = item("Frame generation", Is::Unavailable("Unsupported"));
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![status, one("Scale", 3)] }]);
+        let page = menu.page();
+        assert!(page.text().contains(&"Unsupported"));
+        assert!(!page.text().iter().any(|s| s.contains("change") || *s == "‹" || *s == "›"));
+        for action in [Do::Left, Do::Right, Do::Enter] {
+            assert!(menu.act(action, now).is_empty());
+            assert_eq!(menu.due(now + RESTS), None);
+        }
+        assert!(menu.act(Do::Down, now).is_empty());
+        assert!(menu.act(Do::Right, now).is_empty());
+        assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "Scale", to: 1 }));
+    }
+
+    #[test]
+    fn a_custom_value_can_be_changed_in_either_direction() {
+        for (turn, to) in [(Do::Left, 1), (Do::Right, 2)] {
+            let mut m = menu();
+            let of = vec!["default".into(), "30%".into(), "40%".into()];
+            m.item().unwrap().is = Is::Custom { of, value: "35%".into(), next: 2 };
+            assert!(m.page().text().contains(&"35%"));
+            m.act(turn, Instant::now());
+            assert_eq!(m.settle(), Some(Act::Set { key: "a", to }));
+        }
     }
 
     #[test]
@@ -359,6 +576,31 @@ mod tests {
     }
 
     #[test]
+    fn pad_capture_waits_for_confirm_and_ignores_holds_then_accepts_cancel_button() {
+        let row = item("Jump", Is::Pad { seat: Some(0), button: 2, value: "Square".into(), hint: "Capture help" });
+        let mut m = Menu::new(vec![Leaf { name: "Controller", items: vec![row] }]);
+        let t = Instant::now();
+        let bind = |at| Act::Pad { key: "Jump", seat: Some(0), button: 2, at };
+        assert_eq!(m.resetting(), Some(bind(2)));
+        assert!(m.act(Do::Enter, t).is_empty());
+        let hint = "Capture help";
+        assert!(m.page().text().contains(&hint));
+        for held in [1, 5, 4, 4] {
+            assert_eq!(m.capture(held, false, t), None);
+            assert!(m.capturing());
+        }
+        assert_eq!(m.capture(6, false, t), Some(bind(1)));
+        assert!(!m.page().text().contains(&hint));
+        assert!(!m.capturing());
+        for (cancel, time) in [(true, t), (false, t + Duration::from_secs(5))] {
+            m.act(Do::Enter, t);
+            assert_eq!(m.capture(0, false, t), None);
+            assert_eq!(m.capture(1, cancel, time), None);
+            assert!(!m.capturing());
+        }
+    }
+
+    #[test]
     fn a_control_gets_the_next_key() {
         let (mut m, t) = (menu(), Instant::now());
         m.act(Do::LeafAfter, t);
@@ -382,6 +624,37 @@ mod tests {
         assert_eq!(m.act(Do::Left, t), []);
         m.act(Do::LeafAfter, t);
         assert_eq!(m.item().unwrap().key, "a");
+    }
+
+    #[test]
+    fn preview_does_not_commit_a_held_setting_or_lose_default() {
+        let mut m = Menu::new(vec![Leaf { name: "Picture", items: vec![one("panel_position", 7)] }]);
+        let now = Instant::now();
+        assert!(m.preview().is_none());
+        assert!(m.act(Do::Left, now).is_empty());
+        assert_eq!(m.preview(), Some(("panel_position", Some(5))));
+        assert!(m.act(Do::Right, now).is_empty());
+        assert_eq!(m.preview(), Some(("panel_position", None)));
+        assert_eq!(m.due(now + RESTS), Some(Act::Set { key: "panel_position", to: 0 }));
+        assert!(m.preview().is_none());
+    }
+
+    #[test]
+    fn overlay_retry_clears_its_warning_even_on_another_row() {
+        let rows = || vec![Leaf { name: "Picture", items: vec![one("scale", 3), one("perf_overlay", 4)] }];
+        let mut m = Menu::new(rows());
+        m.cycled(Err("read only".into()));
+        assert!(m.page().text().contains(&"perf_overlay: read only"));
+        m.renew(rows());
+        m.cycled(Ok(()));
+        assert!(m.said.is_none());
+        m.went("scale", Err("disk full".into()));
+        m.cycled(Ok(()));
+        assert!(m.page().text().contains(&"scale: disk full"));
+        m.act(Do::Down, Instant::now());
+        m.went("perf_overlay", Err("writer busy".into()));
+        m.cycled(Ok(()));
+        assert!(m.said.is_none());
     }
 
     #[test]

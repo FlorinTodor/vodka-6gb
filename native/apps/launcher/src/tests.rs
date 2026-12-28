@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Verify explicit key binding selection.
+// VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
+// VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
+// VODKA Continued, 2026-12-27. Verify the final game status across supervised restarts.
+// VODKA Continued, 2026-12-27. Test saved settings and explicit overrides.
+// VODKA Continued, 2026-12-27. Check cache controls and inherited environment isolation.
+// VODKA Continued, 2026-12-27. Check memory overrides and isolation.
+// VODKA Continued, 2026-12-26. Opt in to GPU crash diagnostics for one launch.
+// VODKA Continued, 2026-12-26. Adapted ClemEsBot1's drive path fix for the runtime alone.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/29fe57ff60d60de6b1627ae02db7b678573e9566
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
+// VODKA Continued, 2026-12-26. Test per-generation NVIDIA selection.
 use super::*;
 
 struct Folder(PathBuf);
@@ -29,6 +40,64 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn desktop_stop_is_one_play_only() {
+    let dir = Folder::new("desktop");
+    let flag = "--desktop-stop";
+    let id = "0123456789abcdef0123456789abcdef";
+    for action in ["plan", "prepare"] {
+        assert!(dir.session(action, &[flag, id]).is_err());
+    }
+    for options in [
+        &[flag][..],
+        &[flag, "bad"],
+        &[flag, "z123456789abcdef0123456789abcdef"],
+        &[flag, id, flag, id],
+    ] {
+        assert!(dir.session("play", options).is_err());
+    }
+    let key = OsStr::new("VODKA_NATIVE_DESKTOP_STOP");
+    let event = |args: &[&str], check| {
+        dir.session("play", args)
+            .unwrap()
+            .runtime(&dir.0, check)
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    assert!(isolated(key));
+    assert_eq!(event(&[], false), None);
+    assert_eq!(event(&[flag, id], true), None);
+    assert_eq!(event(&[flag, id], false), Some(id.into()));
+}
+
+#[test]
+fn play_stages_late_ray_reconstruction_only_when_missing() {
+    for hosted in [false, true] {
+        let folder = Folder::new("rr");
+        let mut session = folder.session("play", &["--nvidia"]).unwrap();
+        session.hosted = hosted;
+        session.bin = folder.0.join("install/native");
+        let sdk = if hosted { folder.0.join("install") } else { session.root.join("sdk") };
+        let dir = session.root.join("generation");
+        let dll = "dlss/nvngx_dlssd.dll";
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        fs::create_dir_all(sdk.join("dlss")).unwrap();
+        fs::write(sdk.join(dll), b"fixture").unwrap();
+        let cmd = session.ray_reconstruction_stage(&dir).unwrap();
+        assert_eq!(cmd.get_program(), session.bin.join("shadermaker.exe"));
+        assert!(cmd.get_args().eq([
+            OsStr::new("stage"), sdk.as_os_str(), dir.as_os_str(), OsStr::new("dlss-rr")
+        ]));
+        session.nvidia = false;
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
+        session.nvidia = true;
+        fs::create_dir_all(dir.join("dlss")).unwrap();
+        fs::write(dir.join(dll), b"staged").unwrap();
+        assert!(session.ray_reconstruction_stage(&dir).is_none());
     }
 }
 
@@ -76,12 +145,12 @@ fn warmup_learned_is_explicit_and_only_for_play() {
 fn preview_does_not_write_and_uses_the_same_play_arguments() {
     let dir = Folder::new("preview");
     let args = ["--resolution", "1920x1080", "--nvidia"];
-    let mut plan = dir.session("plan", &args).unwrap();
-    assert!(plan.execute().is_err());
+    assert!(dir.session("plan", &args).unwrap().execute().is_err());
     for file in TOOLS.into_iter().chain([PROGRAM, "shaders.rpf"]) {
         fs::write(dir.0.join(file), b"fixture").unwrap();
     }
-    plan.execute().unwrap();
+    dir.session("plan", &args).unwrap().execute().unwrap();
+    let plan = dir.session("plan", &args).unwrap();
     assert!(!plan.root.exists());
     let play = dir.session("play", &args).unwrap();
     let a = plan.runtime(&dir.0, false);
@@ -125,17 +194,20 @@ fn interrupted_update_and_stale_or_partial_generations() {
         fs::write(generation.join(name), b"test").unwrap();
     }
     let digest = output_hash(&generation).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
-    publish(&dir.0, id, "a", &digest).unwrap();
+    let selected = |key: &str| -> Result<PathBuf> {
+        Generation::read(&dir.0)?.ok_or("missing")?.selected(key)
+    };
+    assert!(selected("a").is_err());
+    publish(&dir.0, id, "a", &digest, false).unwrap();
     fs::write(dir.0.join("current.new"), "interrupted").unwrap();
-    assert_eq!(selected(&dir.0, "a").unwrap(), generation);
-    assert!(selected(&dir.0, "b").is_err());
+    assert_eq!(selected("a").unwrap(), generation);
+    assert!(selected("b").is_err());
     fs::write(generation.join("render.pack"), b"same").unwrap();
-    assert!(selected(&dir.0, "a").is_err());
+    assert!(selected("a").is_err());
     fs::remove_file(generation.join("render.pack")).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
-    publish(&dir.0, "../../outside", "a", &digest).unwrap();
-    assert!(selected(&dir.0, "a").is_err());
+    assert!(selected("a").is_err());
+    publish(&dir.0, "../../outside", "a", &digest, false).unwrap();
+    assert!(selected("a").is_err());
 }
 
 #[test]
@@ -167,32 +239,629 @@ fn persistent_driver_changes_need_separate_play_consent() {
 }
 
 #[test]
-fn the_game_folder_is_named_the_usual_way() {
-    let plain = |path: &str| super::plain(PathBuf::from(path));
-    assert_eq!(plain(r"\\?\C:\Games\The title"), Path::new(r"C:\Games\The title"));
-    assert_eq!(plain(r"\\?\d:\"), Path::new(r"d:\"));
-    for other in [r"C:\Games", r"\\server\games", r"\\?\UNC\server\games", r"\\?\Volume{1}\games", "/games", ""] {
-        assert_eq!(plain(other), Path::new(other));
+fn nvidia_choice_belongs_to_a_successful_preparation() {
+    let dir = Folder::new("nvidia");
+    let id = "0123456789abcdef0123456789abcdef";
+    let read = || Generation::read(&dir.0);
+    assert!(read().unwrap().is_none());
+    for enabled in [false, true, false] {
+        publish(&dir.0, id, "key", "output", enabled).unwrap();
+        assert_eq!(read().unwrap().unwrap().nvidia, enabled);
+    }
+    for extra in ["unknown", "nvidia\nextra", "nvidia\n\n", "nvidia ", ""] {
+        fs::write(
+            dir.0.join("current"),
+            format!("{id}\nkey\noutput\n{extra}\n"),
+        )
+        .unwrap();
+        assert!(read().is_err());
     }
 }
 
 #[test]
+fn skipping_nvidia_cannot_enable_driver_changes() {
+    let dir = Folder::new("skip");
+    let skip = "--no-nvidia";
+    assert!(dir.session("prepare", &[skip]).is_err());
+    for action in ["plan", "play"] {
+        assert!(dir.session(action, &[skip]).is_ok());
+        for other in [skip, "--nvidia", "--allow-nvidia-profile"] {
+            assert!(dir.session(action, &[skip, other]).is_err());
+            assert!(dir.session(action, &[other, skip]).is_err());
+        }
+    }
+}
+
+#[test]
+fn only_equivalent_drive_paths_lose_the_verbatim_prefix() {
+    for plain in [r"C:\Games\The title", r"d:\", r"E:\A & B\Été"] {
+        let full = PathBuf::from(format!(r"\\?\{plain}"));
+        let got = runtime_game_dir(&full, |p| {
+            assert_eq!(p.as_os_str(), plain);
+            Ok(full.clone())
+        });
+        assert_eq!(got.as_os_str(), plain);
+        let different = runtime_game_dir(&full, |_| Ok(PathBuf::from(r"\\?\C:\Other")));
+        assert_eq!(different, full);
+        let missing = runtime_game_dir(&full, |_| Err(io::ErrorKind::NotFound.into()));
+        assert_eq!(missing, full);
+    }
+}
+
+#[test]
+fn other_namespaces_and_extended_paths_stay_intact() {
+    let long = format!(r"\\?\D:\{}\{}", "a".repeat(128), "b".repeat(128));
+    for path in [
+        r"C:\Games",
+        r"\\server\share",
+        r"\\?\UNC\server\share",
+        r"\\?\Volume{1}\Games",
+        r"\\.\device",
+        r"\\?\C:relative",
+        r"\\?\1:\Games",
+        "/games",
+        "",
+        &long,
+    ] {
+        let got = runtime_game_dir(Path::new(path), |_| panic!("unexpected lookup"));
+        assert_eq!(got.as_os_str(), path);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn runtime_gets_the_ordinary_game_drive_for_validation_and_play() {
+    let dir = Folder::new("game path");
+    let full = fs::canonicalize(&dir.0).unwrap();
+    // The temp folder itself can be a junction or live on a network share.
+    let expected = match full.components().next() {
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+                && full.to_str().unwrap().encode_utf16().count() < 264 =>
+        {
+            OsStr::new(&full.to_str().unwrap()[4..])
+        }
+        _ => full.as_os_str(),
+    };
+    for (action, check) in [("plan", false), ("prepare", true), ("play", false)] {
+        let session = dir.session(action, &[]).unwrap();
+        let cmd = session.runtime(&dir.0, check);
+        let env: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(env[OsStr::new("LARP_GAME_DIR")], Some(expected));
+        assert_eq!(session.game, full);
+    }
+}
+
+#[test]
+fn shared_bindings_are_explicit_and_only_for_standalone_play() {
+    let dir = Folder::new("shared controls");
+    let ini = dir.0.join("Key 設定.INI");
+    let path = ini.to_str().unwrap();
+    let invalid = dir.0.join("profile.txt");
+    fs::write(&invalid, "MoveUp = W").unwrap();
+    fs::write(&ini, "MoveUp = Z").unwrap();
+    let selected = |cmd: Command| {
+        cmd.get_envs()
+            .find(|(key, _)| *key == "LARP_MNK_BINDINGS")
+            .and_then(|(_, value)| value.map(PathBuf::from))
+    };
+    for action in ["plan", "play"] {
+        let session = dir.session(action, &["--bindings", path]).unwrap();
+        assert_eq!(selected(session.runtime(&dir.0, false)), Some(ini.clone()));
+        assert_eq!(selected(session.runtime(&dir.0, true)), None);
+        assert_eq!(selected(session.tool("shadermaker.exe")), None);
+        assert_eq!(
+            selected(dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            None
+        );
+        for bad in [
+            &["--bindings"][..],
+            &["--bindings", "relative.ini"],
+            &["--bindings", invalid.to_str().unwrap()],
+            &["--bindings", path, "--bindings", path],
+            &["--bindings", path, "--controller-only=xbox"],
+            &["--controller-only", "--bindings", path],
+            &["--hosted", "--bindings", path],
+            &["--bindings", path, "--hosted"],
+        ] {
+            assert!(dir.session(action, bad).is_err(), "{bad:?}");
+        }
+    }
+    assert!(dir.session("prepare", &["--bindings", path]).is_err());
+    assert_eq!(fs::read_to_string(&ini).unwrap(), "MoveUp = Z");
+    fs::remove_file(&ini).unwrap();
+    assert!(dir.session("play", &["--bindings", path]).is_err());
+    fs::create_dir(&ini).unwrap();
+    assert!(dir.session("play", &["--bindings", path]).is_err());
+}
+
+#[test]
+fn controller_only_is_explicit_and_only_for_play() {
+    let dir = Folder::new("controller-only");
+    let input = |cmd: Command| {
+        ["VODKA_NATIVE_CONTROLLER_ONLY", "LARP_MNK", "LARP_PROMPTS"].map(|name| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|s| s.to_owned()))
+        })
+    };
+    for action in ["plan", "play"] {
+        assert_eq!(
+            input(dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            [None, None, None]
+        );
+        for (arg, icons) in [
+            ("--controller-only", None),
+            ("--controller-only=auto", Some("auto")),
+            ("--controller-only=xbox", Some("xbox")),
+            ("--controller-only=playstation", Some("playstation")),
+        ] {
+            let session = dir.session(action, &[arg]).unwrap();
+            assert_eq!(
+                input(session.runtime(&dir.0, false)),
+                [Some("1".into()), Some("0".into()), icons.map(Into::into)]
+            );
+            assert_eq!(input(session.runtime(&dir.0, true)), [None, None, None]);
+            assert_eq!(input(session.tool("shadermaker.exe")), [None, None, None]);
+            assert!(dir.session(action, &[arg, "--controller-only"]).is_err());
+            assert!(dir.session("prepare", &[arg]).is_err());
+        }
+        for bad in [
+            "--controller-only=",
+            "--controller-only=keys",
+            "--controller-only=1",
+        ] {
+            assert!(dir.session(action, &[bad]).is_err());
+        }
+    }
+    assert!(isolated(OsStr::new("vodka_native_controller_only")));
+}
+
+#[test]
+fn crash_details_are_explicit_and_only_for_play() {
+    let dir = Folder::new("diagnostics");
+    let dred = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == "LARP_D3D12_DRED")
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    for action in ["plan", "play"] {
+        for (mode, value) in [("faults", "faults"), ("full", "1")] {
+            let session = dir.session(action, &["--dred", mode]).unwrap();
+            assert_eq!(
+                dred(&session.runtime(&dir.0, false)).as_deref(),
+                Some(OsStr::new(value))
+            );
+            assert_eq!(dred(&session.runtime(&dir.0, true)), None);
+            assert_eq!(dred(&session.tool("shadermaker.exe")), None);
+        }
+        assert_eq!(
+            dred(&dir.session(action, &[]).unwrap().runtime(&dir.0, false)),
+            None
+        );
+        for invalid in [
+            &["--dred"][..],
+            &["--dred", "invalid"],
+            &["--dred", "off", "--dred", "full"],
+            &["--dred", "--nvidia"],
+            &["--dred", "faults", "--dred", "full"],
+        ] {
+            assert!(dir.session(action, invalid).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &["--dred", "full"]).is_err());
+    assert!(isolated(OsStr::new("larp_d3d12_dred")));
+}
+
+#[test]
+fn memory_budgets_are_explicit_and_runtime_only() {
+    let dir = Folder::new("budgets");
+    let card = "--card-budget";
+    let stream = "--stream-budget";
+    let values = |cmd: &Command| {
+        ["LARP_CARD_BUDGET_MB", "LARP_STREAM_BUDGET_MB"].map(|key| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.map(OsStr::to_owned))
+        })
+    };
+    for flag in [card, stream] {
+        assert!(dir.session("prepare", &[flag, "512"]).is_err());
+        for action in ["plan", "play"] {
+            assert!(dir.session(action, &[flag]).is_err());
+            for bad in ["", "0", "511", "-512", "3.5", "8192MB", "17592186044416"] {
+                assert!(dir.session(action, &[flag, bad]).is_err());
+            }
+            assert!(dir.session(action, &[flag, "512", flag, "1024"]).is_err());
+            assert!(dir.session(action, &[flag, "17592186044415"]).is_ok());
+        }
+    }
+    for action in ["plan", "play"] {
+        let session = dir.session(action, &[card, "6144", stream, "512"]).unwrap();
+        assert_eq!(
+            values(&session.runtime(&dir.0, false)),
+            [Some("6144".into()), Some("512".into())]
+        );
+        assert_eq!(values(&session.runtime(&dir.0, true)), [None, None]);
+        assert_eq!(values(&session.tool("shadermaker.exe")), [None, None]);
+        let plain = dir.session(action, &[]).unwrap();
+        assert_eq!(values(&plain.runtime(&dir.0, false)), [None, None]);
+        assert_eq!(plain.packages(), session.packages());
+    }
+}
+
+#[test]
+fn texture_cache_limit_only_applies_to_play() {
+    let dir = Folder::new("texture-cache");
+    let flag = "--dstorage-cache-gb";
+    let limit = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == "LARP_DSTORAGE_CACHE_GB")
+            .and_then(|(_, v)| v.map(OsStr::to_owned))
+    };
+    assert!(dir.session("prepare", &[flag, "0"]).is_err());
+    for action in ["plan", "play"] {
+        let default = dir.session(action, &[]).unwrap();
+        assert_eq!(limit(&default.runtime(&dir.0, false)), Some("15".into()));
+        assert!(dir.session(action, &[flag]).is_err());
+        assert!(dir.session(action, &[flag, "0", flag, "1"]).is_err());
+        for bad in [
+            "",
+            "-1",
+            "1.5",
+            "4GB",
+            "17179869184",
+            "18446744073709551616",
+        ] {
+            assert!(dir.session(action, &[flag, bad]).is_err());
+        }
+        for value in ["0", "4", "16", "17179869183"] {
+            let session = dir.session(action, &[flag, value]).unwrap();
+            assert_eq!(limit(&session.runtime(&dir.0, false)), Some(value.into()));
+            assert_eq!(limit(&session.runtime(&dir.0, true)), Some("15".into()));
+            assert_eq!(limit(&session.tool("shadermaker.exe")), None);
+            assert_eq!(default.packages(), session.packages());
+        }
+    }
+}
+
+#[test]
+fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
+    let dir = Folder::new("profile with spaces");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    fs::write(
+        &path,
+        r#"{"launch":{"resolution":"3440x1440","streamBudget":1024,"cardBudget":4096,
+        "dstorageCacheGb":4,"gpuCrashDiagnostics":true,"allowNvidiaProfile":true,"nvidia":true}}"#,
+    )
+    .unwrap();
+    for action in ["plan", "play"] {
+        let plain = dir.session(action, &[]).unwrap();
+        assert_eq!(plain.resolution, "auto");
+        assert!(plain.dred.is_none());
+        assert!(dir.session(action, &config).is_err());
+        let overrides = [
+            "--resolution",
+            "1280x720",
+            "--card-budget",
+            "8192",
+            "--dstorage-cache-gb",
+            "0",
+            "--dred",
+            "off",
+        ];
+        for flags in [
+            [&config[..], &overrides].concat(),
+            [&overrides[..], &config].concat(),
+        ] {
+            let session = dir.session(action, &flags).unwrap();
+            assert_eq!(session.resolution, "1280x720");
+            assert_eq!(session.card_budget, Some(8192));
+            assert_eq!(session.stream_budget, Some(1024));
+            assert_eq!(session.dstorage_gb, 0);
+            assert!(session.dred.is_none());
+            assert!(!session.profile && !session.nvidia);
+        }
+    }
+}
+
+#[test]
+fn invalid_desktop_profiles_fail_before_preparation_or_play() {
+    let dir = Folder::new("bad-profile");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    assert!(dir.session("plan", &config).is_err());
+    fs::write(&path, r#"{"launch":{}}"#).unwrap();
+    assert_eq!(dir.session("plan", &config).unwrap().resolution, "auto");
+    assert!(dir.session("prepare", &config).is_err());
+    assert!(dir.session("plan", &config[..1]).is_err());
+    assert!(dir.session("play", &[config, config].concat()).is_err());
+    for bad in [
+        "{",
+        "{}",
+        r#"{"profiles":{}}"#,
+        r#"{"launch":[]}"#,
+        r#"{"launch":{"resolution":null}}"#,
+        r#"[{"resolution":"auto"}]"#,
+        r#"{"launch":{"cardBudget":511}}"#,
+        r#"{"launch":{"streamBudget":17592186044416}}"#,
+        r#"{"launch":{"dstorageCacheGb":17179869184}}"#,
+        r#"{"launch":{"gpuCrashDiagnostics":"private-value"}}"#,
+        r#"{"launch":{"resolution":"private-value"}}"#,
+        r#"{"launch":{"cardBudget":512,"cardBudget":1024}}"#,
+    ] {
+        fs::write(&path, bad).unwrap();
+        let error = dir.session("play", &config).err().unwrap().to_string();
+        assert!(!error.contains("private-value"));
+    }
+    File::create(&path).unwrap().set_len((8 << 20) + 1).unwrap();
+    assert!(dir.session("plan", &config).is_err());
+    assert!(!dir.0.join("player files").exists());
+}
+
+#[test]
+fn only_supported_values_follow_the_current_profile() {
+    let dir = Folder::new("active");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let data = concat!(
+        "\u{feff}\u{feff}",
+        r#"{
+        "activeProfile":"Playing",
+        "profiles":{"Other":{"launch":{"resolution":"3840x2160","cardBudget":999}}},
+        "launch":{"resolution":"1920x1080","cardBudget":6144,"streamBudget":2048,
+                  "dstorageCacheGb":0,"gpuCrashDiagnostics":true,"console":"series-s",
+                  "customEnv":"LARP_UNRELATED=ignored"}
+    }"#
+    );
+    fs::write(&path, data).unwrap();
+    for action in ["plan", "play"] {
+        let first = dir.session(action, &config).unwrap();
+        assert_eq!(first.resolution, "1920x1080");
+        assert_eq!(first.card_budget, Some(6144));
+        assert_eq!(first.stream_budget, Some(2048));
+        assert_eq!(first.dstorage_gb, 0);
+        assert_eq!(first.dred, Some("1"));
+        let game = first.runtime(&dir.0, false);
+        for key in ["LARP_UNRELATED", "LARP_CONSOLE"] {
+            assert!(!game.get_envs().any(|(k, v)| k == key && v.is_some()));
+        }
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), data);
+    fs::write(
+        &path,
+        r#"{"launch":{"resolution":"default","gpuCrashAuto":true}}"#,
+    )
+    .unwrap();
+    let next = dir.session("play", &config).unwrap();
+    assert_eq!(next.resolution, "auto");
+    assert_eq!(next.dstorage_gb, DEFAULT_DSTORAGE_GB);
+    assert!(next.card_budget.is_none() && next.stream_budget.is_none() && next.dred.is_none());
+}
+
+#[test]
+fn reusing_a_process_id_preserves_the_previous_log() {
+    use std::io::Write;
+    let folder = Folder::new("play-logs");
+    let (first, mut original) = play_log(&folder.0).unwrap();
+    assert_eq!(first, format!("play-{}.log", std::process::id()));
+    original.write_all(b"earlier run").unwrap();
+    drop(original);
+    let (next, mut current) = play_log(&folder.0).unwrap();
+    assert_ne!(first, next);
+    current.write_all(b"this run").unwrap();
+    drop(current);
+    assert_eq!(fs::read(folder.0.join(first)).unwrap(), b"earlier run");
+    assert_eq!(fs::read(folder.0.join(next)).unwrap(), b"this run");
+}
+
+// Run this test binary as a synthetic game, without a renderer or game files.
+#[cfg(windows)]
+#[test]
+fn restart_child() {
+    let Ok(action) = env::var("TEST_RESTART_ACTION") else {
+        return;
+    };
+    let id = env::var(restart::KEY).unwrap();
+    eprintln!("test game {action}");
+    match action.as_str() {
+        "unwritten" => std::process::exit(restart::EXIT as i32),
+        "fail" => std::process::exit(23),
+        "ok" => (),
+        _ => {
+            restart::send(&id, &action).unwrap();
+            std::process::exit(restart::EXIT as i32);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_replacements_report_their_own_exit_and_keep_one_log() {
+    for (actions, success) in [
+        (&["ok"][..], true),
+        (&["fail"], false),
+        (&["unwritten"], false),
+        (&["", "ok"], true),
+        (&["first", "fail"], false),
+        (&["first", r#"-mode "two words" 雪"#, "ok"], true),
+        (&["first", "second", "fail"], false),
+    ] {
+        let folder = Folder::new("restart");
+        let (name, log) = play_log(&folder.0).unwrap();
+        let mut calls = 0usize;
+        let result = play(
+            |args| {
+                assert_eq!(args, calls.checked_sub(1).map(|i| actions[i]));
+                let mut cmd = Command::new(env::current_exe().unwrap());
+                cmd.args(["--exact", "tests::restart_child", "--nocapture"])
+                    .env("TEST_RESTART_ACTION", actions[calls]);
+                calls += 1;
+                cmd
+            },
+            Some((name.clone(), log)),
+        );
+        assert_eq!(calls, actions.len());
+        assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
+        let contents = fs::read_to_string(folder.0.join(name)).unwrap();
+        assert_eq!(contents.matches("test game ").count(), actions.len());
+        if actions.last() == Some(&"fail") {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("Native game exited with ")
+            );
+        }
+    }
+}
+
+#[test]
+fn shader_progress_follows_the_active_launch_without_changing_preparation() {
+    let dir = Folder::new("shader-progress");
+    let path = dir.0.join("profile.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let flag = "--shader-progress";
+    let hidden = |cmd: Command| {
+        cmd.get_envs()
+            .any(|(k, v)| k == "LARP_HIDE_PIPELINE_BANNER" && v == Some(OsStr::new("1")))
+    };
+    for action in ["plan", "play"] {
+        let runtime = |args: &[&str]| dir.session(action, args).unwrap().runtime(&dir.0, false);
+        assert!(!hidden(runtime(&[])));
+        let text = r#"{"launch":{"hidePipelineBanner":true}}"#;
+        fs::write(&path, text).unwrap();
+        assert!(hidden(runtime(&config)));
+        let saved = dir.session(action, &config).unwrap();
+        assert!(!hidden(saved.runtime(&dir.0, true)));
+        assert!(!hidden(saved.tool("shadermaker.exe")));
+        for args in [
+            [config[0], config[1], flag, "shown"],
+            [flag, "shown", config[0], config[1]],
+        ] {
+            assert!(!hidden(runtime(&args)));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::write(
+            &path,
+            r#"{"profiles":{"other":{"launch":{"hidePipelineBanner":true}}},"launch":{}}"#,
+        )
+        .unwrap();
+        assert!(!hidden(runtime(&config)));
+        assert!(hidden(runtime(&[flag, "hidden"])));
+        fs::write(&path, r#"{"launch":{"hidePipelineBanner":"true"}}"#).unwrap();
+        assert!(dir.session(action, &config).is_err());
+        for invalid in [
+            &[flag][..],
+            &[flag, "yes"],
+            &[flag, "hidden", flag, "shown"],
+        ] {
+            assert!(dir.session(action, invalid).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &[flag, "hidden"]).is_err());
+    assert!(isolated(OsStr::new("larp_hide_pipeline_banner")));
+}
+
+#[test]
 fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
-    for kept in ["LARP_RESOLUTION", "larp_console", "LARP_DATA_DIR", "LARP_MNK_BINDINGS", "LARP_OWNED"] {
+    for kept in [
+        "LARP_RESOLUTION",
+        "larp_console",
+        "LARP_DATA_DIR",
+        "LARP_MNK_BINDINGS",
+        "LARP_OWNED",
+    ] {
         assert!(is_launchers(kept.as_ref()), "{kept}");
     }
-    for ours in ["LARP_PC_DLSS", "LARP_D3D12_BG_MODE", "LARP_CACHE_DIR", "LARP_GAME_DIR", "LARP_MODS_DIR", "HUSTLER_COLLECTS", "VODKA_NATIVE_ADAPTER", "PATH"] {
+    for ours in [
+        "LARP_PC_DLSS",
+        "LARP_D3D12_BG_MODE",
+        "LARP_CACHE_DIR",
+        "LARP_GAME_DIR",
+        "LARP_MODS_DIR",
+        "HUSTLER_COLLECTS",
+        "VODKA_NATIVE_ADAPTER",
+        "PATH",
+    ] {
         assert!(!is_launchers(ours.as_ref()), "{ours}");
     }
     let game = Folder::new("hosted");
     let parse = |options: &[&str]| {
-        let args: Vec<_> = ["play", game.0.to_str().unwrap()].iter().chain(options).map(|a| a.to_string()).collect();
-        Session::parse(&args, env::temp_dir().join("installation").join("native"), env::temp_dir().join("root"))
+        let args: Vec<_> = ["play", game.0.to_str().unwrap()]
+            .iter()
+            .chain(options)
+            .map(|a| a.to_string())
+            .collect();
+        Session::parse(
+            &args,
+            env::temp_dir().join("installation").join("native"),
+            env::temp_dir().join("root"),
+        )
     };
     let hosted = parse(&["--hosted"]).unwrap();
     assert_eq!(hosted.sdk(), env::temp_dir().join("installation"));
-    assert_eq!(parse(&[]).unwrap().sdk(), env::temp_dir().join("root").join("sdk"));
+    assert_eq!(
+        parse(&[]).unwrap().sdk(),
+        env::temp_dir().join("root").join("sdk")
+    );
     assert!(parse(&["--hosted", "--hosted"]).is_err());
+}
+
+#[test]
+fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
+    let folder = Folder::new("native-hosted");
+    let cache = folder.0.join("installation");
+    let mut hosted = folder.session("play", &["--hosted"]).unwrap();
+    assert!(hosted.use_host_root(Some("relative".into())).is_err());
+    hosted.use_host_root(Some(cache.clone().into())).unwrap();
+    assert_eq!(hosted.root, cache);
+    let mut standalone = folder.session("play", &[]).unwrap();
+    let before = standalone.root.clone();
+    standalone.use_host_root(Some(cache.into())).unwrap();
+    assert_eq!(standalone.root, before);
+    for (args, expected) in [
+        (
+            &["--hosted"][..],
+            Some(card_record(true, env::var("LARP_D3D12_DRED").ok().as_deref())),
+        ),
+        (&["--hosted", "--dred", "faults"], Some("faults")),
+        (&["--hosted", "--dred", "off"], None),
+        (&["--dred", "full", "--hosted"], Some("1")),
+    ] {
+        let session = folder.session("play", args).unwrap();
+        for check in [false, true] {
+            let child = session.runtime(&folder.0, check);
+            let value = child
+                .get_envs()
+                .find(|(k, _)| *k == "LARP_D3D12_DRED")
+                .and_then(|(_, v)| v);
+            assert_eq!(
+                value,
+                if check {
+                    None
+                } else {
+                    expected.map(OsStr::new)
+                }
+            );
+        }
+    }
+    assert!(folder.session("prepare", &["--hosted", "--fetch"]).is_err());
+    let session = folder
+        .session("play", &["--hosted", "--controller-only=xbox"])
+        .unwrap();
+    for cmd in [
+        session.runtime(&folder.0, false),
+        session.configured(&folder.0, false),
+    ] {
+        let vars: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            vars[OsStr::new("VODKA_NATIVE_CONTROLLER_ONLY")],
+            Some(OsStr::new("1"))
+        );
+        assert_eq!(vars[OsStr::new("LARP_PROMPTS")], Some(OsStr::new("xbox")));
+    }
 }
 
 #[test]
@@ -206,5 +875,24 @@ fn the_full_record_of_the_card_is_kept_only_when_the_launcher_asks() {
         (false, Some("1"), "faults"),
     ] {
         assert_eq!(card_record(hosted, asked), kept, "{hosted} {asked:?}");
+    }
+}
+
+#[test]
+fn optional_upscalers_are_enabled_only_for_staged_packages() {
+    let dir = Folder::new("upscalers");
+    let mut session = dir.session("play", &["--hosted"]).unwrap();
+    for (packages, amd, intel) in [
+        (vec![], "0", "0"), (vec!["amd"], "1", "0"),
+        (vec!["intel"], "0", "1"), (vec!["amd", "intel"], "1", "1"),
+    ] {
+        session.optional = packages;
+        assert_eq!(&session.packages()[1..], session.optional);
+        let cmd = session.runtime(&dir.0, false);
+        let vars: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for (name, value, folder) in [("FSR", amd, "fsr"), ("XESS", intel, "xess")] {
+            assert_eq!(vars[OsStr::new(&format!("LARP_PC_{name}"))], Some(OsStr::new(value)));
+            assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
+        }
     }
 }

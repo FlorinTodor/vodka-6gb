@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! The game's window (docs/PC_SYSTEM.md, "The window"): an ordinary one, or one that covers the screen it is on.
 //!
 //! The engine makes one window as it starts and asks Windows for its messages once a frame, on the same thread; its own procedure only hands them
@@ -216,6 +217,17 @@ fn screen(of: HWND, otherwise: u32) -> (HMONITOR, RECT, RECT) {
     }
 }
 
+/// The same device name as DXGI gives its output.
+pub(crate) fn display_name(window: usize) -> Option<[u16; 32]> {
+    // SAFETY: a query into a structure that says its size.
+    unsafe {
+        let monitor = MonitorFromWindow(window as HWND, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        (GetMonitorInfoW(monitor, (&raw mut info).cast()) != 0).then_some(info.szDevice)
+    }
+}
+
 /// What a screen shows now, if Windows knows.
 fn mode_of(monitor: HMONITOR) -> Option<DEVMODEW> {
     // SAFETY: plain questions; the answers go into structures that say their size.
@@ -249,6 +261,7 @@ fn look_at_screen(window: HWND, anew: bool) {
     if SHOWN_ON.swap(monitor as isize, AcqRel) == monitor as isize && !anew {
         return;
     }
+    crate::render::hdr::changed();
     let hz = refresh_of(monitor).unwrap_or(0);
     // (As it comes, it is on the screen the settings were told of before.)
     if REFRESH.swap(hz, AcqRel) != hz && ours().is_some() {
@@ -394,8 +407,6 @@ enum Wish {
 
 /// In what comes with a key: it was down already.
 const STILL_DOWN: isize = 1 << 30;
-/// The key for looking through the eyes of the person played.
-const F7: usize = 0x76;
 /// The name of a timer.
 const HELD: usize = 0x850;
 
@@ -454,7 +465,7 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
     if crate::panels::message(message, wparam, lparam) {
         return Some(0);
     }
-    if message == WM_KEYDOWN && wparam == F7 && lparam & STILL_DOWN == 0 {
+    if message == WM_KEYDOWN && wparam != 0 && wparam == usize::from(hustler_input::mnk::first_person_key()) && lparam & STILL_DOWN == 0 {
         crate::settings::change_first_person();
     }
     if let Some(answer) = MESSAGES.get().and_then(|messages| messages(window, message, wparam, lparam)) {

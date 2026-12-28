@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-26. Extend ClemEsBot1's instance guard to compacted structures.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/d400e8dd7a39c2ddb2f8676a94e706d290329264
+// VODKA Continued, 2026-12-26. Stage short ray tracing size queries without heap allocations.
 //! Structures rays are traced through (`docs/PC_RENDER.md`, "Structures").
 //!
 //! The engine describes geometry, asks how big a structure of it gets, takes memory for it, and has it built, updated and made smaller by the
@@ -92,18 +95,24 @@ impl Inputs {
         if self.kind == TOP && flags & FAST_BUILD != 0 { flags & !FAST_BUILD | FAST_TRACE } else { flags }
     }
 
+    fn geometry_indices(&self) -> std::ops::Range<usize> {
+        0..if self.kind == TOP || self.at == 0 { 0 } else { self.count as usize }
+    }
+
+    /// # Safety
+    /// `i` is in `geometry_indices()` and the description and any pointers are alive for the call.
+    unsafe fn geometry(&self, i: usize) -> Geometry {
+        // SAFETY: the caller's, in a flat array or behind an array of addresses.
+        unsafe { Geometry(if self.layout == 0 { get(self.at as usize + 56 * i) } else { get(get::<usize>(self.at as usize + 8 * i)) }) }
+    }
+
     /// The geometries of a structure (none of one of instances).
     ///
     /// # Safety
     /// The engine's own, alive for the call.
     pub(super) unsafe fn geometries(&self) -> Vec<Geometry> {
-        if self.kind == TOP || self.at == 0 {
-            return Vec::new();
-        }
-        // SAFETY: the caller's: so many descriptions, or addresses of them, of seven words each.
-        (0..self.count as usize)
-            .map(|i| unsafe { Geometry(if self.layout == 0 { get(self.at as usize + 56 * i) } else { get(get::<usize>(self.at as usize + 8 * i)) }) })
-            .collect()
+        // SAFETY: the caller's, exactly the entries in the description.
+        self.geometry_indices().map(|i| unsafe { self.geometry(i) }).collect()
     }
 
     /// A number for all that must be the same for a structure to be brought up to date and not built anew.
@@ -245,6 +254,16 @@ pub(super) struct Built {
     pub(super) sum: u64,
     /// Made smaller since.
     pub(super) small: bool,
+    /// A top-level structure contains instances and cannot itself be one.
+    pub(super) top: bool,
+}
+
+impl Built {
+    // The instance shader clears a stale address only for NOWHERE. UNKEPT
+    // still names valid geometry, just without a copy of its triangles.
+    fn instance_place(self, place: Option<u32>) -> u32 {
+        if self.top { NOWHERE } else { place.unwrap_or(UNKEPT) }
+    }
 }
 
 /// Memory of one structure.
@@ -365,6 +384,28 @@ pub(super) fn inputs(kind: u32, flags: u32, count: u32, instances: u64, descript
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: descriptions.as_ptr() }
         },
     }
+}
+
+/// The builder needs to know which addresses are present. Keep the descriptions alive through the query.
+fn with_prebuild<T>(geometries: impl ExactSizeIterator<Item = Geometry>, query: impl FnOnce(&[D3D12_RAYTRACING_GEOMETRY_DESC]) -> T) -> T {
+    let n = geometries.len();
+    if n == 0 {
+        return query(&[]);
+    }
+    let there = |present| if present { ALIGN } else { 0 };
+    let mut descriptions = geometries.map(|g| g.for_card([there(g.transform() != 0), there(g.counts().0 != 0), ALIGN]));
+    if n == 1 {
+        return query(&[descriptions.next().expect("one geometry")]);
+    }
+    const INLINE: usize = 4;
+    if n <= INLINE {
+        let mut local = [D3D12_RAYTRACING_GEOMETRY_DESC::default(); INLINE];
+        for (slot, description) in local.iter_mut().zip(descriptions) {
+            *slot = description;
+        }
+        return query(&local[..n]);
+    }
+    query(&descriptions.collect::<Vec<_>>())
 }
 
 /// How much a structure takes, a build's own notes, and an update's.
@@ -495,22 +536,26 @@ impl Rays {
 
     /// How big a structure gets.
     pub(super) fn sizes(&self, of: &Inputs, geometries: &[Geometry]) -> [u64; 3] {
-        self.counts.asked.fetch_add(1, Relaxed);
-        // (The builder looks whether an address is there, not where it is.)
-        let there = |address: u64| if address != 0 { ALIGN } else { 0 };
-        let all: Vec<_> = geometries.iter().map(|g| g.for_card([there(g.transform()), if g.counts().0 != 0 { ALIGN } else { 0 }, ALIGN])).collect();
-        ask(&self.device, &inputs(of.kind, of.wanted(), if of.kind == TOP { of.count } else { all.len() as u32 }, ALIGN, &all))
+        self.query(of, geometries.iter().copied())
     }
 
-    /// The same for a description of the engine's.
+    fn query(&self, of: &Inputs, geometries: impl ExactSizeIterator<Item = Geometry>) -> [u64; 3] {
+        self.counts.asked.fetch_add(1, Relaxed);
+        with_prebuild(geometries, |all| {
+            let count = if of.kind == TOP { of.count } else { all.len() as u32 };
+            ask(&self.device, &inputs(of.kind, of.wanted(), count, ALIGN, all))
+        })
+    }
+
+    /// The same for a description of the engine's. Convert it directly, without saving a copy for a later build.
     ///
     /// # Safety
     /// It and its geometries are alive for the call.
     pub(crate) unsafe fn sizes_of(&self, description: usize) -> [u64; 3] {
-        // SAFETY: the caller's.
+        // SAFETY: the caller's. The query consumes the descriptions before returning.
         unsafe {
             let of = get::<Inputs>(description);
-            self.sizes(&of, &of.geometries())
+            self.query(&of, of.geometry_indices().map(|i| of.geometry(i)))
         }
     }
 
@@ -629,9 +674,9 @@ impl Rays {
         if self.at(address).is_some_and(|(_, built)| built.is_some()) { address } else { self.nothing }
     }
 
-    /// A structure is built at an address from here on. `beside`: the bytes that are kept beside it, `varies`: next time it may be some more.
+    /// A structure is built at an address from here on. Keep room for more instances on the next top-level build.
     /// Where they go (the same place as before if it serves), or [`NOWHERE`].
-    pub(super) fn built(&self, address: u64, built: Built, beside: u64, varies: bool) -> u32 {
+    pub(super) fn built(&self, address: u64, built: Built, beside: u64) -> u32 {
         let at = address.wrapping_sub(self.structures.va);
         let now = self.frame.load(Relaxed);
         self.notes("built", at, built.flags.into());
@@ -643,14 +688,12 @@ impl Rays {
             t.beside = None;
         }
         if t.beside.is_none() && beside != 0 {
-            let bytes = if varies { beside + beside / 4 } else { beside };
+            let bytes = if built.top { beside + beside / 4 } else { beside };
             t.beside = self.pool.take(bytes).ok().map(|place| (place, bytes));
         }
         t.built = Some(built);
         let place = t.beside.map(|(place, _)| place as u32);
-        // One of instances (`varies`) is nobody's instance. An old address of a structure that was given back may be its own by now, and
-        // rays into one that holds itself hit nothing at all.
-        self.places.put((at / ALIGN) as u32, if varies { NOWHERE } else { place.unwrap_or(UNKEPT) });
+        self.places.put((at / ALIGN) as u32, built.instance_place(place));
         place.unwrap_or(NOWHERE)
     }
 
@@ -659,20 +702,20 @@ impl Rays {
         let [from, to] = [from, to].map(|a| a.wrapping_sub(self.structures.va));
         self.notes("made smaller at", from, self.structures.va + to);
         let mut taken = self.taken();
-        let Some(&source) = taken.get(&from) else { return };
         if !taken.contains_key(&to) {
             return;
         }
-        if let Some(t) = taken.get_mut(&from) {
-            t.beside = None;
-        }
+        let Some(source) = taken.get_mut(&from) else { return };
+        let compact = source.built.map(|b| Built { small: true, ..b });
+        let beside = source.beside.take();
         if let Some(t) = taken.get_mut(&to) {
             if let Some((place, bytes)) = t.beside.take() {
                 self.pool.leave(place, bytes, self.frame.load(Relaxed));
             }
-            (t.built, t.beside) = (source.built.map(|b| Built { small: true, ..b }), source.beside);
+            (t.built, t.beside) = (compact, beside);
         }
-        self.places.put((to / ALIGN) as u32, source.beside.map_or(UNKEPT, |(place, _)| place as u32));
+        let place = beside.map(|(place, _)| place as u32);
+        self.places.put((to / ALIGN) as u32, compact.map_or(NOWHERE, |b| b.instance_place(place)));
     }
 
     /// For a structure of instances: where in the pool it is said where each one's triangles are.

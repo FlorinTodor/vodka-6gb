@@ -16,7 +16,25 @@ pub(super) fn chosen(config: &Config, kind: Kind) -> bool {
 
 pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
-    Ok(command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia))
+    let mut child = command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia);
+    if kind == Kind::Play {
+        // The normal runner receives the VRAM cap in argv, outside the copied environment.
+        if let Some(mb) = config.launch.card_budget {
+            child.arg("--card-budget").arg(mb.to_string());
+        }
+        // Match the bindings selected by the desktop command, including its fallback directory.
+        if let Some(file) = normal.get_envs()
+            .find(|(key, _)| key.eq_ignore_ascii_case("LARP_MNK_BINDINGS"))
+            .and_then(|(_, value)| value)
+            && let Some(style) = crate::bindings::controller_prompts(Path::new(file))?
+        {
+            child.arg(format!("--controller-only={style}"));
+        }
+        if config.launch.gpu_crash_diagnostics {
+            child.args(["--dred", "full"]);
+        }
+    }
+    Ok(child)
 }
 
 /// What it says before it prepares, and before the game starts (`PREPARING` and `STARTING` in `native/apps/launcher`).
@@ -77,10 +95,15 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
         };
     }
     let launch = &config.launch;
-    // The normal runtime takes these two as arguments.
+    // The normal runtime takes these settings as arguments.
     child.env("LARP_CONSOLE", &launch.console);
     if let Some(mb) = launch.stream_budget {
         child.env("LARP_STREAM_BUDGET_MB", mb.to_string());
+    }
+    if let Some(mb) = launch.card_budget {
+        child.env("LARP_CARD_BUDGET_MB", mb.to_string());
+    } else {
+        child.env_remove("LARP_CARD_BUDGET_MB");
     }
     child.env("VODKA_NATIVE_ROOT", config.paths.cache_dir.join(FOLDER));
     child
@@ -114,6 +137,7 @@ mod tests {
         config.launch.renderer = "native".into();
         config.launch.console = "series-x".into();
         config.launch.stream_budget = Some(4096);
+        config.launch.card_budget = Some(6144);
         config
     }
 
@@ -132,11 +156,45 @@ mod tests {
             assert_eq!(child.get_args().collect::<Vec<_>>(), want);
             let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
             let has = |name: &str| envs[std::ffi::OsStr::new(name)].unwrap().to_owned();
+            assert_eq!(has("LARP_CARD_BUDGET_MB"), "6144");
             assert_eq!(has("LARP_CONSOLE"), "series-x");
             assert_eq!(has("LARP_STREAM_BUDGET_MB"), "4096");
             assert_eq!(Path::new(&has("LARP_DATA_DIR")), config.paths.data_dir);
             assert_eq!(Path::new(&has("VODKA_NATIVE_ROOT")), config.paths.cache_dir.join("native"));
         }
+    }
+
+    #[test]
+    fn hosted_input_and_diagnostics_follow_play_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.gpu_crash_diagnostics = true;
+        config.launch.card_budget = Some(6144);
+        let file = temp.path().join("bindings.ini");
+        fs::write(&file, "Enabled=0\nPrompts=ps").unwrap();
+        let mut normal = Command::new("normal");
+        normal.env("Larp_Mnk_Bindings", &file);
+        for kind in [Kind::Play, Kind::Shaders] {
+            let child = command(&normal, &config, temp.path(), kind).unwrap();
+            assert_eq!(child.get_args().any(|a| a == "--controller-only=playstation"), kind == Kind::Play);
+            assert_eq!(child.get_args().any(|a| a == "--dred"), kind == Kind::Play);
+            let mut args = child.get_args();
+            let budget = args.find(|a| *a == "--card-budget").and_then(|_| args.next());
+            assert_eq!(budget, (kind == Kind::Play).then_some(std::ffi::OsStr::new("6144")));
+            assert!(child.get_envs().any(|(k,v)| k == "LARP_STREAM_BUDGET_MB" && v == Some(std::ffi::OsStr::new("4096"))));
+        }
+    }
+
+    #[test]
+    fn an_unset_card_budget_clears_a_stale_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.card_budget = None;
+        let mut normal = Command::new("normal");
+        normal.env("LARP_CARD_BUDGET_MB", "8192");
+        let child = command_for(Path::new(EXE), &normal, &config, temp.path(), Kind::Play, false);
+        let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
+        assert_eq!(envs[std::ffi::OsStr::new("LARP_CARD_BUDGET_MB")], None);
     }
 
     #[test]

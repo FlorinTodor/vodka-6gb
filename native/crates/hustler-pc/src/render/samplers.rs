@@ -1,8 +1,9 @@
+// VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! The engine's samplers (`docs/PC_RENDER.md`, "The device").
 //!
 //! It describes one in the console's words, which name the fields of the card there, and has 16 bytes for it, into which a description of the PC's
 //! does not fit. So what is written there is a number: which one of those made so far it is.
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -19,23 +20,18 @@ pub(super) type Desc = [u32; 13];
 
 pub(super) struct Samplers {
     numbers: Numbers<Desc>,
-    /// Texels an anisotropic sampler takes at least, and whether those that only mix two levels become such ones.
-    finer: (Option<u32>, bool),
+    all: bool,
 }
 
 impl Samplers {
     pub(super) fn new() -> Samplers {
-        let texels = std::env::var("LARP_ANISO").ok().and_then(|v| v.trim().parse::<u32>().ok()).map(|n| n.min(16));
-        let all = std::env::var("LARP_ANISO_ALL").is_ok_and(|v| v.trim() == "1");
-        Samplers { numbers: Numbers::new(ROOM), finer: (texels, all) }
+        Samplers { numbers: Numbers::new(ROOM), all: std::env::var("LARP_ANISO_ALL").is_ok_and(|v| v.trim() == "1") }
     }
 
     /// What the engine keeps for the sampler it describes. `None`: there is no room for another one.
     pub(super) fn record(&self, described: &[u32; 27]) -> Option<Record> {
         let mode = UpscalerBias::from_number(SHARPNESS.load(Relaxed));
-        let (texels, all) = self.finer;
-        let texels = texels.unwrap_or_else(|| if ANISO16.load(Relaxed) { 16 } else { 0 });
-        let d = sharpened(plain(described, mode), (texels, all));
+        let d = sharpened(plain(described, mode), (TEXELS.load(Relaxed), self.all));
         let d = super::mip_bias::adjust_beside(d, mode.takes(described));
         // SAFETY: 52 bytes of numbers.
         let words = unsafe { (&raw const d).cast::<Desc>().read() };
@@ -46,6 +42,13 @@ impl Samplers {
     pub(super) fn read(&self, r: &Record) -> Option<&Desc> {
         (r[0] == TAG).then(|| self.numbers.at(r[1] as usize)).flatten()
     }
+}
+
+/// Minimum for newly recorded samplers. Existing records stay immutable.
+static TEXELS: AtomicU32 = AtomicU32::new(16);
+
+pub(crate) fn filtering(texels: u32) {
+    TEXELS.store(texels.min(16), Relaxed);
 }
 
 /// The title writes its upscaling bias into word 12 of material samplers.
@@ -59,14 +62,9 @@ enum UpscalerBias {
 }
 
 static SHARPNESS: AtomicU32 = AtomicU32::new(UpscalerBias::Sharp as u32);
-static ANISO16: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn ask_texture_sharpness(mode: u32) {
     SHARPNESS.store(mode, Relaxed);
-}
-
-pub(crate) fn ask_aniso16(on: bool) {
-    ANISO16.store(on, Relaxed);
 }
 
 pub(crate) fn parse_texture_sharpness(word: &str) -> Option<u32> {
@@ -168,7 +166,7 @@ mod tests {
     impl Drop for Restore {
         fn drop(&mut self) {
             ask_texture_sharpness(0);
-            ask_aniso16(true);
+            filtering(16);
             mip_bias::ask(0.0);
             mip_bias::set_scale(None);
         }
@@ -235,19 +233,21 @@ mod tests {
     fn new_records_take_live_settings_and_keep_explicit_anisotropy() {
         let _card_test = crate::d3d::tests::one_at_a_time();
         let _restore = Restore;
-        let mut all = Samplers { numbers: Numbers::new(32), finer: (None, false) };
+        let mut all = Samplers { numbers: Numbers::new(32), all: false };
         let mut w = described([3, 3, 2], 0, 0);
         w[13] = 4;
         let first = all.record(&w).unwrap();
-        ask_aniso16(false);
+        filtering(0);
         assert_eq!(recorded(&all, &w).MaxAnisotropy, 4);
         let original: D3D12_SAMPLER_DESC = as_desc(all.read(&first).unwrap());
         assert_eq!(original.MaxAnisotropy, 16, "a record already in use stays as it was");
-        all.finer = (Some(8), true);
+        filtering(8);
+        all.all = true;
         assert_eq!(recorded(&all, &w).MaxAnisotropy, 8);
         assert_eq!(recorded(&all, &described([1, 1, 2], 0, 0)).MaxAnisotropy, 8);
-        ask_aniso16(true);
-        all.finer = (Some(0), false);
+        filtering(16);
+        filtering(0);
+        all.all = false;
         assert_eq!(recorded(&all, &w).MaxAnisotropy, 4);
 
         w[12] = (-2.0f32).to_bits();
@@ -420,9 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn filtering_changes_new_records_only() {
+        let all = Samplers::new();
+        let input = described([3, 3, 2], 0, 0);
+        filtering(4);
+        let first = all.record(&input).unwrap();
+        filtering(16);
+        let second = all.record(&input).unwrap();
+        let old: D3D12_SAMPLER_DESC = as_desc(all.read(&first).unwrap());
+        let new: D3D12_SAMPLER_DESC = as_desc(all.read(&second).unwrap());
+        assert_eq!((old.MaxAnisotropy, new.MaxAnisotropy), (4, 16));
+    }
+
+    #[test]
     fn a_record_says_which_sampler_it_is() {
         let _card_test = crate::d3d::tests::one_at_a_time();
-        let all = Samplers { numbers: Numbers::new(2), finer: (Some(16), false) };
+        let all = Samplers { numbers: Numbers::new(2), all: false };
         let (a, b) = (described([1, 1, 2], 0, 0), described([0, 0, 1], 0, 0));
         let (first, second) = (all.record(&a).unwrap(), all.record(&b).unwrap());
         assert_ne!(first, second);

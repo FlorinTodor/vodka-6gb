@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Wait for replacement collectors and report their exit status.
+// VODKA Continued, 2026-12-27. Let desktop Stop cancel the first-run prompt.
 //! The first start (`docs/PC_RENDER.md`, "The first start").
 //!
 //! What is compiled before play comes from a list of what the engine creates ([`super::met`]), and nobody has one but the engine itself: it names three
@@ -6,7 +8,7 @@
 //! ([`until_all_is_named`]), everything is compiled ([`super::prepare`]), and then the game opens to be played. What was chosen in the menu is kept: it has the
 //! player's own folder.
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -71,36 +73,54 @@ pub fn before_all(places: &Places) -> Result<Then, String> {
     }
     tracing::info!("PC renderer: nobody knows yet what the engine creates here: the game opens once to say so, and is prepared behind that");
     if waiting::open_first() {
-        while waiting::wish() == Wish::Wait {
+        while waiting::wish() == Wish::Wait && !crate::start::desktop::stopped() {
             std::thread::sleep(Duration::from_millis(50));
         }
-        if waiting::wish() == Wish::End {
+        if waiting::wish() == Wish::End || crate::start::desktop::stopped() {
             waiting::over();
             return Ok(Then::Ends);
         }
         waiting::begins();
     }
-    let ended = std::env::current_exe().and_then(|program| Command::new(program).args(std::env::args_os().skip(1)).env(COLLECTS, "1").spawn()).and_then(until_it_ends);
+    let ended = collect(std::env::var_os(crate::system::restart::KEY).is_some(), std::env::args_os().skip(1));
     waiting::over();
     match ended {
         Err(why) => return Err(format!("pipeline collection failed: {why}")),
-        Ok(false) => return Err("pipeline collection ended unexpectedly. Check the log and retry.".into()),
-        Ok(true) if !is_whole(&folder, &[]) => return Ok(Then::Ends),
-        Ok(true) => {}
+        Ok(status) if !status.success() => return Err(format!("pipeline collection ended with {status}. Check the log and retry.")),
+        Ok(_) if !is_whole(&folder, &[]) => return Ok(Then::Ends),
+        Ok(_) => {}
     }
     JUST.store(true, Relaxed);
     tracing::info!("PC renderer: the engine has said what it creates");
     Ok(Then::GoesOn)
 }
 
-/// Whether it ended in order.
-fn until_it_ends(mut game: Child) -> std::io::Result<bool> {
+// A collector restart belongs to the waiting game. Give it its own request
+// so it can never replace the main game or bypass the collection checks.
+fn collect(supervised: bool, initial: impl IntoIterator<Item = std::ffi::OsString>) -> std::io::Result<ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    let program = std::env::current_exe()?;
+    let mut initial = Some(initial);
+    let mut command = |arguments: Option<&str>| {
+        let mut cmd = Command::new(&program);
+        cmd.env(COLLECTS, "1");
+        match arguments {
+            None => cmd.args(initial.take().unwrap()),
+            Some(args) => cmd.raw_arg(args),
+        };
+        cmd
+    };
+    let run = |mut cmd: Command| until_it_ends(cmd.spawn()?);
+    if supervised { crate::system::restart::supervise(command, run) } else { run(command(None)) }
+}
+
+fn until_it_ends(mut game: Child) -> std::io::Result<ExitStatus> {
     // SAFETY: a plain call: that process may come to the front.
     unsafe { AllowSetForegroundWindow(game.id()) };
     let mut began = Some(Instant::now());
     loop {
         if let Some(ended) = game.try_wait()? {
-            return Ok(ended.success());
+            return Ok(ended);
         }
         if began.is_some_and(|b| b.elapsed() >= COVERED) {
             began = None;
@@ -150,6 +170,27 @@ pub(super) fn until_all_is_named(met: &Met, folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collector_requests_a_replacement() {
+        if only_collects() && let Ok(id) = std::env::var(crate::system::restart::KEY) {
+            crate::system::restart::send(&id, "--exact render::collect::tests::replacement_collector_fails").unwrap();
+            std::process::exit(crate::system::restart::EXIT as i32);
+        }
+    }
+
+    #[test]
+    fn replacement_collector_fails() {
+        if only_collects() && std::env::var_os(crate::system::restart::KEY).is_some() {
+            std::process::exit(23);
+        }
+    }
+
+    #[test]
+    fn wait_for_the_last_collector() {
+        let status = collect(true, ["--exact".into(), "render::collect::tests::collector_requests_a_replacement".into()]).unwrap();
+        assert_eq!(status.code(), Some(23));
+    }
 
     #[test]
     fn the_worlds_are_waited_for_and_then_a_silence() {

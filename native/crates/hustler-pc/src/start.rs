@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-27. Use normal game shutdown for desktop Stop.
+// VODKA Continued, 2026-12-27. Keep the optional texture cache from blocking startup.
+// VODKA Continued, 2026-12-27. Keep the native streaming target from wrapping on conversion to bytes.
 // VODKA Continued, 2026-12-26. Adapted AMD preparation from cryptical1864, Hustler #7 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! From Windows' first call into our library to the engine's own entry point (`docs/PC_SYSTEM.md`, "The start").
@@ -8,6 +11,8 @@
 //!
 //! The order counts. What aims the engine's instructions elsewhere comes before what copies some of them; the settings before whom they concern;
 //! the card before the renderer; and last the system, which fills in what the program asks others for.
+pub(crate) mod desktop;
+
 use std::path::PathBuf;
 
 use larp_core::Config;
@@ -24,7 +29,12 @@ pub fn begin() -> usize {
     larp_core::logging::init();
     tracing::info!("the game's PC version, build {}", option_env!("HUSTLER_BUILD_ID").unwrap_or("dev"));
     let why = match std::panic::catch_unwind(set_up) {
-        Ok(Ok(Some(entry))) => return entry,
+        Ok(Ok(Some(entry))) => {
+            // Includes the interactive first-run collector. Offline compilation
+            // and package validation never return a game entry point.
+            desktop::watch();
+            return entry;
+        }
         // (It was started to do something for the game, and that is done.)
         Ok(Ok(None)) => system::gone(0),
         Ok(Err(why)) => why,
@@ -98,6 +108,24 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|text| !text.trim().is_empty())
 }
 
+/// The texture cache is optional, even if creating its directory fails before the store can open it.
+fn texture_cache(gigabytes: u64, make: impl FnOnce() -> Result<PathBuf, String>) -> Option<(PathBuf, u64)> {
+    if gigabytes == 0 {
+        tracing::info!("files: DirectStorage texture disk cache disabled");
+        return None;
+    }
+    match make() {
+        Ok(folder) => {
+            tracing::info!("files: DirectStorage texture disk cache limit requested: {gigabytes} GiB");
+            Some((folder, gigabytes.saturating_mul(1 << 30)))
+        }
+        Err(why) => {
+            tracing::warn!("files: textures will be unpacked each time, the cache directory is unavailable: {why}");
+            None
+        }
+    }
+}
+
 /// The game as the system is told of it.
 fn game(at: &Folders) -> Result<Game, String> {
     // The engine has its settings for two consoles, and asks which of them it is on: the larger one's are the usual, `LARP_CONSOLE=series-s` asks for
@@ -111,7 +139,7 @@ fn game(at: &Folders) -> Result<Game, String> {
         id: title::ID,
         folder: at.game.clone(),
         temporary: at.kept("temp")?,
-        unpacked: if gigabytes == 0 { None } else { Some((at.made("dstorage")?, gigabytes.saturating_mul(1 << 30))) },
+        unpacked: texture_cache(gigabytes, || at.made("dstorage")),
         saves: at.kept("saves")?,
         storage: at.kept("storage")?,
         storage_bytes: title::STORAGE_BYTES,
@@ -122,7 +150,7 @@ fn game(at: &Folders) -> Result<Game, String> {
         messages: |window, message, wparam, lparam| hustler_input::window_message(window as isize, message, wparam, lparam),
         stop: hustler_input::shut_down,
         says: hustler_sound::line,
-        stream_budget: variable("LARP_STREAM_BUDGET_MB").and_then(|text| text.trim().parse::<u64>().ok()).map(|mb| mb << 20),
+        stream_budget: variable("LARP_STREAM_BUDGET_MB").and_then(|text| text.trim().parse::<u64>().ok()?.checked_mul(1 << 20)),
     })
 }
 
@@ -167,7 +195,11 @@ fn set_up() -> Result<Option<usize>, String> {
         tracing::warn!("the game runs already, with what is in {}: it is in front now", at.data.display());
         return Ok(None);
     }
-    if !render::only_collects() && render::before_all(&places)? == render::Then::Ends {
+    if desktop::stopped() {
+        return Ok(None);
+    }
+    // A Stop in the interactive collector must also cancel its waiting parent.
+    if !render::only_collects() && (render::before_all(&places)? == render::Then::Ends || desktop::stopped()) {
         tracing::info!("the player closed the game before it was prepared");
         return Ok(None);
     }
@@ -197,6 +229,7 @@ fn set_up() -> Result<Option<usize>, String> {
         // (Only with `LARP_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
+        render::framewarp::install();
         hustler_input::install(base, host)?;
     }
     let libraries = system::libraries();
@@ -236,6 +269,15 @@ fn crashes(at: &Folders, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_cache_is_optional_and_uses_binary_units() {
+        assert_eq!(texture_cache(0, || panic!("disabled cache accessed")), None);
+        assert_eq!(texture_cache(4, || Err("read-only".into())), None);
+        for gb in [1, 15, 16, u64::MAX >> 30] {
+            assert_eq!(texture_cache(gb, || Ok("cache".into())), Some(("cache".into(), gb << 30)));
+        }
+    }
 
     #[test]
     fn an_error_is_said_with_its_causes() {

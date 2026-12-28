@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
+// VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
+// VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Use the build compiler and shader source in the native tests.
 //! The engine's pipelines as pipelines of the card.
@@ -488,6 +491,15 @@ impl Pipelines {
     /// [`Self::get`] for a pipeline a later draw may want: made when nothing else is to do.
     pub fn prepare(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
         self.shared.ask(of, quad, AHEAD)
+    }
+
+    // The advisor samples off the renderer. A queue count must not lock
+    // or traverse the signature cache as a full statistics report does.
+    pub(crate) fn progress(&self) -> (u64, u64) {
+        let s = &*self.shared;
+        let [made, failed, asked] = [&s.made, &s.failed, &s.asked].map(|n| n.load(Ordering::Acquire));
+        let finished = made + failed;
+        (finished, asked.saturating_sub(finished))
     }
 
     pub fn stats(&self) -> Stats {
@@ -1594,6 +1606,7 @@ pub(crate) mod tests {
         let c = pipelines.get(&described(V_CORNERS, None, Graphics { topology: TOPOLOGY_RECTANGLES, ..g }), false);
         assert!(Arc::ptr_eq(&a.plan, &c.plan) && !Arc::ptr_eq(&a, &c));
         assert_eq!((a.rectangles, c.rectangles), (Rectangles::No, Rectangles::GeometryStage));
+        assert_eq!(pipelines.progress(), (0, 4));
         assert_eq!(pipelines.stats(), Stats { waiting: 4, signatures: 2, plans: 2, ..Stats::default() });
     }
 
@@ -1617,6 +1630,7 @@ pub(crate) mod tests {
         // Made once though it came twice.
         let stats = pipelines.stats();
         assert_eq!((stats.made, stats.failed, stats.waiting), (4, 0, 0));
+        assert_eq!(pipelines.progress(), (stats.made + stats.failed, stats.waiting));
         assert!(ahead.iter().all(|m| m.state().is_some()) && lock(&pipelines.shared.queues).now.is_empty());
     }
 
@@ -1878,7 +1892,7 @@ pub(crate) mod tests {
         use std::collections::HashSet;
         use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 
-        use super::super::programs::Programs;
+        use super::super::programs::{Description, Programs};
         /// So many pipelines, and threads that draw with eight of them for a while and then with others.
         const OF: usize = 64;
         const THREADS: usize = 4;
@@ -1892,8 +1906,8 @@ pub(crate) mod tests {
             ];
             [&[1, 0][..], &V_TRIANGLE.to_le_bytes(), &[1], &of.concat()].concat().into()
         };
-        let all: Vec<Arc<[u8]>> = (1..=OF as u32).map(words).collect();
-        let describe = Box::new(move |object: usize| Some(all[object - 1].clone()));
+        let all: Vec<_> = (1..=OF as u32).map(words).map(Description::new).collect();
+        let describe = Box::new(move |programs: &Programs, object: usize| all[object - 1].program(programs, object));
         let programs = Programs::new(Pipelines::new(&device, pack, 3).unwrap().at_most(8), describe, Duration::from_secs(20));
         /// How often a thread came round, and the state it draws with now.
         #[derive(Default)]

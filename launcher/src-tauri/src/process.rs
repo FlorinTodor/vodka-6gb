@@ -94,6 +94,10 @@ pub struct Line {
 
 #[derive(Default)]
 struct Active {
+    #[cfg(windows)]
+    native_stop: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(windows)]
+    native_shortcuts: Option<crate::native_shortcuts::Channel>,
     kind: Option<Kind>,
     cancelled: bool,
 }

@@ -68,8 +68,8 @@ Whoever has it open just then is waited for, up to three seconds; if it cannot b
 Most options are fields of the engine's own settings, for which the console's version has no menu. They go into every block of settings the engine is
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, and the four effects of the screen that the engine has no setting
-for. `upscaler`, `upscaler_mode`, `frame_generation` and `reflex` are there with NVIDIA's files
-(`render/dlss.rs`, `render/streamline.rs`). The rest belong to things this program does not have yet,
+for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
+(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. The rest belong to things this program does not have yet,
 such as the high range. The log names those that are set.
 
 `frame_rate = auto` goes by the screen the window is on, and follows it to another one or to another rate (`system/window.rs`). The engine's field

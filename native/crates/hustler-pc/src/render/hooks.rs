@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
+// VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! The engine's graphics functions, replaced (`docs/PC_RENDER.md`, "The engine's functions").
 //!
 //! Every function of the engine's that records a command is here, in one of three ways:
@@ -15,8 +17,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Rel
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7;
-
 use super::buffers::Buffers;
 use super::clock;
 use super::device::Device;
@@ -28,6 +28,7 @@ use super::on256;
 use super::pool::{MORE, Pool};
 use super::present::FrameEnd;
 use super::screen::Screen;
+use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7;
 use super::recorder::{Inbox, Recorder, Renderer, Said, Work, waiting};
 use super::sheet::Sheets;
 use super::stock::Stock;
@@ -102,8 +103,12 @@ pub(super) fn base() -> Option<usize> {
     STATE.get().map(|s| s.base)
 }
 
-pub(super) fn pipelines_waiting() -> u64 {
-    STATE.get().map_or(0, |s| s.r.programs.waiting())
+pub(crate) fn frame_cap() -> Option<u32> {
+    STATE.get()?.device.frame_cap()
+}
+
+pub(super) fn pipeline_progress() -> (u64, u64) {
+    STATE.get().map_or((0, 0), |s| s.r.programs.progress())
 }
 
 pub(super) fn pictures_given_up() -> u64 {
@@ -170,7 +175,7 @@ fn with(ctx: usize, compute: bool, what: &'static str, f: impl FnOnce(&mut Recor
 }
 
 /// The engine has an upscaler called in the list at `list`: `f` records ours, with the textures of `objects`.
-pub(super) fn upscale(list: usize, objects: [usize; 5], f: impl FnOnce(&ID3D12GraphicsCommandList7, &super::dlss::Given)) -> Result<u64, String> {
+pub(super) fn upscale(list: usize, objects: [usize; 7], rr: Option<super::rr::Request>, f: impl FnOnce(&ID3D12GraphicsCommandList7, &mut super::dlss::Given)) -> Result<u64, String> {
     let s = STATE.get().ok_or("the renderer is not there")?;
     // The context whose list that is. (The engine's contexts stay for good.)
     // SAFETY: a context's own word; only its thread changes it, and if that is another thread it is another list.
@@ -179,7 +184,7 @@ pub(super) fn upscale(list: usize, objects: [usize; 5], f: impl FnOnce(&ID3D12Gr
     let ctx = ctx.ok_or_else(|| format!("nobody records into the list {list:#x}"))?;
     let mut done = Err("the context is busy".to_owned());
     // SAFETY: the engine calls for it on the thread that has the context.
-    with(ctx, false, "an upscaler", |r| done = unsafe { r.upscale(objects, f) });
+    with(ctx, false, "an upscaler", |r| done = unsafe { r.upscale(objects, rr, f) });
     done
 }
 

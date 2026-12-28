@@ -1,0 +1,405 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
+// VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
+// VODKA Continued, 2026-12-27. Port the live performance advisor from main (f71bf6b6).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-27. Shared by the Windows launcher and native runtime.
+// VODKA Continued, 2026-12-27. Append an optional overlay default.
+// VODKA Continued, 2026-12-27. Extend the launch mapping with display preferences.
+// VODKA Continued, 2026-12-27. Normalize missing positions as suggested by lixonik.
+//! One launch, including replacement processes. The desktop seeds three shortcuts
+//! before spawning the helper. Only the game writes the fourth byte, the live
+//! menu key. No filenames, settings text, user IDs or game logs cross this channel.
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicU8, Ordering};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE,
+    UnmapViewOfFile,
+};
+use windows::core::HSTRING;
+
+// VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
+pub(crate) const KEYS: [&str; 3] = ["menu_key", "panel_key", "first_person_key"];
+pub(crate) const UNSET: u8 = 0xff; // Zero is a real choice (Off).
+// Keep the original four bytes at the same offsets for older launchers
+// and games. The optional fifth byte holds mode + 1, zero means absent.
+const PREFIX: usize = 4;
+const WITH_MODE: usize = PREFIX + 1;
+const WITH_APPEARANCE: usize = WITH_MODE + 3;
+const WITH_ALERTS: usize = WITH_APPEARANCE + 1;
+const WITH_BANNER: usize = WITH_ALERTS + 1;
+// Scale as a whole percent, curve as linear (0) or quadratic (1).
+// Append the four optional defaults without changing any earlier offset.
+pub(crate) const STICKS: [(&str, u8); 4] = [
+    ("left_stick_sensitivity", 100),
+    ("left_stick_curve", 1),
+    ("right_stick_sensitivity", 100),
+    ("right_stick_curve", 1),
+];
+const WITH_STICKS: usize = WITH_BANNER + STICKS.len();
+const WITH_BUTTONS: usize = WITH_STICKS + 5 * 16;
+pub(crate) const EDGE: [&str; 4] = [
+    "controller_edge_left_paddle",
+    "controller_edge_right_paddle",
+    "controller_edge_left_fn",
+    "controller_edge_right_fn",
+];
+const WITH_EDGE: usize = WITH_BUTTONS + EDGE.len();
+// The ten sensitivity values from 0.3 to 3.0 are exact in twentieths.
+pub(crate) const TOUCH: [(&str, u8); 11] = [
+    ("controller_touchpad", 1),
+    ("controller_touchpad_sensitivity", 20),
+    ("controller_touchpad_invert", 1),
+    ("controller_swipe_up", 1),
+    ("controller_swipe_down", 1),
+    ("controller_swipe_left", 1),
+    ("controller_swipe_right", 1),
+    ("controller_swipe_up_hold", 1),
+    ("controller_swipe_down_hold", 1),
+    ("controller_swipe_left_hold", 1),
+    ("controller_swipe_right_hold", 1),
+];
+const SIZE: usize = WITH_EDGE + TOUCH.len();
+
+// Zero means no desktop layout. An unset button travels as 1, so even
+// an empty desktop layout is distinct from an older zero-padded mapping.
+macro_rules! buttons {
+    ($seat:literal) => {
+        [
+            concat!("controller_remap_", $seat, "cross"),
+            concat!("controller_remap_", $seat, "circle"),
+            concat!("controller_remap_", $seat, "square"),
+            concat!("controller_remap_", $seat, "triangle"),
+            concat!("controller_remap_", $seat, "l1"),
+            concat!("controller_remap_", $seat, "r1"),
+            concat!("controller_remap_", $seat, "l2"),
+            concat!("controller_remap_", $seat, "r2"),
+            concat!("controller_remap_", $seat, "l3"),
+            concat!("controller_remap_", $seat, "r3"),
+            concat!("controller_remap_", $seat, "up"),
+            concat!("controller_remap_", $seat, "down"),
+            concat!("controller_remap_", $seat, "left"),
+            concat!("controller_remap_", $seat, "right"),
+            concat!("controller_remap_", $seat, "options"),
+            concat!("controller_remap_", $seat, "touchpad_click"),
+        ]
+    };
+}
+pub(crate) const BUTTON_KEYS: [[&str; 16]; 5] = [
+    buttons!(""),
+    buttons!("drive_"),
+    buttons!("boat_"),
+    buttons!("fly_"),
+    buttons!("drone_"),
+];
+
+// Off, top-left and a missing value must stay distinct. The size and
+// opacity fields are whole percentages, not truncated fractional scales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Defaults {
+    pub(crate) keys: [u8; 3],
+    pub(crate) mode: u8,
+    pub(crate) alerts: u8,
+    pub(crate) hide_pipeline_banner: bool,
+    pub(crate) position: u8,
+    pub(crate) opacity: u8,
+    pub(crate) scale: u8,
+    pub(crate) sticks: [u8; 4],
+    pub(crate) buttons: Option<[[u8; 16]; 5]>,
+    pub(crate) edge: [u8; 4],
+    pub(crate) touch: [u8; TOUCH.len()],
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            keys: [UNSET; 3],
+            mode: UNSET,
+            alerts: UNSET,
+            hide_pipeline_banner: false,
+            position: UNSET,
+            opacity: UNSET,
+            scale: UNSET,
+            sticks: [UNSET; 4],
+            buttons: None,
+            edge: [UNSET; 4],
+            touch: [UNSET; TOUCH.len()],
+        }
+    }
+}
+
+fn overlay_mode(encoded: u8) -> Option<u8> {
+    encoded.checked_sub(1).filter(|mode| *mode <= 2)
+}
+
+// Positions 0..=5 travel as 1..=6. An older launcher also wrote
+// UNSET literally. Treat that and other unknown bytes as absent.
+fn encode_position(position: u8) -> u8 {
+    if position <= 5 { position + 1 } else { 0 }
+}
+
+fn decode_position(byte: u8) -> u8 {
+    match byte {
+        1..=6 => byte - 1,
+        _ => UNSET,
+    }
+}
+
+pub(crate) struct Channel(OwnedHandle);
+
+impl Channel {
+    /// The launcher creates the mapping first. The game only opens an existing one.
+    pub(crate) fn connect(id: &str, defaults: Option<Defaults>) -> io::Result<Self> {
+        if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let name = HSTRING::from(format!(r"Local\VodkaNativeKeys-v1-{id}"));
+        // SAFETY: the name lives through both calls. The successful handle is owned once.
+        let channel = unsafe {
+            if defaults.is_some() {
+                let raw = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    None,
+                    PAGE_READWRITE,
+                    0,
+                    SIZE as u32,
+                    &name,
+                )?;
+                let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+                let owned = OwnedHandle::from_raw_handle(raw.0);
+                if exists {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                Self(owned)
+            } else {
+                let raw = OpenFileMappingW(FILE_MAP_WRITE.0, false, &name)?;
+                Self(OwnedHandle::from_raw_handle(raw.0))
+            }
+        };
+        if let Some(Defaults {
+            keys,
+            mode,
+            alerts,
+            hide_pipeline_banner,
+            position,
+            opacity,
+            scale,
+            sticks,
+            buttons,
+            edge,
+            touch,
+        }) = defaults
+        {
+            channel.with_bytes::<SIZE, _>(|bytes| {
+                bytes[PREFIX].store(if mode <= 2 { mode + 1 } else { 0 }, Ordering::Release);
+                bytes[5].store(encode_position(position), Ordering::Release);
+                bytes[6].store(opacity, Ordering::Release);
+                bytes[7].store(scale, Ordering::Release);
+                // As with the overlay mode, zero is absent and one means Off.
+                bytes[WITH_APPEARANCE]
+                    .store(if alerts <= 2 { alerts + 1 } else { 0 }, Ordering::Release);
+                bytes[WITH_ALERTS].store(u8::from(hide_pipeline_banner), Ordering::Release);
+                for (byte, value) in bytes[WITH_BANNER..].iter().zip(sticks) {
+                    // Zero-filled older mappings and UNSET both mean no override.
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                if let Some(layout) = buttons {
+                    for (byte, value) in bytes[WITH_STICKS..].iter().zip(layout.into_iter().flatten()) {
+                        byte.store(value.saturating_add(1), Ordering::Release);
+                    }
+                }
+                // Keep a missing profile distinct from an explicit Off.
+                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch)) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (slot, value) in bytes.iter().zip(keys) {
+                    slot.store(value, Ordering::Release);
+                }
+            })?;
+        }
+        Ok(channel)
+    }
+
+    // Map only on launch, a shortcut edit or a visible desktop status refresh.
+    fn with_bytes<const N: usize, T>(&self, f: impl FnOnce(&[AtomicU8; N]) -> T) -> io::Result<T> {
+        // SAFETY: the mapping stays owned throughout the call. The mapped view is
+        // aligned for byte atomics. No references escape the closure or survive unmap.
+        unsafe {
+            let view = MapViewOfFile(HANDLE(self.0.as_raw_handle()), FILE_MAP_WRITE, 0, 0, N);
+            if view.Value.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let result = f(&*view.Value.cast::<[AtomicU8; N]>());
+            UnmapViewOfFile(view)?;
+            Ok(result)
+        }
+    }
+
+    // An older mapping may reject a larger view or supply a zeroed tail.
+    // Either leaves the four shortcut bytes usable and the mode unset.
+    #[allow(dead_code)] // Only the game reads the desktop default.
+    pub(crate) fn overlay(&self) -> Option<u8> {
+        let byte = self
+            .with_bytes::<WITH_MODE, _>(|bytes| bytes[PREFIX].load(Ordering::Acquire))
+            .ok()?;
+        overlay_mode(byte)
+    }
+
+    // Keep the four- and five-byte reads independent. Older mappings may
+    // reject this longer view or provide only zeroes after their prefix.
+    pub(crate) fn appearance(&self) -> [u8; 3] {
+        self.with_bytes::<WITH_APPEARANCE, _>(|bytes| {
+            [
+                decode_position(bytes[5].load(Ordering::Acquire)),
+                bytes[6].load(Ordering::Acquire),
+                bytes[7].load(Ordering::Acquire),
+            ]
+        })
+        .unwrap_or([UNSET; 3])
+    }
+
+    pub(crate) fn alerts(&self) -> Option<u8> {
+        let byte = self
+            .with_bytes::<WITH_ALERTS, _>(|b| b[WITH_APPEARANCE].load(Ordering::Acquire))
+            .ok()?;
+        overlay_mode(byte)
+    }
+
+    pub(crate) fn hide_pipeline_banner(&self) -> bool {
+        self.with_bytes::<WITH_BANNER, _>(|bytes| bytes[WITH_ALERTS].load(Ordering::Acquire))
+            .ok()
+            == Some(1)
+    }
+
+    pub(crate) fn sticks(&self) -> [u8; 4] {
+        self.with_bytes::<WITH_STICKS, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_BANNER + i].load(Ordering::Acquire).wrapping_sub(1))
+        })
+        .unwrap_or([UNSET; 4])
+    }
+
+    pub(crate) fn buttons(&self) -> Option<[[u8; 16]; 5]> {
+        self.with_bytes::<WITH_BUTTONS, _>(|bytes| {
+            let mut layout = [[0; 16]; 5];
+            for (slot, byte) in layout.iter_mut().flatten().zip(&bytes[WITH_STICKS..]) {
+                *slot = byte.load(Ordering::Acquire).checked_sub(1).filter(|&b| b <= 16)?;
+            }
+            Some(layout)
+        }).ok()?
+    }
+
+    pub(crate) fn edge(&self) -> [u8; 4] {
+        self.with_bytes::<WITH_EDGE, _>(|bytes| {
+            std::array::from_fn(|i| {
+                let value = bytes[WITH_BUTTONS + i].load(Ordering::Acquire).wrapping_sub(1);
+                if value <= 16 { value } else { UNSET }
+            })
+        }).unwrap_or([UNSET; 4])
+    }
+
+    pub(crate) fn touch(&self) -> [u8; TOUCH.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_EDGE + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; TOUCH.len()])
+    }
+
+    pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
+        self.with_bytes::<PREFIX, _>(|bytes| {
+            std::array::from_fn(|i| bytes[i].load(Ordering::Acquire))
+        })
+    }
+
+    pub(crate) fn report(&self, menu: u8) -> io::Result<()> {
+        self.with_bytes::<PREFIX, _>(|bytes| bytes[3].store(menu, Ordering::Release))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::GUID;
+
+    #[test]
+    fn missing_and_unknown_overlay_bytes_do_not_override_native_choices() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, UNSET].map(overlay_mode),
+            [None, Some(0), Some(1), Some(2), None, None]
+        );
+    }
+
+    #[test]
+    fn positions_round_trip_and_unknown_bytes_are_absent() {
+        for position in 0..=5 {
+            assert_eq!(encode_position(position), position + 1);
+            assert_eq!(decode_position(position + 1), position);
+        }
+        assert_eq!(decode_position(0), UNSET);
+        for position in 6..=u8::MAX {
+            assert_eq!(encode_position(position), 0);
+        }
+        for byte in 7..=u8::MAX {
+            assert_eq!(decode_position(byte), UNSET);
+        }
+    }
+
+    #[test]
+    fn shortcut_defaults_survive_a_restart_and_the_hint_is_per_launch() {
+        assert!(Channel::connect("bad", None).is_err());
+        let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+        assert!(Channel::connect(&id, None).is_err());
+        let keys = [0x72, UNSET, 0];
+        let defaults = Defaults {
+            keys,
+            mode: 2,
+            alerts: 0,
+            hide_pipeline_banner: true,
+            position: 0,
+            opacity: 65,
+            scale: 125,
+            sticks: [25, 0, 175, 1],
+            edge: [1, 16, 0, UNSET],
+            touch: [3, 60, 1, 0, 1, 2, 3, 16, UNSET, 7, 8],
+            buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
+        };
+        let desktop = Channel::connect(&id, Some(defaults)).unwrap();
+        assert!(Channel::connect(&id, Some(Defaults::default())).is_err());
+        assert_eq!(desktop.read().unwrap(), [0x72, UNSET, 0, 0]);
+        for vk in [0x72, 0x79, 0x71] {
+            let game = Channel::connect(&id, None).unwrap();
+            assert_eq!(game.read().unwrap()[..3], keys);
+            assert_eq!(game.overlay(), Some(2));
+            assert_eq!(game.alerts(), Some(0));
+            assert!(game.hide_pipeline_banner());
+            assert_eq!(game.appearance(), [0, 65, 125]);
+            assert_eq!(game.sticks(), [25, 0, 175, 1]);
+            assert_eq!(game.buttons(), defaults.buttons);
+            assert_eq!(game.edge(), defaults.edge);
+            assert_eq!(game.touch(), defaults.touch);
+            game.report(vk).unwrap();
+            assert_eq!(desktop.read().unwrap()[3], vk);
+        }
+        drop(desktop);
+        assert!(Channel::connect(&id, None).is_err());
+
+        let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.appearance(), [UNSET; 3]);
+        assert_eq!(game.sticks(), [UNSET; 4]);
+        assert_eq!(game.buttons(), None);
+        assert_eq!(game.edge(), [UNSET; 4]);
+        assert_eq!(game.touch(), [UNSET; TOUCH.len()]);
+        assert_eq!(game.alerts(), None);
+        assert!(!game.hide_pipeline_banner());
+        assert_eq!(
+            desktop
+                .with_bytes::<SIZE, _>(|b| b[5].load(Ordering::Acquire))
+                .unwrap(),
+            0
+        );
+    }
+}

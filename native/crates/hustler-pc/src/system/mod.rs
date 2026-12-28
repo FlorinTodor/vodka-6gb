@@ -14,6 +14,9 @@ mod network;
 pub(crate) mod pieces;
 pub mod program;
 mod reads;
+// VODKA Continued, 2026-12-27. Share the native restart handoff with the first-run collector.
+#[path = "../../../../restart.rs"]
+pub(crate) mod restart;
 mod saves;
 mod services;
 mod store;

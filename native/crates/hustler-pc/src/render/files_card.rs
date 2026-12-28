@@ -1,3 +1,7 @@
+// VODKA Continued, 2026-12-27. Use the same effective VRAM budget for texture trimming and reuse.
+// VODKA Continued, 2026-12-26. Reuse the newest matching file texture without scanning its queue.
+// VODKA Continued, 2026-12-26. Drain spare textures in arrival order under memory pressure.
+// VODKA Continued, 2026-12-26. Account for file textures released before placement.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! The card's side of the files' textures (`docs/PC_RENDER.md`, "The files' textures"): memory for them, the textures ([`Tex`]), room in which the
 //! processor lays their rows out ([`Card::lay`]), and the queue that copies those ([`Worker`]).
@@ -42,8 +46,6 @@ const MOVES: [(usize, u64); 2] = [(48, 8 << 20), (256, 48 << 20)];
 /// A heap that is not empty after so long is used again, and left alone for a while.
 const STUBBORN: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_secs(20);
-/// The card is short of memory when Windows lets us have less than so much more.
-const SHORT: u64 = 768 << 20;
 /// Textures nobody has any more stay for the next ones of their kind: so many bytes of them, for so long. (None while the card is short.)
 const SPARE: u64 = 192 << 20;
 const SPARE_FOR: Duration = Duration::from_secs(5);
@@ -156,14 +158,47 @@ impl Spares {
 
     /// The last that came of a kind, if its place is `good`.
     fn take(&mut self, like: &Like, good: impl FnOnce(&Place) -> bool) -> Option<(ID3D12Resource, Place)> {
-        let number = self.all.get(like)?.back()?.0;
-        good(&self.came.get(&number)?.1).then(|| self.remove(number)).flatten()
+        let queue = self.all.get_mut(like)?;
+        let number = queue.back()?.0;
+        let std::collections::btree_map::Entry::Occupied(entry) = self.came.entry(number) else { return None };
+        if !good(&entry.get().1) {
+            return None;
+        }
+        // Only this spare can be reused. Leave both indexes intact until its heap is accepted.
+        let (_, resource) = queue.pop_back()?;
+        let (_, place, _) = entry.remove();
+        self.bytes -= place.bytes;
+        if queue.is_empty() {
+            self.all.remove(like);
+        }
+        Some((resource, place))
     }
 
     /// The oldest, if there are more than there may be.
     fn too_many(&mut self) -> Option<(ID3D12Resource, Place)> {
         let number = *self.came.first_key_value().filter(|_| self.bytes > self.most)?.0;
         self.remove(number)
+    }
+
+    /// All spares in arrival order. Each description's queue has the same order as its entries
+    /// in `came`, even after individual removals. Release the resources outside the lock.
+    fn drain(&mut self) -> Vec<(ID3D12Resource, Place)> {
+        // An empty map can still have storage for the next spare.
+        if self.came.is_empty() {
+            return Vec::new();
+        }
+        let mut over = Vec::with_capacity(self.came.len());
+        for (number, (like, place, _)) in std::mem::take(&mut self.came) {
+            let queue = self.all.get_mut(&like).expect("a queue for every spare");
+            let (n, resource) = queue.pop_front().expect("a queued spare");
+            if queue.is_empty() {
+                self.all.remove(&like);
+            }
+            debug_assert_eq!(n, number);
+            over.push((resource, place));
+        }
+        self.bytes = 0;
+        over
     }
 
     /// Those that have been here for so long, and those whose place is not `good`.
@@ -222,6 +257,8 @@ enum Stand {
 
 /// A texture of the files' on the card, with the levels from one on.
 pub(super) struct Tex {
+    /// The original file name, even if its handle has gone by the time the copy finishes.
+    pub(super) name: Option<super::files::Name>,
     me: Weak<Tex>,
     card: Arc<Card>,
     desc: D3D12_RESOURCE_DESC1,
@@ -244,6 +281,10 @@ pub(super) struct Tex {
 impl Tex {
     /// For the levels of `key` from `first` on. The card is asked for it when somebody needs it.
     pub(super) fn new(card: &Arc<Card>, key: &Key, layout: &Layout, first: u32) -> Arc<Tex> {
+        Self::with_name(card, key, layout, first, None)
+    }
+
+    pub(super) fn with_name(card: &Arc<Card>, key: &Key, layout: &Layout, first: u32, name: Option<super::files::Name>) -> Arc<Tex> {
         let l = &layout.desc;
         let held = first.min(l.mips - 1);
         let top = |n: u32| (n >> held).max(1);
@@ -266,6 +307,7 @@ impl Tex {
         };
         let finest = Rows::of(layout, base, 1).bytes();
         Arc::new_cyclic(|me| Tex {
+            name,
             me: me.clone(),
             card: card.clone(),
             desc,
@@ -724,14 +766,14 @@ impl Card {
         heaps.iter().flatten().flatten().fold((0, spares.bytes), |(all, free), h| (all + h.bytes, free + h.bytes - h.used))
     }
 
-    /// What Windows lets us have of the card's memory, and what we have.
+    /// The current local budget after the launch cap, and the actual usage.
     pub(super) fn budget(&self) -> Option<(u64, u64)> {
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
-        let room = super::card::pretended(info.Budget);
-        self.short.store(info.CurrentUsage + SHORT > room, Relaxed);
-        Some((room, info.CurrentUsage))
+        let budget = super::card::local_budget(super::card::pretended(info.Budget));
+        self.short.store(super::card::low_memory(info.CurrentUsage, budget), Relaxed);
+        Some((budget, info.CurrentUsage))
     }
 
     fn chunk(&self, bytes: u64) -> Result<Arc<Chunk>, String> {
@@ -1255,9 +1297,13 @@ impl Worker {
         card.choose();
         let over = {
             let mut spares = lock(&card.spares);
-            let heaps = lock(&card.heaps);
-            let good = |p: &Place| heaps[p.kind].get(p.heap).is_some_and(|h| h.as_ref().is_some_and(|h| h.closing.is_none()));
-            spares.over(if short { Duration::ZERO } else { SPARE_FOR }, good)
+            if short {
+                spares.drain()
+            } else {
+                let heaps = lock(&card.heaps);
+                let good = |p: &Place| heaps[p.kind].get(p.heap).is_some_and(|h| h.as_ref().is_some_and(|h| h.closing.is_none()));
+                spares.over(SPARE_FOR, good)
+            }
         };
         over.into_iter().for_each(|one| card.free(one));
         let chunks = {
@@ -1441,6 +1487,54 @@ mod tests {
         let gone = lock(&card.spares).over(Duration::ZERO, |_| true);
         assert_eq!((gone.len(), there(), lock(&card.spares).bytes), (2, 0, 0));
         gone.into_iter().for_each(|one| card.free(one));
+        assert_eq!((gpu.complaints(), card.counts.failed.load(Relaxed)), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn draining_spares_keeps_each_resource_with_its_place() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).expect("a card");
+        let make = |width| {
+            let k = described(3, width, 64, 1, 1, 28);
+            let l = tiles::layout(&k).expect("a layout");
+            let t = Tex::new(&card, &k, &l, 0);
+            let m = t.there().expect("a texture");
+            (t, (m.resource.as_raw(), m.place))
+        };
+        let (a, first) = make(64);
+        let (b, second) = make(128);
+        let (c, third) = make(64);
+        let (d, fourth) = make(64);
+        let like = d.like();
+        drop((a, b, c, d));
+        Worker::default().turn(&card, &mut |_| ());
+        {
+            let mut spares = lock(&card.spares);
+            let bytes = spares.bytes;
+            // Rejecting the newest must not take an older match or lose the rejected one.
+            assert!(spares.take(&like, |p| *p != fourth.1).is_none());
+            assert_eq!((spares.bytes, spares.came.len(), spares.all[&like].len()), (bytes, 4, 3));
+        }
+        let (live, reused) = make(64);
+        assert_eq!(reused, fourth);
+        let gone = lock(&card.spares).drain();
+        let places: Vec<_> = gone.iter().map(|(r, p)| (r.as_raw(), *p)).collect();
+        assert_eq!(places, [first, second, third]);
+        gone.into_iter().for_each(|one| card.free(one));
+        assert_eq!(lock(&card.spares).bytes, 0);
+        let (all, free) = card.memory();
+        assert_eq!(all - free, live.bytes());
+        drop(live);
+        card.short.store(true, Relaxed);
+        Worker::default().turn(&card, &mut |_| ());
+        {
+            let spares = lock(&card.spares);
+            assert!(spares.came.is_empty() && spares.all.is_empty());
+            assert_eq!(spares.bytes, 0);
+        }
+        let (all, free) = card.memory();
+        assert_eq!(all, free);
         assert_eq!((gpu.complaints(), card.counts.failed.load(Relaxed)), (Vec::new(), 0));
     }
 

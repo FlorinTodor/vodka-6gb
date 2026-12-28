@@ -259,7 +259,7 @@ export async function startOnQuality(): Promise<void> {
   await saved
 }
 
-let historyEntry: { profile: string; dataDir: string; id?: string; undo?: GraphicsPreset } | undefined
+let historyEntry: { profile: string; dataDir: string; id?: string; undo?: GraphicsPreset; beforeTest?: GraphicsPreset | null } | undefined
 
 export function clearPresetHistory(): void {
   historyEntry = undefined
@@ -310,36 +310,40 @@ function rememberCustom(undo: GraphicsPreset): void {
 // What the test replaced beside a tier's own keys: given back by the next preset, also after a restart.
 const extrasKey = () => mixKey().replace('custom-preset', 'before-test')
 
-function rememberExtras(): void {
+function rememberExtras(before: GraphicsPreset | null): void {
   const key = extrasKey()
-  const snapshot = JSON.stringify(presetUndo({ launch: testLaunch, settings: testExtras }))
+  const snapshot = JSON.stringify(before && { ...before, pending: true })
   try {
     localStorage.setItem(key, snapshot)
     sessionMixes.delete(key)
   } catch {
-    sessionMixes.set(key, snapshot) // As for the custom mix.
+    sessionMixes.set(key, snapshot)
   }
 }
 
-function extrasBefore(): GraphicsPreset {
-  const defaults: Partial<LaunchOptions> = state.boot?.defaultLaunch ?? {}
-  const launch: Record<string, unknown> = Object.fromEntries(Object.entries(defaults).filter(([key]) => key in testLaunch))
-  const settings: Values = Object.fromEntries(Object.keys(testExtras).map(key => [key, 'default']))
+// The test remains responsible for its overrides even if a tier setting changes.
+// Older snapshots were never cleared, so trust those only while the test still matches.
+function extrasBefore(): GraphicsPreset | undefined {
+  const launch: Partial<LaunchOptions> = {}
+  const settings: Values = {}
   try {
     const key = extrasKey()
     const saved = JSON.parse(sessionMixes.get(key) ?? localStorage.getItem(key) ?? 'null')
+    if (!saved?.launch || !saved.settings || (saved.pending !== true && !testing())) return
     for (const [key, value] of Object.entries(testLaunch)) {
-      if (typeof saved?.launch?.[key] === typeof value) launch[key] = saved.launch[key]
+      if (state.config.launch[key as keyof LaunchOptions] === value && typeof saved.launch[key] === typeof value) {
+        Object.assign(launch, { [key]: saved.launch[key] })
+      }
     }
-    for (const key of Object.keys(settings)) {
-      const value = saved?.settings?.[key]
-      if (typeof value === 'string' && value && !/[\r\n\0]/.test(value)) settings[key] = value
+    for (const [key, expected] of Object.entries(testExtras)) {
+      const value = saved.settings[key]
+      if (settingValue(key) === expected && typeof value === 'string' && value && !/[\r\n\0]/.test(value)) settings[key] = value
     }
   } catch {
-    // Unreadable: the defaults come back.
+    return
   }
   for (const key of presetOverrides()) delete settings[key]
-  return { launch: launch as Partial<LaunchOptions>, settings }
+  return { launch, settings }
 }
 
 export function customPreset(): GraphicsPreset | undefined {
@@ -367,13 +371,27 @@ export function customPreset(): GraphicsPreset | undefined {
 
 export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string): void {
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  const undo = presetUndo(edit)
   const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
-  const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
+  const beforeTest = tier ? extrasBefore() : undefined
+  if (beforeTest && tier !== TEST) {
+    edit = { launch: { ...beforeTest.launch, ...edit.launch }, settings: { ...beforeTest.settings, ...edit.settings } }
+  }
+  const undo = presetUndo(edit)
+  const leavingCustom = tier && !beforeTest && !graphicsPresets().some(matchesPreset)
   if (state.config.activeProfile === 'Default') forkDefaultProfile()
-  if (leavingCustom) rememberCustom(undo)
-  if (tier === TEST) rememberExtras()
-  historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
+  // Test-only settings must not become permanent members of the Custom mix.
+  if (leavingCustom) rememberCustom(tier === TEST ? presetUndo(graphicsPresets()[0]) : undo)
+  if (tier === TEST) {
+    const current = presetUndo({ launch: testLaunch, settings: testExtras })
+    rememberExtras({
+      launch: { ...current.launch, ...beforeTest?.launch },
+      settings: { ...current.settings, ...beforeTest?.settings },
+    })
+  } else if (beforeTest) rememberExtras(null)
+  historyEntry = {
+    profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo,
+    beforeTest: tier === TEST ? beforeTest ?? null : beforeTest,
+  }
   applyPreset(edit, label)
   views.refreshSettingsViewPreservingFocus()
 }
@@ -405,23 +423,21 @@ export function applyConsoleProfile(id: string): void {
 
 export function applyGraphicsPreset(id: string): void {
   if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  const back = testing() ? extrasBefore() : undefined
-  const leaving = (edit: GraphicsPreset): GraphicsPreset => back
-    ? { launch: { ...back.launch, ...edit.launch }, settings: { ...back.settings, ...edit.settings } } : edit
   if (id === 'custom') {
     const saved = customPreset()
-    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(leaving(saved), t('Custom'))
+    if (saved && graphicsPresets().some(matchesPreset)) applyWithUndo(saved, t('Custom'), id)
     return
   }
   const preset = graphicsPresets().find(item => item.id === id)
-  if (!preset || id === TEST && back) return
-  applyWithUndo(leaving(preset), t(preset.label), id)
+  if (!preset || id === TEST && testing()) return
+  applyWithUndo(preset, t(preset.label), id)
 }
 
 export function undoGraphicsPreset(): void {
   const entry = presetHistory()
   if (!entry?.undo || state.editingProfile) return
   for (const key of presetOverrides()) delete entry.undo.settings[key]
+  if (entry.beforeTest !== undefined) rememberExtras(entry.beforeTest)
   applyPreset(entry.undo, t('Undo'))
   entry.undo = undefined
   views.refreshSettingsViewPreservingFocus()

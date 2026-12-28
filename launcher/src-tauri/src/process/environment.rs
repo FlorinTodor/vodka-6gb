@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 use super::*;
 
@@ -201,6 +202,17 @@ pub(super) fn build(
             },
         },
     )
+}
+
+pub(super) fn dlss_presets(child: &mut Command, launch: &config::LaunchOptions) {
+    // Keep both hints for F10 toggles and frames where RR falls back to SR.
+    // The desktop encodes Auto as "auto" for RR and "default" for SR.
+    if launch.rr_preset != "auto" {
+        child.env("LARP_RR_PRESET", &launch.rr_preset);
+    }
+    if launch.dlss_preset != DEFAULT {
+        child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
+    }
 }
 
 pub(super) fn dualsense_output(child: &mut Command, launch: &config::LaunchOptions) {
@@ -523,14 +535,7 @@ fn build_for_adapter(
         return Ok(child);
     }
 
-    // Keep both hints for F10 toggles and frames where RR falls back to SR.
-    // Auto leaves the runtime's driver-aware choice intact. "default" asks NGX.
-    if launch.rr_preset != "auto" {
-        child.env("LARP_RR_PRESET", &launch.rr_preset);
-    }
-    if launch.dlss_preset != DEFAULT {
-        child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
-    }
+    dlss_presets(&mut child, launch);
     let owned = [
         (launch.ultimate_edition, "9PN4LLBR8RCH"),
         (launch.vice_city_pack, "9PLVSSH8849X"),

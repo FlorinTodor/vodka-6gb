@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
@@ -90,11 +91,9 @@ fn play_command(
         cmd.env_remove(key);
     }
     crate::process::environment::dualsense_output(&mut cmd, launch);
-    // The helper accepts a preset only from the active profile for this play.
-    cmd.env_remove("LARP_RR_PRESET");
-    if launch.rr_preset != "auto" {
-        cmd.env("LARP_RR_PRESET", &launch.rr_preset);
-    }
+    // Do not inherit stale overrides when the active profile asks for Auto.
+    cmd.env_remove("LARP_RR_PRESET").env_remove("LARP_DLSS_PRESET");
+    crate::process::environment::dlss_presets(&mut cmd, launch);
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
     } else if launch.ultrawide {
@@ -791,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn native_play_passes_the_saved_rr_preset_only_on_nvidia() {
+    fn native_play_passes_the_saved_dlss_presets_only_on_nvidia() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut saved = Config::default();
@@ -799,16 +798,22 @@ mod tests {
         saved.paths.data_dir = base.join("data");
         std::fs::create_dir(&saved.paths.game_dir).unwrap();
         std::fs::create_dir(&saved.paths.data_dir).unwrap();
-        for &preset in config::RR_PRESETS {
-            saved.launch.rr_preset = preset.into();
-            for vendor in [Some(0x10de), Some(0x1002), None] {
-                let mut effective = saved.clone();
-                configure_for_vendor(&mut effective, Kind::Play, vendor).unwrap();
-                let cmd = play_command(Path::new("helper"), &effective, "id", base, None).unwrap();
-                let (_, value) = cmd.get_envs().find(|(k, _)| *k == "LARP_RR_PRESET").unwrap();
-                let expected = (vendor == Some(0x10de) && preset != "auto").then_some(preset);
-                assert_eq!(value.and_then(|v| v.to_str()), expected);
-                assert_eq!(saved.launch.rr_preset, preset);
+        for &rr in config::RR_PRESETS {
+            for &sr in config::DLSS_PRESETS {
+                saved.launch.rr_preset = rr.into();
+                saved.launch.dlss_preset = sr.into();
+                for vendor in [Some(0x10de), Some(0x1002), None] {
+                    let mut effective = saved.clone();
+                    configure_for_vendor(&mut effective, Kind::Play, vendor).unwrap();
+                    let cmd = play_command(Path::new("helper"), &effective, "id", base, None).unwrap();
+                    for (key, preset, auto) in [("LARP_RR_PRESET", rr, "auto"), ("LARP_DLSS_PRESET", sr, DEFAULT)] {
+                        let (_, value) = cmd.get_envs().find(|(k, _)| *k == key).unwrap();
+                        let expected = (vendor == Some(0x10de) && preset != auto).then_some(preset);
+                        assert_eq!(value.and_then(|v| v.to_str()), expected, "{key} with {sr} and {rr}");
+                    }
+                    assert_eq!(saved.launch.rr_preset, rr);
+                    assert_eq!(saved.launch.dlss_preset, sr);
+                }
             }
         }
     }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
@@ -41,7 +42,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress, manual GPU diagnostics, the Ray Reconstruction preset and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress, manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -109,6 +110,7 @@ struct Session {
     desktop_stop: Option<String>,
     bindings: Option<PathBuf>,
     controller_only: Option<&'static str>,
+    dlss_preset: Option<String>,
     rr_preset: Option<String>,
     pad_output: PadOutput,
     dred: Option<&'static str>,
@@ -137,6 +139,7 @@ struct Launch {
     dstorage_cache_gb: Option<u64>,
     gpu_crash_diagnostics: bool,
     hide_pipeline_banner: bool,
+    dlss_preset: Option<String>,
     rr_preset: Option<String>,
     #[serde(flatten)]
     pad_output: PadOutput,
@@ -151,6 +154,7 @@ impl Default for Launch {
             stream_budget: None,
             dstorage_cache_gb: None,
             gpu_crash_diagnostics: false,
+            dlss_preset: None,
             rr_preset: None,
             pad_output: PadOutput::default(),
             hide_pipeline_banner: false,
@@ -247,6 +251,13 @@ fn card_record(hosted: bool, asked: Option<&str>) -> &'static str {
         Some(asked) if hosted && !["", "0", "off"].contains(&asked) => "1",
         _ => "faults",
     }
+}
+
+// Windows may retain the spelling of an inherited key after an override.
+fn preset_request<'a>(cmd: &'a Command, key: &str) -> Option<&'a OsStr> {
+    cmd.get_envs()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, value)| value)
 }
 
 fn child(exe: &Path, cwd: &Path, hosted: bool) -> Command {
@@ -629,6 +640,7 @@ impl Session {
         let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
         if desktop_stop.is_some() && config.is_none() {
             saved.pad_output = PadOutput::from_desktop(|name| env::var(name).ok());
+            saved.dlss_preset = env::var("LARP_DLSS_PRESET").ok();
             saved.rr_preset = env::var("LARP_RR_PRESET").ok();
         }
         let resolution = resolution.unwrap_or(match saved.resolution.as_str() {
@@ -684,6 +696,7 @@ impl Session {
             bindings,
             controller_only,
             pad_output: saved.pad_output,
+            dlss_preset: saved.dlss_preset,
             rr_preset: saved.rr_preset,
             desktop_stop,
             dred,
@@ -823,12 +836,15 @@ impl Session {
         }
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
-            // Hosted play already has the launcher's environment. Auto leaves
-            // the standalone file in charge, while "default" asks NVIDIA.
-            if !self.hosted && !check && self.action != Action::Prepare
-                && let Some(preset @ ("D" | "E" | "F" | "default")) = self.rr_preset.as_deref()
-            {
-                cmd.env("LARP_RR_PRESET", preset);
+            // Hosted play already has the launcher's environment. For SR
+            // "default" means Auto. Only RR uses that word to ask NVIDIA.
+            if !self.hosted && !check && self.action != Action::Prepare {
+                if let Some(preset @ ("J" | "K" | "L" | "M")) = self.dlss_preset.as_deref() {
+                    cmd.env("LARP_DLSS_PRESET", preset);
+                }
+                if let Some(preset @ ("D" | "E" | "F" | "default")) = self.rr_preset.as_deref() {
+                    cmd.env("LARP_RR_PRESET", preset);
+                }
             }
             if !check && let Some(helper) = &self.helper {
                 helper.configure(&mut cmd, &self.sdk());
@@ -1072,7 +1088,10 @@ impl Session {
                 println!("GPU crash diagnostics requested: {details}");
             }
             let mut preview = self.runtime(&self.root.join("<generation>"), false);
-            if let Some((_, Some(value))) = preview.get_envs().find(|(k, _)| *k == "LARP_RR_PRESET") {
+            if let Some(value) = preset_request(&preview, "LARP_DLSS_PRESET") {
+                println!("Super Resolution preset requested: {}", value.to_string_lossy());
+            }
+            if let Some(value) = preset_request(&preview, "LARP_RR_PRESET") {
                 let preset = if value == "default" { "NVIDIA default".into() } else { value.to_string_lossy() };
                 println!("Ray Reconstruction preset requested: {preset}");
             }

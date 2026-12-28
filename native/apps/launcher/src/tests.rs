@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
@@ -532,14 +533,30 @@ fn texture_cache_limit_only_applies_to_play() {
 }
 
 #[test]
-fn rr_preset_only_reaches_nvidia_play_from_the_selected_profile() {
-    const KEY: &str = "LARP_RR_PRESET";
+fn plan_finds_preset_overrides_with_inherited_windows_key_casing() {
+    let mut preview = Command::new("unused");
+    for (key, inherited, value) in [
+        ("LARP_DLSS_PRESET", "larp_dlss_preset", "K"),
+        ("LARP_RR_PRESET", "LaRp_rR_pReSeT", "F"),
+    ] {
+        preview.env_remove(inherited);
+        assert_eq!(preset_request(&preview, key), None);
+        preview.env(key, value);
+        assert_eq!(preset_request(&preview, key), Some(OsStr::new(value)));
+    }
+}
+
+#[test]
+fn dlss_presets_only_reach_nvidia_play_from_the_selected_profile() {
+    const SR: &str = "LARP_DLSS_PRESET";
+    const RR: &str = "LARP_RR_PRESET";
     const CHILD: &str = "VODKA_TEST_RR_PROFILE";
     if env::var_os(CHILD).is_none() {
         let output = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "tests::rr_preset_only_reaches_nvidia_play_from_the_selected_profile"])
+            .args(["--exact", "tests::dlss_presets_only_reach_nvidia_play_from_the_selected_profile"])
             .env(CHILD, "1")
-            .env(KEY, "E")
+            .env(SR, "J")
+            .env(RR, "E")
             .output().unwrap();
         let log = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && log.contains("1 passed"), "{log}");
@@ -549,31 +566,39 @@ fn rr_preset_only_reaches_nvidia_play_from_the_selected_profile() {
     let path = dir.0.join("launcher-config.json");
     let file = path.to_str().unwrap();
     let id = "0123456789abcdef0123456789abcdef";
-    let value = |cmd: Command| {
-        cmd.get_envs().find(|(k, _)| *k == KEY).map(|(_, v)| v.map(|s| s.to_owned()))
+    let values = |cmd: Command| {
+        [SR, RR].map(|key| cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v.map(|s| s.to_owned())))
     };
     let play = |args: &[&str]| dir.session("play", args).unwrap().runtime(&dir.0, false);
-    // In this child an inherited E must be removed unless the launcher chose it.
-    assert_eq!(value(play(&["--nvidia"])), Some(None));
-    assert_eq!(value(play(&["--nvidia", "--hosted"])), None);
-    assert_eq!(value(play(&["--nvidia", "--desktop-stop", id])), Some(Some("E".into())));
-    assert_eq!(value(play(&["--desktop-stop", id])), Some(None));
-    for preset in ["auto", "default", "D", "E", "F", "bad", "6", ""] {
-        let text = serde_json::json!({"launch": {"rrPreset": preset}}).to_string();
+    let cleared = [Some(None), Some(None)];
+    // Without an explicit launcher, remove both inherited hints.
+    assert_eq!(values(play(&["--nvidia"])), cleared);
+    assert_eq!(values(play(&["--nvidia", "--hosted"])), [None, None]);
+    let desktop = play(&["--nvidia", "--desktop-stop", id]);
+    assert_eq!(values(desktop), [Some(Some("J".into())), Some(Some("E".into()))]);
+    assert_eq!(values(play(&["--desktop-stop", id])), cleared);
+    for (sr, rr) in [
+        ("default", "auto"), ("default", "default"), ("J", "auto"), ("K", "default"),
+        ("L", "D"), ("M", "E"), ("F", "F"), ("13", "6"), ("J", "bad"), ("", ""),
+    ] {
+        let text = serde_json::json!({"launch": {"dlssPreset": sr, "rrPreset": rr}}).to_string();
         fs::write(&path, &text).unwrap();
-        let expected: Option<std::ffi::OsString> = matches!(preset, "default" | "D" | "E" | "F").then(|| preset.into());
+        let expected: [Option<Option<std::ffi::OsString>>; 2] = [
+            Some(matches!(sr, "J" | "K" | "L" | "M").then(|| sr.into())),
+            Some(matches!(rr, "default" | "D" | "E" | "F").then(|| rr.into())),
+        ];
         for action in ["play", "plan"] {
             let mut session = dir.session(action, &["--launcher-config", file]).unwrap();
-            assert_eq!(value(session.runtime(&dir.0, false)), Some(None));
+            assert_eq!(values(session.runtime(&dir.0, false)), cleared);
             session.nvidia = true; // Remembered from preparation.
-            assert_eq!(value(session.runtime(&dir.0, false)), Some(expected.clone()));
-            assert_eq!(value(session.runtime(&dir.0, true)), Some(None));
-            assert_eq!(value(session.tool("shadermaker.exe")), Some(None));
+            assert_eq!(values(session.runtime(&dir.0, false)), expected);
+            assert_eq!(values(session.runtime(&dir.0, true)), cleared);
+            assert_eq!(values(session.tool("shadermaker.exe")), cleared);
             session.skip_nvidia = true;
-            assert_eq!(value(session.runtime(&dir.0, false)), Some(None));
+            assert_eq!(values(session.runtime(&dir.0, false)), cleared);
         }
         let explicit = play(&["--nvidia", "--desktop-stop", id, "--launcher-config", file]);
-        assert_eq!(value(explicit), Some(expected));
+        assert_eq!(values(explicit), expected);
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 }

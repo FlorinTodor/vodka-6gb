@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
@@ -392,6 +393,7 @@ fn preset() -> u32 {
 
 fn preset_name(preset: u32) -> String {
     match preset {
+        0 => "NVIDIA default".to_owned(),
         1..=15 => char::from(b'A' + (preset - 1) as u8).to_string(),
         n => n.to_string(),
     }
@@ -468,6 +470,9 @@ pub(super) fn rr_requested() -> bool {
 }
 
 fn rr_hint(value: Option<f64>) -> u32 {
+    if value == Some(larp_game::settings::RR_NVIDIA_DEFAULT) {
+        return 0;
+    }
     // Auto stays on D to avoid the night lighting flicker reported with F (#380).
     match value.map(|n| n as u32) {
         Some(n @ 4..=6) => n,
@@ -1686,7 +1691,16 @@ pub(super) mod tests {
             assert_eq!(map.get_i32(c"DLSS.Denoise.Mode"), Some(1));
             assert_eq!(map.get_u32(c"DLSS.Roughness.Mode"), Some(1));
             assert_eq!(map.get_u32(c"DLSS.Use.HW.Depth"), Some(1));
-            assert_eq!(map.get_u32(c"RayReconstruction.Hint.Render.Preset.Quality"), Some(ngx.rr_preset));
+            for key in [
+                c"RayReconstruction.Hint.Render.Preset.DLAA",
+                c"RayReconstruction.Hint.Render.Preset.Quality",
+                c"RayReconstruction.Hint.Render.Preset.Balanced",
+                c"RayReconstruction.Hint.Render.Preset.Performance",
+                c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+                c"RayReconstruction.Hint.Render.Preset.UltraQuality",
+            ] {
+                assert_eq!(map.get_u32(key), Some(ngx.rr_preset), "{key:?}");
+            }
         }
         (rr, map.get_i32(c"Reset").unwrap())
     }
@@ -1710,6 +1724,7 @@ pub(super) mod tests {
 
     #[test]
     fn rr_auto_uses_d_and_history_follows_the_last_successful_mode() {
+        assert_eq!(rr_hint(Some(larp_game::settings::RR_NVIDIA_DEFAULT)), 0);
         assert_eq!([None, Some(0.0), Some(4.0), Some(5.0), Some(6.0)].map(rr_hint), [4, 4, 4, 5, 6]);
         for rr in [false, true] {
             assert!(history_reset(None, rr, false, false));

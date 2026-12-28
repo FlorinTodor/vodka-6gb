@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 //! F10 reads existing renderer state. It must not latch a new backend,
@@ -166,6 +167,18 @@ mod tests {
         Status {
             asked: id, wanted, taken: wanted, prepared: true, fallback: false, live: true, missing: None,
             preset: Some(4), rr: true, sharpening: true, filter: sharpen::Mode::Rcas, last: 0,
+        }
+    }
+
+    #[test]
+    fn rr_zero_is_the_nvidia_default_even_when_the_last_frame_fell_back() {
+        let mut s = state(DLSS);
+        s.preset = Some(0);
+        for rr in [false, true] {
+            s.last = Pass { rr, filter: None }.pack(DLSS);
+            let text = s.text("ray_reconstruction");
+            assert!(text.contains("NVIDIA default"));
+            assert_eq!(text.contains("used on the last DLSS frame"), rr);
         }
     }
 

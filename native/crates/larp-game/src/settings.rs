@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -338,6 +339,9 @@ pub const AUTO_RATE: f64 = -1.0;
 /// Automatic choices lie outside the range of explicit offsets (-16 to 16).
 pub const MIP_BIAS_AUTO: f64 = -100.0;
 pub const MIP_BIAS_AUTO_SOFT: f64 = -101.0;
+
+/// The NVIDIA default is a zero hint in NGX. The file's zero already means Auto.
+pub const RR_NVIDIA_DEFAULT: f64 = -1.0;
 
 const FRAME_RATES: &[Choice] = &[
     c("auto", AUTO_RATE),
@@ -905,9 +909,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "ray_reconstruction_preset",
         page: Page::Picture,
         label: "Ray Reconstruction preset",
-        about: "DLSS Ray Reconstruction model hint. Auto selects D.",
+        about: "DLSS Ray Reconstruction model hint. Auto selects D. Select nvidia to let NVIDIA choose.",
         target: Target::RayReconstructionPreset,
-        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0)],
+        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0), c("nvidia", RR_NVIDIA_DEFAULT)],
         when: When::Start("the preset is chosen at DLSS initialization"),
         env: Some("LARP_RR_PRESET"),
     },

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Separate saved and fixed settings as in Normal's startup report (ce75e9b6).
@@ -266,6 +267,9 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             }
         },
         Target::FrameGenerator if word == "auto" => Some(0.0),
+        // The desktop sends "default" for NVIDIA default. In the file
+        // "default" resets the override, so that choice is spelled "nvidia".
+        Target::RayReconstructionPreset if word == "default" => Some(larp_game::settings::RR_NVIDIA_DEFAULT),
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
@@ -2514,6 +2518,31 @@ mod tests {
         ];
         for (key, text, want) in all {
             assert_eq!(meant(setting(key), text), want, "{key}={text}");
+        }
+    }
+
+    #[test]
+    fn rr_nvidia_default_is_distinct_from_auto_and_reset() {
+        use larp_game::settings::RR_NVIDIA_DEFAULT;
+        let key = "ray_reconstruction_preset";
+        let def = setting(key);
+        for name in ["default", " DEFAULT ", "nvidia"] {
+            assert_eq!(meant(def, name), Some(RR_NVIDIA_DEFAULT));
+        }
+        for (name, value) in [
+            ("nvidia", Some(RR_NVIDIA_DEFAULT)), ("default", None), ("auto", Some(0.0)), ("0", Some(0.0)),
+        ] {
+            for alias in ["rr_preset", key] {
+                let mut all = opts(&format!("{key} = E\n{alias} = {name}\n"));
+                let o = opt(&mut all, key);
+                o.env = None;
+                assert_eq!(o.value(), value, "{alias} = {name}");
+                o.env = meant(def, "default");
+                assert_eq!(o.value(), Some(RR_NVIDIA_DEFAULT));
+                assert_eq!(o.text(o.value().unwrap()), "nvidia");
+                o.env = None;
+                assert_eq!(o.value(), value);
+            }
         }
     }
 

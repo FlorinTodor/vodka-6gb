@@ -775,7 +775,9 @@ works in play. Upscaling alone needs none of the frame generation libraries.
 Enable DLSS in the native launcher (or set `LARP_PC_DLSS=1`) and select DLSS as the upscaler. When the pinned `nvngx_dlssd.dll` is present in the installation's or `sdk`'s `dlss` folder, preparation and play stage it automatically alongside `nvngx_dlss.dll` (`LARP_DLSS_PATH` also works). The native NVIDIA fetch does not
 install the optional RR model. F10 exposes Ray Reconstruction when NGX reports support and the model is present.
 Use `ray_reconstruction = on` in settings.ini or `LARP_RR=1`. The default is off. The startup hint `ray_reconstruction_preset`
-(also `rr_preset`) or `LARP_RR_PRESET` accepts D, E, F or auto. Auto uses D to avoid the night lighting flicker reported in #380.
+(also `rr_preset`) accepts D, E, F, `auto` or `nvidia` in the file. Auto uses D to avoid the night lighting flicker reported in #380.
+Use `nvidia` to let NVIDIA choose the model. The hosted launcher's **NVIDIA default** sends `LARP_RR_PRESET=default`,
+which has the same effect. In the file, `default` still clears the override. Restart Native to change the hint.
 If you select F on a native NVIDIA driver older than 580.00, Native uses E for that session and keeps the saved choice.
 An unknown driver version leaves the requested preset unchanged.
 

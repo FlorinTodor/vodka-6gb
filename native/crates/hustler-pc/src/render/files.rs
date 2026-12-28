@@ -894,12 +894,12 @@ impl Files {
             let mut books = self.books();
             let Some(r) = books.get(b.handle) else { return };
             let front = r.changes.front().map(|c| c.id);
-            let (cpu_read, shifted, kind, key, held) = (r.cpu_read, r.shifted, r.kind, r.key, r.latest.as_ref().map(|t| t.held));
+            let (cpu_read, shifted, kind, held) = (r.cpu_read, r.shifted, r.kind, r.latest.as_ref().map(|t| t.held));
             let Some(c) = r.changes.iter_mut().find(|c| Some(c.id) == b.change) else { return };
             c.since.get_or_insert_with(Instant::now);
             match (r.layout.clone(), c.tex.clone()) {
                 (Some(l), Some(tex)) if !failed => {
-                    let image = (shifted && c.first > 0).then(|| tiles::from_level(&key, c.first).map(|l| (l, c.first))).flatten();
+                    let image = (shifted && c.first > 0).then(|| tiles::from_level(&l, c.first).map(|l| (l, c.first))).flatten();
                     // A read of the whole texture for a few new levels: it also brings those an earlier change should have, if that came to nothing or may.
                     let all = b.offset == 0 && b.bytes as u64 >= l.size && kind == Kind::InPlace && !shifted && !tiles::volume(&l);
                     let more = all && c.new.0 < c.new.1 && c.new.1 < l.desc.mips && (held.is_none_or(|h| h > c.new.1) || front != Some(c.id));
@@ -1703,3 +1703,35 @@ impl Files {
 #[cfg(test)]
 #[path = "files_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a D3D12 device"]
+fn shifted_cube_with_implicit_mips_reaches_every_face_on_the_card() {
+    use tiles::tests::{described, painted};
+
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let gpu = super::testgpu::Gpu::get().expect("a graphics device");
+    let files = Files::new(&gpu.device).unwrap();
+    let desc = described(3, 256, 256, 6, 0, 95);
+    let full = tiles::layout(&desc).unwrap();
+    let small = tiles::layout(&described(3, 64, 64, 6, 7, 95)).unwrap();
+    let (tiled, expected) = painted(&small, 6);
+    let handle = files.hand_out(&Range { kind: Kind::Whole, desc, first: 2, cpu_read: false, shifted: true, content: None });
+    let at = files.read_into(handle, 0, tiled.len() as u64);
+    let Landing::Texture(buffer, 0) = files.landing(at as usize, tiled.len()) else { panic!("a whole texture read") };
+    // SAFETY: the read owns the requested space until the bytes land.
+    unsafe { std::ptr::copy_nonoverlapping(tiled.as_ptr(), at, tiled.len()) };
+    files.bytes_landed(&buffer, 0, tiled.len(), true);
+    files.issued(handle);
+    files.settle();
+
+    let tex = files.books().get(handle).unwrap().shown.clone().expect("all six faces arrived");
+    for level in 0..small.desc.mips {
+        let want: Vec<u8> = (0..6).flat_map(|face| expected[&(level, face)].iter().copied()).collect();
+        let got = files.card.read(&tex, &full, level + 2).expect("read back the cube");
+        assert!(got == want, "cube level {level}");
+    }
+    files.release(handle);
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
+}

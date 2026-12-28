@@ -47,7 +47,7 @@ use super::pipelines::{Missing, Pipelines};
 use super::start::{Places, folder, kept, known};
 use super::{card, collect, created, driver, trial};
 use crate::panels::waiting::{self, Wish};
-use crate::system::{gone, roomy};
+use crate::system::{gone, log_beside, roomy};
 
 static PREPARED: OnceLock<LUID> = OnceLock::new();
 
@@ -78,7 +78,7 @@ const BETTERED: Duration = Duration::from_secs(30);
 /// When so many could not be written, there is no room on the disk, and the rest would be compiled for nothing.
 const LOST: u64 = 64;
 
-// ---- Whether there is anything to do -----------------------------------------------------------------------------------------------------
+// Whether there is anything to do
 
 /// What says that nothing is missing: for which card, driver and Direct3D, programs and lists that was so.
 struct Ready {
@@ -183,7 +183,7 @@ impl Ready {
     }
 }
 
-// ---- What the two processes tell each other ----------------------------------------------------------------------------------------------
+// What the two processes tell each other
 
 /// How far it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -308,7 +308,7 @@ impl Drop for Shared {
     }
 }
 
-// ---- The game's side ---------------------------------------------------------------------------------------------------------------------
+// The game's side
 
 /// Whether anything is compiled before play.
 pub(super) fn looks() -> bool {
@@ -472,6 +472,10 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
     // SAFETY: a handle of this process that says no more than whether it still runs; one started from here on can have it.
     let own = Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, true, std::process::id()) }.map_err(|e| format!("a handle of this process: {e}"))?);
     other.env(SHARED, format!("{},{}", sheet.memory.number(), own.number())).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0);
+    match log_beside("pipelines") {
+        Some(log) => other.env("LARP_LOG_FILE", log),
+        None => other.env_remove("LARP_LOG_FILE"),
+    };
     let mut other = other.spawn().map_err(|e| format!("another process: {e}"))?;
     let ((mut heard, mut last), mut stopped) = ((Instant::now(), Far::default()), None::<Instant>);
     let ended = loop {
@@ -531,7 +535,7 @@ impl Speed {
     }
 }
 
-// ---- The other process -------------------------------------------------------------------------------------------------------------------
+// The other process
 
 /// Whether this process only compiles, and on how many threads.
 pub fn only_compiles() -> Option<usize> {

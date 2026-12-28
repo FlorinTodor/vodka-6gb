@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Check shared VISE, audio, title and ray reconstruction sources.
 # VODKA Continued, 2026-12-28. Track the shared adapter and Super Resolution sources.
 # VODKA Continued, 2026-12-28. Track the shared lamp shader in Native builds.
 # VODKA Continued, 2026-12-28. Track the shared F10 menu and its layout.
@@ -73,13 +74,18 @@ class BuildIdentity(unittest.TestCase):
                 paths = run.call_args.args[0]
                 for source in ("native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
                                "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
-                               "crates/larp-hle/src/settings/menu", "crates/larp-gpu/src/overlay/fit.rs",
+                               "crates/larp-hle/src/settings/menu", "crates/larp-hle/src/beer/title.rs",
                                "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
-                               "crates/larp-gpu/src/dlss/sr.rs", "crates/larp-gpu/src/overlay/adapter.rs",
+                               "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",
+                               "crates/larp-gpu/src/dlss/sr.rs", "crates/larp-gpu/src/rrraw",
+                               "crates/larp-gpu/src/overlay/fit.rs", "crates/larp-gpu/src/overlay/adapter.rs",
+                               "crates/larp-shader/src/emit/by_hash/rr_raw.rs", "crates/larp-shader/src/emit/lower/rr_raw.rs",
+                               "launcher/src-tauri/src/mods/installed.rs",
                                "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl", "shaders/smooth",
                                "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",
                                "launcher/src/fonts", "apps/larp/Cargo.toml", "Cargo.toml"):
                     self.assertIn(source, paths[paths.index("--") + 1:])
+                self.assertNotIn("crates/larp-gpu/src/overlay", paths[paths.index("--") + 1:])
                 for status in (b"", b"# branch.oid (initial)\n", b"# branch.oid private-value\n",
                                header + b"1 M. staged\n", header + b"1 .M changed\n",
                                header + b"? untracked\n"):

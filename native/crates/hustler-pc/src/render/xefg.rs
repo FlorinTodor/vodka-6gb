@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply skuzadev's XeLL wait and recovery handling (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -244,7 +245,7 @@ pub(super) struct Running {
     xell: Owned,
     pub(super) offered: u32,
     count: u32,
-    id: u32,
+    timing: Timing,
     pub(super) enabled: bool,
     warned: bool,
 }
@@ -330,7 +331,99 @@ pub(super) fn swap_chain(
     tracing::info!(version = VERSION.get().map_or("?", String::as_str), offered, "XeSS frame generation");
     DECLINED.store(false, Release);
     PRESENTS.store(true, Release);
-    Ok((swap, Running { api, fg: generation, xell: latency, offered, count: 0, id: 0, enabled: false, warned: false }))
+    Ok((swap, Running { api, fg: generation, xell: latency, offered, count: 0, timing: Timing::default(), enabled: false, warned: false }))
+}
+
+// The proxy owns latency reduction even during a menu or an Off frame.
+// Every id starts with exactly one XeLL wait. Usually the previous present
+// already did it. Only a new proxy has to wait at the start of tagging.
+#[derive(Default)]
+struct Timing {
+    id: u32,
+    slept: Option<u32>,
+    phase: Phase,
+    // After a refused present id, already tagged resources can mismatch
+    // the next input. Consume one untagged present with a fresh id first.
+    refused: Option<u32>,
+    // A rejected disable leaves the proxy enabled but its history stale.
+    retry_disable: bool,
+}
+
+impl PresentStatus {
+    fn plain(&self) -> bool {
+        self.frames_presented == 1 && self.is_frame_gen_enabled == 0 && self.frame_gen_result >= 0
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    New,
+    Submitting,
+    Submitted,
+}
+
+impl Timing {
+    fn wait(&mut self, sleep: impl FnOnce(u32)) {
+        if self.slept.replace(self.id) != Some(self.id) {
+            sleep(self.id);
+        }
+    }
+
+    fn begin(&mut self, sleep: impl FnOnce(u32), mut marker: impl FnMut(u32, u32)) {
+        self.wait(sleep);
+        // A failed submission can retry before reaching Present.
+        if self.phase == Phase::New {
+            for kind in [XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START] {
+                marker(self.id, kind);
+            }
+            self.phase = Phase::Submitting;
+        }
+    }
+
+    fn submitted(&mut self, mut marker: impl FnMut(u32, u32), set_id: impl FnOnce(u32) -> i32) -> i32 {
+        if self.phase == Phase::Submitting {
+            marker(self.id, XELL_RENDERSUBMIT_END);
+            self.phase = Phase::Submitted;
+        }
+        let code = set_id(self.id);
+        if code != SUCCESS { self.refused = Some(self.id); }
+        code
+    }
+
+    fn disable(&mut self, enabled: &mut bool, stop: impl FnOnce() -> i32) -> Result<(), String> {
+        if *enabled || self.retry_disable {
+            self.retry_disable = true;
+            checked("disable", stop())?;
+            self.retry_disable = false;
+            *enabled = false;
+        }
+        Ok(())
+    }
+
+    fn presented(
+        &mut self,
+        shown: bool,
+        mut marker: impl FnMut(u32, u32),
+        status: impl FnOnce(&mut PresentStatus) -> i32,
+        sleep: impl FnOnce(u32),
+    ) -> Result<PresentStatus, String> {
+        marker(self.id, XELL_PRESENT_END);
+        let mut last = PresentStatus::default();
+        let code = status(&mut last);
+        let id = self.id;
+        self.id = self.id.wrapping_add(1);
+        self.phase = Phase::New;
+        self.wait(sleep);
+        // A failed Present may leave the previous status available. Never
+        // continue interpolation from that history, even if the query worked.
+        if !shown { return Err("swap chain present failed".into()); }
+        checked("present status", code)?;
+        if self.refused != Some(id) && last.plain() {
+            self.refused = None;
+        }
+        Ok(last)
+    }
 }
 
 impl Running {
@@ -343,25 +436,47 @@ impl Running {
     }
 
     pub(super) fn disable(&mut self) -> Result<(), String> {
-        if self.enabled {
-            // SAFETY: live context, between presents.
-            checked("disable", unsafe { (self.api.set_enabled)(self.fg.0, 0) })?;
-            self.enabled = false;
+        // SAFETY: live context, between presents.
+        self.timing.disable(&mut self.enabled, || unsafe { (self.api.set_enabled)(self.fg.0, 0) })
+    }
+}
+
+struct Latency<'a> {
+    api: &'a Api,
+    xell: &'a Owned,
+}
+
+impl Latency<'_> {
+    fn sleep(&self, id: u32) {
+        // SAFETY: the screen lock keeps the latency context live throughout the call.
+        let code = unsafe { (self.api.xell_sleep)(self.xell.0, id) };
+        if code != SUCCESS {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(code, id, "XeLL sleep failed");
+            }
         }
-        Ok(())
     }
 
-    fn marker(&self, kind: u32) {
+    fn marker(&self, id: u32, kind: u32) {
         // SAFETY: the latency context is bound until the proxy goes away.
-        unsafe { (self.api.xell_marker)(self.xell.0, self.id, kind) };
+        unsafe { (self.api.xell_marker)(self.xell.0, id, kind) };
     }
+}
 
+impl Running {
     pub(super) fn tag(
         &mut self,
         list: &ID3D12GraphicsCommandList,
         frame: Option<(&Inputs, &ID3D12Resource, u32)>,
         size: [u32; 2],
     ) -> Result<(), String> {
+        let latency = Latency { api: self.api, xell: &self.xell };
+        self.timing.begin(|id| latency.sleep(id), |id, kind| latency.marker(id, kind));
+        // Retry before touching any input, even for an unchanged multiplier.
+        // Successful disable forces reset_history on this frame's constants.
+        if self.timing.retry_disable { self.disable()?; }
+        if self.timing.refused.is_some() { return self.disable(); }
         let Some((input, hudless, count)) = frame else { return self.disable() };
         let Some(camera) = input.view() else { return self.disable() };
         let s = input.said;
@@ -380,9 +495,6 @@ impl Running {
             // SAFETY: positive, within the queried limit.
             checked("interpolation count", unsafe { (api.set_interpolated)(fg, count) })?;
             self.count = count;
-        }
-        for kind in [XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START] {
-            self.marker(kind);
         }
         let resource = |kind, texture: &ID3D12Resource, size, state: D3D12_RESOURCE_STATES| ResourceData {
             kind,
@@ -408,9 +520,9 @@ impl Running {
                 resource(RES_MOTION_VECTOR, &input.copies.motion, s.motion_size, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                 resource(RES_HUDLESS_COLOR, hudless, size, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
             ] {
-                checked("resource", (api.tag_resource)(fg, list.as_raw(), self.id, &data))?;
+                checked("resource", (api.tag_resource)(fg, list.as_raw(), self.timing.id, &data))?;
             }
-            checked("constants", (api.tag_constants)(fg, self.id, &constants))?;
+            checked("constants", (api.tag_constants)(fg, self.timing.id, &constants))?;
             if !self.enabled {
                 checked("enable", (api.set_enabled)(fg, 1))?;
                 self.enabled = true;
@@ -427,50 +539,151 @@ impl Running {
     }
 
     pub(super) fn before_present(&mut self) -> Result<(), String> {
-        if self.enabled {
-            self.marker(XELL_RENDERSUBMIT_END);
-            // SAFETY: the ID used by all tags on the submitted list.
-            checked("present id", unsafe { (self.api.set_present_id)(self.fg.0, self.id) })?;
-            self.marker(XELL_PRESENT_START);
+        // Even a plain frame crosses the Intel proxy. If setting the id
+        // fails, turn generation off before marking the actual present.
+        let latency = Latency { api: self.api, xell: &self.xell };
+        let code = self.timing.submitted(
+            |id, kind| latency.marker(id, kind),
+            // SAFETY: live proxy, using the same id as the tags on this list.
+            |id| unsafe { (self.api.set_present_id)(self.fg.0, id) },
+        );
+        if let Err(why) = checked("present id", code) {
+            self.warn(why);
+            self.disable()?;
         }
+        let latency = Latency { api: self.api, xell: &self.xell };
+        latency.marker(self.timing.id, XELL_PRESENT_START);
         Ok(())
     }
 
-    pub(super) fn after_present(&mut self) -> Result<u32, String> {
-        if self.enabled {
-            self.marker(XELL_PRESENT_END);
-        }
-        self.id = self.id.wrapping_add(1);
-        let mut status = PresentStatus::default();
-        // SAFETY: the proxy just presented. Get the status before the next frame.
-        checked("present status", unsafe { (self.api.last_status)(self.fg.0, &mut status) })?;
+    pub(super) fn after_present(&mut self, shown: bool) -> Result<u32, String> {
+        let latency = Latency { api: self.api, xell: &self.xell };
+        let status = self.timing.presented(
+            shown,
+            |id, kind| latency.marker(id, kind),
+            // SAFETY: the proxy just presented. Read status before starting the next frame.
+            |last| unsafe { (self.api.last_status)(self.fg.0, last) },
+            |id| latency.sleep(id),
+        )?;
         #[cfg(test)]
         println!("XeSS FG enabled {}, result {}, presented {}", status.is_frame_gen_enabled, status.frame_gen_result, status.frames_presented);
-        #[cfg(test)]
-        {
-            assert_eq!(status.is_frame_gen_enabled != 0, self.enabled);
-            if !self.enabled {
-                assert_eq!(status.frames_presented, 1);
-            }
-        }
         if !self.enabled {
+            if !status.plain() {
+                self.timing.retry_disable = status.is_frame_gen_enabled != 0;
+                return Err("proxy did not confirm one plain frame".into());
+            }
             return Ok(1);
         }
         if status.is_frame_gen_enabled == 0 {
             return Err("proxy reported generation disabled".into());
         }
-        // Hold the submitter before the next frame, once per present ID.
-        // SAFETY: the next ID on the same live latency context.
-        let code = unsafe { (self.api.xell_sleep)(self.xell.0, self.id) };
-        if code != SUCCESS {
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                tracing::warn!(code, "XeLL sleep failed");
-            }
-        }
         if status.frame_gen_result < 0 {
             return Err(format!("generation ({})", status.frame_gen_result));
         }
         Ok(status.frames_presented)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn xell_waits_once_before_markers_across_plain_frames_and_status_failures() {
+        let events = RefCell::new(Vec::new());
+        let sleep = |id| events.borrow_mut().push((id, "wait", 0));
+        let marker = |id, kind| events.borrow_mut().push((id, "marker", kind));
+        for first in [0, u32::MAX] {
+            let mut timing = Timing { id: first, ..Default::default() };
+            for status in [SUCCESS, -1, SUCCESS] {
+                let id = timing.id;
+                // Even if the drawing list had to be resubmitted, it is the same present.
+                timing.begin(sleep, marker);
+                timing.begin(sleep, marker);
+                assert_eq!(timing.submitted(marker, |frame| {
+                    events.borrow_mut().push((frame, "present id", 0));
+                    SUCCESS
+                }), SUCCESS);
+                marker(id, XELL_PRESENT_START);
+                let result = timing.presented(true, marker, |_| {
+                    events.borrow_mut().push((id, "status", 0));
+                    status
+                }, sleep);
+                assert_eq!(result.is_ok(), status == SUCCESS);
+                let next = id.wrapping_add(1);
+                assert_eq!(timing.id, next);
+                assert_eq!(*events.borrow(), [
+                    (id, "wait", 0), (id, "marker", 0), (id, "marker", 1), (id, "marker", 2),
+                    (id, "marker", 3), (id, "present id", 0), (id, "marker", 4), (id, "marker", 5),
+                    (id, "status", 0), (next, "wait", 0),
+                ]);
+                let waited = events.borrow_mut().pop().unwrap();
+                *events.borrow_mut() = vec![waited];
+            }
+            events.borrow_mut().clear();
+        }
+    }
+
+    #[test]
+    fn status_loss_and_failed_disable_require_a_retry_even_at_the_same_rate() {
+        let mut timing = Timing::default();
+        let mut enabled = true;
+        let marker = |_, _| {};
+        timing.begin(|_| {}, marker);
+        timing.submitted(marker, |_| SUCCESS);
+        assert!(timing.presented(true, marker, |_| -1, |_| {}).is_err());
+        for _ in 0..2 {
+            assert!(timing.disable(&mut enabled, || -1).is_err());
+            assert!(timing.retry_disable && enabled);
+        }
+        timing.disable(&mut enabled, || SUCCESS).unwrap();
+        assert!(!timing.retry_disable && !enabled);
+        timing.disable(&mut enabled, || panic!("already disabled")).unwrap();
+    }
+
+    #[test]
+    fn missed_present_rejects_stale_enabled_status_after_closing_the_frame() {
+        let mut timing = Timing::default();
+        let mut end = None;
+        let mut waited = None;
+        timing.begin(|_| {}, |_, _| {});
+        timing.submitted(|_, _| {}, |_| SUCCESS);
+        let result = timing.presented(false, |id, kind| end = Some((id, kind)), |last| {
+            last.is_frame_gen_enabled = 1;
+            last.frames_presented = 2;
+            SUCCESS
+        }, |id| waited = Some(id));
+        assert!(result.is_err());
+        assert_eq!(end, Some((0, XELL_PRESENT_END)));
+        assert_eq!(waited, Some(1));
+    }
+
+    #[test]
+    fn refused_id_requires_a_confirmed_plain_present_before_another_tag() {
+        let mut timing = Timing { id: u32::MAX, ..Default::default() };
+        for (code, shown, status, frames, enabled, result, recovering) in [
+            (-1, true, SUCCESS, 1, 0, 0, true),
+            (-1, true, SUCCESS, 1, 0, 0, true),
+            (SUCCESS, false, SUCCESS, 1, 0, 0, true),
+            (SUCCESS, true, -1, 1, 0, 0, true),
+            (SUCCESS, true, SUCCESS, 0, 0, 0, true),
+            (SUCCESS, true, SUCCESS, 2, 0, 0, true),
+            (SUCCESS, true, SUCCESS, 1, 1, 0, true),
+            (SUCCESS, true, SUCCESS, 1, 0, -1, true),
+            (SUCCESS, true, SUCCESS, 1, 0, 0, false),
+        ] {
+            let marker = |_, _| {};
+            timing.begin(|_| {}, marker);
+            timing.submitted(marker, |_| code);
+            let read = timing.presented(shown, marker, |last| {
+                last.frames_presented = frames;
+                last.is_frame_gen_enabled = enabled;
+                last.frame_gen_result = result;
+                status
+            }, |_| {});
+            assert_eq!(read.is_ok(), shown && status == SUCCESS);
+            assert_eq!(timing.refused.is_some(), recovering);
+        }
     }
 }

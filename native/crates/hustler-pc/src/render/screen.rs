@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply skuzadev's XeLL wait and recovery handling (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
@@ -454,22 +455,22 @@ impl State {
         if dlss != 0 {
             sample = framegen::present(number, dlss, inputs, bare.map(|(t, _)| t), warped.field, size, BUFFERS);
         }
-        if let Some(intel) = &mut chain.intel && let Err(why) = intel.before_present() {
-            intel.warn(why);
-            intel.disable()?;
+        if let Some(intel) = &mut chain.intel {
+            intel.before_present()?;
         }
         super::antilag::end_of_frame();
         let done = chain.present();
         // A tagged field can be consumed by the proxy during Present, after
         // the drawing list's signal. Retire that flight behind both uses.
-        if self.air.all[n].warp.is_some() && framegen::on() {
+        let retired = if self.air.all[n].warp.is_some() && framegen::on() {
             self.air.n += 1;
             self.air.all[n].until = self.air.n;
             // SAFETY: the same queue, monotonically increasing Air fence.
-            unsafe { self.queue.Signal(&self.air.fence, self.air.n) }.map_err(err("warp present"))?;
-        }
+            unsafe { self.queue.Signal(&self.air.fence, self.air.n) }.map_err(err("warp present"))
+        } else { Ok(()) };
+        // Present was attempted. Close its markers even if the fence signal failed.
         if let Some(intel) = &mut chain.intel {
-            match intel.after_present() {
+            match intel.after_present(done.is_ok()) {
                 Ok(each) if intel.enabled => shown = each,
                 Ok(_) => {}
                 Err(why) => {
@@ -482,6 +483,7 @@ impl State {
             streamline::presented(done.is_ok());
         }
         reflex::presented(number);
+        retired?;
         done?;
         self.covered += u64::from(over.is_some());
         self.shown += 1;

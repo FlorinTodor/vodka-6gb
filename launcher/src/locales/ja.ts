@@ -179,7 +179,7 @@ export default {
   "Inserts generated frames between rendered ones for smoother motion. It adds some input latency, so turn it on only when the game already runs at 40 FPS or more.": "フレームを追加して動きを滑らかにします。",
   "Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.": "DLSS には RTX カードが必要です。FSR はほとんどの GPU で動作します。",
   "On RTX 20/30, switching to DLSS Frame Generation later requires a game restart to load the unlocker.": "RTX 20/30 で後から DLSS フレーム生成に切り替える場合は、ロック解除ツールを読み込むためにゲームの再起動が必要です。",
-  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.": "入力遅延を軽減します。「ブースト」は GPU のクロックを高く保ちます。",
+  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.": "入力遅延を軽減します。「ブースト」は GPU のクロックを高く保ちます。 自動の場合、標準レンダラーではオン、ネイティブではオフになります。ネイティブではオフの方が滑らかです。",
   "Shifts each frame to your latest mouse movement just before it reaches the screen, so the camera responds faster. The edges of the screen may stretch.": "照準の反応を速める RTX 向けの試験的なカメラ補正です。アップスケーラーが必要です。",
   "Lower this if you run out of VRAM. Each step halves texture resolution.": "VRAM が足りない場合はこの値を下げてください。",
   "Texture sharpness": "テクスチャの鮮明さ",

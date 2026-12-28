@@ -178,7 +178,7 @@ export default {
   "Inserts generated frames between rendered ones for smoother motion. It adds some input latency, so turn it on only when the game already runs at 40 FPS or more.": "프레임을 추가로 생성해 움직임을 더 부드럽게 만듭니다.",
   "Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.": "DLSS에는 RTX 그래픽 카드가 필요합니다. FSR은 대부분의 GPU에서 작동합니다.",
   "On RTX 20/30, switching to DLSS Frame Generation later requires a game restart to load the unlocker.": "RTX 20/30에서 나중에 DLSS 프레임 생성으로 전환하려면 게임을 다시 시작해 잠금 해제 도구를 불러와야 합니다.",
-  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.": "입력 지연을 줄입니다. 부스트는 GPU 클럭을 높게 유지합니다.",
+  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.": "입력 지연을 줄입니다. 부스트는 GPU 클럭을 높게 유지합니다. 자동은 일반 렌더러에서는 켜지고 네이티브에서는 꺼집니다. 네이티브에서는 끄는 편이 더 부드럽습니다.",
   "Shifts each frame to your latest mouse movement just before it reaches the screen, so the camera responds faster. The edges of the screen may stretch.": "조준 반응을 높이는 실험적 RTX 카메라 보정 기능입니다. 업스케일러가 필요합니다.",
   "Lower this if you run out of VRAM. Each step halves texture resolution.": "VRAM이 부족하면 이 값을 낮추세요.",
   "Texture sharpness": "텍스처 선명도",

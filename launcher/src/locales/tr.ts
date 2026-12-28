@@ -178,7 +178,7 @@ export default {
   "Inserts generated frames between rendered ones for smoother motion. It adds some input latency, so turn it on only when the game already runs at 40 FPS or more.": "Daha akıcı hareket için ek kareler oluşturur.",
   "Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.": "DLSS için RTX kart gerekir. FSR çoğu ekran kartında çalışır.",
   "On RTX 20/30, switching to DLSS Frame Generation later requires a game restart to load the unlocker.": "RTX 20/30 kartlarda daha sonra DLSS Kare Oluşturmaya geçerseniz kilit açıcıyı yüklemek için oyunu yeniden başlatmanız gerekir.",
-  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.": "Giriş gecikmesini azaltır. Güçlendirme, GPU saat hızını yüksek tutar.",
+  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.": "Giriş gecikmesini azaltır. Güçlendirme, GPU saat hızını yüksek tutar. Otomatik, normal işleyicide açık, yerelde kapalıdır; yerel işleyici kapalıyken daha akıcı çalışır.",
   "Shifts each frame to your latest mouse movement just before it reaches the screen, so the camera responds faster. The edges of the screen may stretch.": "Daha hızlı nişan tepkisi için deneysel RTX kamera düzeltmesi. Çözünürlük yükseltici gerektirir.",
   "Lower this if you run out of VRAM. Each step halves texture resolution.": "VRAM yetmezse bu değeri düşürün.",
   "Texture sharpness": "Doku keskinliği",

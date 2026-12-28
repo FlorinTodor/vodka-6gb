@@ -178,7 +178,7 @@ export default {
   "Inserts generated frames between rendered ones for smoother motion. It adds some input latency, so turn it on only when the game already runs at 40 FPS or more.": "Añade fotogramas para que el movimiento sea más fluido.",
   "Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.": "DLSS requiere una tarjeta RTX. FSR funciona en la mayoría de las GPU.",
   "On RTX 20/30, switching to DLSS Frame Generation later requires a game restart to load the unlocker.": "En RTX 20/30, si cambias después a la generación de fotogramas DLSS, tendrás que reiniciar el juego para cargar el desbloqueador.",
-  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.": "Reduce la latencia de entrada. Boost mantiene alta la frecuencia de la GPU.",
+  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.": "Reduce la latencia de entrada. Boost mantiene alta la frecuencia de la GPU. Automático lo activa con el renderizador normal y lo desactiva con el nativo, donde va más fluido sin él.",
   "Shifts each frame to your latest mouse movement just before it reaches the screen, so the camera responds faster. The edges of the screen may stretch.": "Ajuste experimental de cámara RTX para apuntar con mayor rapidez. Requiere reescalado.",
   "Lower this if you run out of VRAM. Each step halves texture resolution.": "Reduce este valor si te quedas sin VRAM.",
   "Texture sharpness": "Nitidez de las texturas",

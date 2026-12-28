@@ -207,7 +207,7 @@ impl Target {
             Target::NeuralTuning(target) => target.layer_default(),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
-            Target::Reflex => Some("on"),
+            Target::Reflex => Some("off"),
             Target::AntiLag => Some("off"),
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),

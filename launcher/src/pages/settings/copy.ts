@@ -73,7 +73,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   reflex: {
     label: 'NVIDIA Reflex',
     description:
-      'Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.',
+      'Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.',
     impact: { Latency: 3 },
   },
   frame_warp: {

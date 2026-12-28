@@ -179,7 +179,7 @@ export default {
   "Inserts generated frames between rendered ones for smoother motion. It adds some input latency, so turn it on only when the game already runs at 40 FPS or more.": "插入額外影格，讓畫面更流暢。",
   "Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.": "DLSS 需要 RTX 顯示卡。大多數顯示卡都能使用 FSR。",
   "On RTX 20/30, switching to DLSS Frame Generation later requires a game restart to load the unlocker.": "在 RTX 20/30 上，若稍後切換至 DLSS 畫格生成，需重新啟動遊戲才能載入解鎖工具。",
-  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.": "降低輸入延遲。增強模式讓 GPU 維持高時脈。",
+  "Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.": "降低輸入延遲。增強模式讓 GPU 維持高時脈。「自動」在一般渲染器中開啟，在原生渲染器中關閉，因為關閉後原生渲染器更流暢。",
   "Shifts each frame to your latest mouse movement just before it reaches the screen, so the camera responds faster. The edges of the screen may stretch.": "實驗性 RTX 鏡頭校正可加快瞄準反應。需啟用影像升頻。",
   "Lower this if you run out of VRAM. Each step halves texture resolution.": "VRAM 不足時請調低此值。",
   "Texture sharpness": "貼圖銳利度",

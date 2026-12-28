@@ -1922,7 +1922,7 @@ mod tests {
 
     #[test]
     fn latency_preferences_stay_editable_unless_fixed_by_the_environment() {
-        for (key, saved, default) in [("reflex", "boost", "on"), ("anti_lag", "on", "off")] {
+        for (key, saved, default) in [("reflex", "boost", "off"), ("anti_lag", "on", "off")] {
             let mut all = opts(&format!("{key} = {saved}\n"));
             for locked in [false, true] {
                 let o = opt(&mut all, key);

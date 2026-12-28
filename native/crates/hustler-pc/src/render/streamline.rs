@@ -52,7 +52,8 @@ pub(crate) const INPUT_STATE: u32 = 0x40;
 
 /// What the player chose last: see [`count`] and [`reflex_request`].
 static COUNT: AtomicU32 = AtomicU32::new(0);
-static MODE: AtomicU32 = AtomicU32::new(1);
+/// Off unless chosen: it gives up smoothness and some FPS for less input lag. ([`mode_with`] turns it on for DLSS-G, which needs it.)
+static MODE: AtomicU32 = AtomicU32::new(0);
 
 /// How many frames are to be generated to each of the engine's (2x is one);
 /// none where frame generation is not there, whatever was chosen.
@@ -91,7 +92,7 @@ fn mode_with(chosen: u32, requested: u32, accepted: impl FnOnce() -> u32) -> u32
 
 /// The option `reflex`; from the next frame on.
 pub(crate) fn hold_back(mode: Option<f64>) {
-    MODE.store(mode.map_or(1, |n| n.clamp(0.0, 2.0) as u32), Relaxed);
+    MODE.store(mode.map_or(0, |n| n.clamp(0.0, 2.0) as u32), Relaxed);
 }
 
 pub(super) fn wanted() -> bool {

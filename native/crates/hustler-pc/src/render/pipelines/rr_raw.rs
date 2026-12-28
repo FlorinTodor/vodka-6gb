@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Adapted from Normal's raw reflection pipeline.
+// Adapted from Normal's raw reflection pipeline and trace stage identification.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/src/commit/b2676aa62d760f406d9b7a07502d420ffcee4076/crates/larp-gpu/src/rrraw.rs
 // Preserve Ibn-batutta's per-pipeline first bind through Native's Made::set.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/dbd42c796790d4d1c75c2835838881cce6b6c8bf
@@ -74,5 +74,58 @@ impl Made {
     pub(in crate::render) fn compute_hash(&self) -> Option<u64> {
         let first = &self.recipe.as_ref()?.programs.first;
         (first.stage == Stage::Compute).then_some(first.hash)
+    }
+
+    pub(in crate::render) fn trace_draw(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|recipe| recipe.programs.trace_draw())
+    }
+}
+
+impl Programs {
+    fn trace_draw(&self) -> bool {
+        self.first.stage == Stage::Vertex
+            && self.first.hash == 0x66d4_8483_2187_660b
+            && matches!(&self.pixel, Pixel::Of(Shader {
+                stage: Stage::Pixel | Stage::Quad,
+                hash: 0xb0b1_3939_3368_8a5a | 0x791a_92af_b55b_daf6,
+                ..
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::bindings::tests::{Data, MESH, PIXEL, VERTEX};
+    use crate::render::created::plain;
+    use crate::render::pack::tests::pack;
+
+    #[test]
+    fn rr_raw_draw_requires_the_trace_vertex_and_a_matching_pixel_program() {
+        let vertex = 0x66d4_8483_2187_660b;
+        let pixels = [0xb0b1_3939_3368_8a5a, 0x791a_92af_b55b_daf6, 7];
+        let mut programs = vec![
+            (vertex, 1, 0, Data::of(VERTEX).written(), vec![1]),
+            (vertex ^ 1, 1, 0, Data::of(VERTEX).written(), vec![1]),
+            (vertex, 4, 0, Data::of(MESH).written(), vec![1]),
+        ];
+        for pixel in pixels {
+            for stage in [0, 2] {
+                programs.push((pixel, stage, 0, Data::of(PIXEL).written(), vec![1]));
+            }
+        }
+        let pack = pack("rr_raw_trace", &programs);
+        let trace = |vertex, mesh, pixel, quad| {
+            let p = Pipeline { compute: None, mesh, vertex, pixel, graphics: Some(plain()) };
+            Programs::of(&pack, &p, quad).unwrap().trace_draw()
+        };
+        for quad in [true, false] {
+            for pixel in pixels {
+                assert_eq!(trace(Some(vertex), None, Some(pixel), quad), pixel != 7);
+                assert!(!trace(Some(vertex ^ 1), None, Some(pixel), quad));
+                assert!(!trace(None, Some(vertex), Some(pixel), quad));
+            }
+            assert!(!trace(Some(vertex), None, None, quad));
+        }
     }
 }

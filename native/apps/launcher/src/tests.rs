@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check raw reflections in the standalone NVIDIA launch environment.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
@@ -649,6 +650,32 @@ fn direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation() {
     let standalone = dir.session("play", &["--nvidia"]).unwrap();
     for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &["--no-nvidia"]).unwrap().runtime(&dir.0, false)] {
         assert!(cleared(&cmd, KEY) && cleared(&cmd, PROFILE));
+    }
+}
+
+#[test]
+fn raw_reflections_override_is_limited_to_standalone_nvidia_play() {
+    const KEY: &str = "LARP_RR_RAW";
+    const CHILD: &str = "VODKA_TEST_RR_RAW";
+    if env::var_os(CHILD).is_none() {
+        for value in ["off", "on"] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::raw_reflections_override_is_limited_to_standalone_nvidia_play"])
+                .env(CHILD, "1").env(KEY, value).output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{value:?}: {log}");
+        }
+        return;
+    }
+    let dir = Folder::new("raw reflection setting");
+    for args in [&["--nvidia"][..], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", args).unwrap();
+        assert_eq!(preset_request(&session.runtime(&dir.0, false), KEY), env::var_os(KEY).as_deref());
+        assert_eq!(preset_request(&session.runtime(&dir.0, true), KEY), None);
+    }
+    for (action, args) in [("prepare", "--nvidia"), ("play", "--no-nvidia")] {
+        let cmd = dir.session(action, &[args]).unwrap().runtime(&dir.0, false);
+        assert!(cmd.get_envs().any(|(key, value)| key == KEY && value.is_none()));
     }
 }
 

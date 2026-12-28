@@ -183,6 +183,7 @@ mod tests {
             assert!(raw.state().is_some());
             assert!(original.wait(std::time::Duration::from_secs(10)).is_some());
             assert_eq!(raw.compute_hash(), Some(hash));
+            assert!(!raw.trace_draw());
             assert_ne!(original.state(), raw.state());
             assert_eq!(original.signature, raw.signature);
             assert!(Arc::ptr_eq(&original.plan, &raw.plan));

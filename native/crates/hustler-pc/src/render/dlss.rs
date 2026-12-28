@@ -30,6 +30,7 @@ const GRID: i32 = 16;
 
 pub(crate) mod feedback;
 pub(super) mod latewarp;
+pub(crate) mod raw;
 pub(super) mod resolve;
 use super::framewarp;
 
@@ -420,6 +421,19 @@ fn select(asked: u32, ready: u32) -> u32 {
     [DLSS, FSR, XESS].into_iter().find(|&id| (asked == AUTO || asked == id) && ready & (1 << id) != 0).unwrap_or(0)
 }
 
+pub(crate) fn auto_backend() -> u32 {
+    select(AUTO, READY.load(Acquire))
+}
+
+/// A DLL on disk alone cannot justify disabling the game's reflection filters.
+pub(crate) fn raw_ready() -> bool {
+    PREPARED.load(Acquire)
+        && REQUEST.load(Acquire) != 0
+        && RESETS.load(Acquire) != 0
+        && select(ASKED.load(Relaxed), READY.load(Acquire)) == DLSS
+        && rr_on()
+}
+
 /// Start protecting jitter on request, but keep it until the last external
 /// frame is retired. TAAU and Frame Warp capture alone need no override.
 pub(crate) fn needs_jitter() -> bool {
@@ -668,10 +682,6 @@ static TAKEN: AtomicU64 = AtomicU64::new(NOTHING);
 const NOTHING: u64 = u64::MAX;
 
 /// The option `upscaler`: values from larp-game, default automatic.
-pub(crate) fn auto_backend() -> u32 {
-    select(AUTO, READY.load(Acquire))
-}
-
 pub(crate) fn choose(upscaler: Option<f64>) {
     ASKED.store(upscaler.map_or(AUTO, |v| v as u32), Relaxed);
 }
@@ -684,8 +694,14 @@ pub(crate) fn choose_scale(scale: Option<f64>) {
 // Distinct from both the title's own path (0) and DLSS (upper word set).
 const NATIVE_CAPTURE: u64 = 1;
 
+fn frame_backend(asked: u32, ready: u32, raw: bool) -> u32 {
+    // An unrelated size reset can start before the next frame has had a
+    // chance to request stock filtering. It must not switch providers yet.
+    if raw { DLSS } else { select(asked, ready) }
+}
+
 fn choice() -> u64 {
-    let selected = select(ASKED.load(Relaxed), READY.load(Relaxed));
+    let selected = frame_backend(ASKED.load(Relaxed), READY.load(Acquire), crate::settings::raw_running());
     if selected == 0 {
         if framewarp::wants_inputs() {
             return NATIVE_CAPTURE;
@@ -725,11 +741,12 @@ pub(crate) fn request_at(address: usize) {
 
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
+    raw::reset();
     DISPATCH_SIZE.store(0, Relaxed);
     feedback::clear();
+    crate::engine::reflections::reset();
     let wanted = choice();
     super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
-    crate::engine::reflections::reset();
     let previous = TAKEN.swap(wanted, AcqRel);
     if previous != wanted {
         if matches!(backend(previous), DLSS | FSR | XESS) && backend(wanted) == 0 {
@@ -755,10 +772,14 @@ pub(crate) fn frame_begins() {
     let request = REQUEST.load(Acquire);
     let taken = TAKEN.load(Relaxed);
     // (Pictures given up at the last change may still lie in the card's memory; there is not room for many sets of them.)
-    let changed = (taken != NOTHING && taken != choice()) || crate::engine::reflections::pending();
+    let raw_reset = crate::settings::raw_frame_begins();
+    let changed = raw_reset || (taken != NOTHING && taken != choice()) || crate::engine::reflections::pending();
     if request != 0 && changed && super::pictures_given_up() < super::GIVEN_UP {
         // SAFETY: a byte of the engine's that its own code sets to 1 for this.
         unsafe { (request as *mut u8).write_volatile(1) };
+        if raw_reset {
+            crate::settings::raw_reset_requested();
+        }
     }
 }
 
@@ -966,6 +987,9 @@ pub(crate) extern "system" fn size(of: usize, width: *mut i32, height: *mut i32,
         if out_width > 0 && used(selected).is_some() {
             super::mip_bias::set_scale(Some(rendered_w as f32 / out_width as f32));
         }
+        if crate::settings::raw_running() {
+            raw::render_size([rendered_w as u32, rendered_h as u32]);
+        }
         width.write(rendered_w);
         height.write(rendered_h);
         height.read()
@@ -1041,6 +1065,7 @@ struct Features {
     sr: Slot,
     rr: Slot,
     last_rr: Option<bool>,
+    last_raw: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1378,6 +1403,9 @@ impl Given<'_> {
 }
 
 fn unavailable(id: u32, why: &str) {
+    if id == DLSS {
+        crate::settings::stand_down_raw("DLSS could not produce a picture.");
+    }
     READY.fetch_and(!(1 << id), AcqRel);
     failed(why);
     // frame_begins requests a safe size reset to the next available choice.
@@ -1432,7 +1460,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     d.reset = u8::from(reset);
     let list = d.command_list as usize;
     let mut objects = d.resources.map(|r| r.resource as usize);
-    if id != FSR { objects[4..6].fill(0); }
+    if id != FSR && !(id == DLSS && crate::settings::raw_running()) { objects[4..6].fill(0); }
     let (jitter, motion_scale, render, output) = (d.jitter, d.vectors_scale, d.render, d.upscale);
     let (milliseconds, before_exposure) = (d.frame_ms, d.pre_exposure);
     if output[0] > 0 {
@@ -1454,7 +1482,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
     let mut pass = feedback::Pass::default();
-    let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, reset });
+    let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, output, reset, jitter });
     let recorded = super::hooks::upscale(list, objects, rr, |list: &ID3D12GraphicsCommandList7, given: &mut Given| {
         let capture = taken() == NATIVE_CAPTURE;
         if !capture {
@@ -1487,7 +1515,9 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
             let Some(ngx) = ngx() else { return };
             let picture = Picture {
                 render, output, reset, jitter, motion_scale, milliseconds, before_exposure,
-                matrices: given.guides.as_ref().and_then(|_| super::framegen::rr_matrices(&said)),
+                matrices: given.guides.as_ref().and_then(|guides| {
+                    guides.raw.as_ref().map(|g| g.matrices).or_else(|| super::framegen::rr_matrices(&said))
+                }),
             };
             result = evaluate(ngx, ctx, list, given, &picture).map(|rr| pass.rr = rr);
         };
@@ -1586,13 +1616,22 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
     let Picture { render, output, reset, .. } = *picture;
     let mut features = ctx.features.lock().unwrap_or_else(PoisonError::into_inner);
     let last = features.last_rr.take();
+    let last_raw = features.last_raw.take();
     let guides = given.guides.clone();
     let mut run = |guides: Option<&super::rr::Guides>| {
         let rr = guides.is_some();
+        let raw = guides.and_then(|g| g.raw.as_ref());
+        if raw.is_some_and(|g| !g.frame.current() || picture.matrices.is_none()) {
+            return Err("raw guide camera or epoch has expired".to_owned());
+        }
+        let epoch = raw.map(|g| g.frame.generation);
         let slot = if rr { &mut features.rr } else { &mut features.sr };
         let made = slot.ensure(ngx, ctx, list, render, output, rr, given.exposure.is_some())?;
         let feature = slot.feature.as_ref().expect("feature was ensured");
-        given.keep = Some(feature.clone());
+        given.keep = Some(match given.keep.take() {
+            Some(previous) => Arc::new((previous, feature.clone())) as Arc<dyn Send + Sync>,
+            None => feature.clone(),
+        });
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         let _held = lock();
         let mut color = given.color;
@@ -1603,21 +1642,38 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
             map.set_resource(c"DLSS.Input.DiffuseAlbedo", diffuse.as_raw());
             map.set_resource(c"DLSS.Input.SpecularAlbedo", specular.as_raw());
             map.set_resource(c"GBuffer.Normals", normals.as_raw());
-            for name in [c"GBuffer.Roughness", c"DLSSD.SpecularHitDistance", c"DLSS.Input.Bias.Current.Color.Mask", c"GBuffer.SpecularMvec"] {
-                map.set_resource(name, std::ptr::null_mut());
-            }
+            // Clear optional bindings every evaluation, including a return to
+            // ordinary RR after a raw frame. The boot path uses hit distance.
+            map.set_resource(c"GBuffer.Roughness", std::ptr::null_mut());
+            map.set_resource(c"GBuffer.SpecularMvec", std::ptr::null_mut());
+            map.set_resource(c"DLSSD.SpecularHitDistance", raw.map_or(std::ptr::null_mut(), |g| g.hit.as_raw()));
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", raw.map_or(std::ptr::null_mut(), |g| g.reactive.as_raw()));
         }
         map.set_resource(c"Color", color.as_raw());
         map.set_resource(c"Output", given.target().as_raw());
         map.set_resource(c"Depth", given.depth.as_raw());
         map.set_resource(c"MotionVectors", given.motion.as_raw());
         map.set_resource(c"ExposureTexture", exposure.map_or(std::ptr::null_mut(), Interface::as_raw));
-        map.set_i32(c"Reset", i32::from(history_reset(last, rr, reset, made)));
+        map.set_i32(c"Reset", i32::from(history_reset(last, rr, reset || last_raw != epoch, made)));
         picture.parameters(&map, rr);
         // SAFETY: an open list, its live feature, parameters and input resources.
         let result = unsafe { (ngx.evaluate)(list.as_raw(), feature.handle as *const c_void, map.params, std::ptr::null()) };
-        if !succeeded(result) { return Err(format!("the core refuses ({result:#x})")); }
+        if !succeeded(result) {
+            // SR has a different parameter map. Clear the refused RR map
+            // here before the raw view and its camera can be retired.
+            if raw.is_some() {
+                map.set_resource(c"DLSSD.SpecularHitDistance", std::ptr::null_mut());
+                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", std::ptr::null_mut());
+                map.set_pointer(c"WorldToViewMatrix", std::ptr::null_mut());
+                map.set_pointer(c"ViewToClipMatrix", std::ptr::null_mut());
+            }
+            return Err(format!("the core refuses ({result:#x})"));
+        }
         features.last_rr = Some(rr);
+        features.last_raw = epoch;
+        if let Some(raw) = raw {
+            raw.evaluated.store(true, Release);
+        }
         Ok(())
     };
     if let Some(guides) = guides.as_deref().filter(|_| ngx.rr_available) {
@@ -1893,6 +1949,16 @@ pub(super) mod tests {
             ctx.record(&mut history, self.id, &self.device, list, given, d)?;
             history.valid = true;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn loss_of_dlss_only_switches_provider_after_the_raw_filter_reset() {
+        let remaining = (1 << FSR) | (1 << XESS);
+        for (asked, fallback) in [(AUTO, FSR), (DLSS, 0)] {
+            assert_eq!(frame_backend(asked, remaining | (1 << DLSS), true), DLSS);
+            assert_eq!(frame_backend(asked, remaining, true), DLSS);
+            assert_eq!(frame_backend(asked, remaining, false), fallback);
         }
     }
 

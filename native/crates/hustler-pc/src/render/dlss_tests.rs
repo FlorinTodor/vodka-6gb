@@ -8,6 +8,9 @@ use super::*;
 use crate::render::{dlss, rr, sharpen};
 use crate::render::textures::Tex;
 
+#[path = "raw_tests.rs"]
+mod raw_tests;
+
 /// The middle texel of a texture of four halves, which is at home.
 fn middle(d: &Desk, tex: &ID3D12Resource, [width, height]: [u32; 2]) -> [f32; 4] {
     let row = (width * 8).next_multiple_of(256);
@@ -326,7 +329,7 @@ impl Scene {
     fn guides(&self, d: &mut Desk, size: [u32; 2]) -> Option<Arc<rr::Guides>> {
         let mut guides = None;
         // SAFETY: a live test context and its own objects.
-        unsafe { d.rec.upscale(self.objects, Some(rr::Request { size, reset: false }), |_, given| guides = given.guides.clone()) }.unwrap();
+        unsafe { d.rec.upscale(self.objects, Some(rr::Request { size, output: self.output, reset: false, jitter: [0.0; 2] }), |_, given| guides = given.guides.clone()) }.unwrap();
         guides
     }
 }
@@ -441,7 +444,7 @@ fn rr_ngx_switches_history_on_fallback_and_live_toggle() {
     let context = dlss::tests::begins(scene.render);
     let step = |d: &mut Desk, rr, reset, cut| {
         let mut result = Err("no recording".to_owned());
-        let request = dlss::rr_on().then_some(rr::Request { size: scene.render, reset: cut });
+        let request = dlss::rr_on().then_some(rr::Request { size: scene.render, output: scene.output, reset: cut, jitter: [0.0; 2] });
         // SAFETY: the test context is live and this thread owns the list.
         unsafe {
             d.rec.upscale(scene.objects, request, |list, given| {

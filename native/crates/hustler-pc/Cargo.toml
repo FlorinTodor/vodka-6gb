@@ -65,6 +65,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+iced-x86.workspace = true
 windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 
 [lints]

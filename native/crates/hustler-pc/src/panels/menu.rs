@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Restore editable graphics controls when raw reflection recovery finishes.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -226,6 +227,11 @@ impl Menu {
         leaf.items.iter().find_map(|row| row.style.auto_backend).is_some_and(|previous| previous != read())
             || leaf.items.iter().find_map(|row| row.style.native_mode)
                 .is_some_and(|previous| previous != crate::render::dlss::native_available())
+            || leaf.items.iter().any(|row| {
+                matches!(row.key, "upscaler" | "ray_reconstruction")
+                    && matches!(row.is, Is::Fixed { by: "", .. })
+                    && crate::settings::held_for_raw(row.key).is_none()
+            })
     }
 
     /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.

@@ -44,7 +44,13 @@ fn settings_fps(last: &mut Option<(Instant, u64)>, now: Instant, frames: u64) ->
 }
 
 fn driver_feedback(key: &str) -> String {
+    if let Some(why) = settings::held_for_raw(key) {
+        return why.into();
+    }
     match key {
+        "raw_reflections" => settings::raw_notice().unwrap_or_default().into(),
+        "full_reflections" if settings::raw_armed() => "Raw reflections keep full detail until the next start.".into(),
+        "full_reflections" => String::new(),
         "reflex" => crate::render::reflex::status(),
         "anti_lag" => crate::render::antilag::status(),
         _ => crate::render::dlss::feedback::status(key),
@@ -297,6 +303,8 @@ impl Menu {
                 Some(Tag { text: text.clone(), warn: true })
             } else if matches!(item.is, Is::Fixed { by, .. } if !by.is_empty()) {
                 Some("Environment".into())
+            } else if matches!(item.is, Is::Fixed { .. }) && settings::held_for_raw(item.key).is_some() {
+                Some("Raw reflections".into())
             } else if matches!(item.is, Is::One { at: 0, .. })
                 && item.key.starts_with("controller_trigger_")
                 && super::super::catalog_source::definitions().find(|def| def.key == item.key).is_some_and(catalog::follows_trigger_strength) {
@@ -338,7 +346,8 @@ impl Menu {
                 if status.is_none() && stopped {
                     status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
                 }
-                if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction")
+                if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "upscaler_sharpening"
+                    | "upscaler_sharpener" | "ray_reconstruction" | "raw_reflections" | "full_reflections")
                     && !matches!(item.is, Is::Unavailable(_)) && !confirm
                     && !matches!(self.said, Some((_, Notice::Failed(_)))) {
                     let message = driver_feedback(item.key);
@@ -558,6 +567,36 @@ mod tests {
     }
 
     #[test]
+    fn raw_reflections_follow_dlss_and_reconstruction_and_apply_at_startup() {
+        let key = "raw_reflections";
+        let upscaler = larp_game::settings::SETTINGS.iter().find(|d| d.key == "upscaler").unwrap();
+        for (backend, rr, visible) in [("off", 1, false), ("dlss", 0, false), ("dlss", 1, true)] {
+            let options = vec![
+                option("upscaler", Some(upscaler.choice_index(backend).unwrap())),
+                option("ray_reconstruction", Some(rr)),
+                option(key, Some(1)),
+            ];
+            let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+            let index = menu.leaves[0].items.iter().position(|i| i.key == key);
+            assert_eq!(index.is_some(), visible);
+            if let Some(index) = index {
+                menu.places[0] = index;
+                let panel = menu.build(None);
+                let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                assert!(matches!(row.control, Control::Switch(true)));
+                assert_eq!(panel.info.about, catalog::words(key).about);
+                assert!(menu.visual.feedback_changed(|_| "Recovery started".into()));
+                assert_eq!(menu.resetting(), Some(Act::Set { key, to: 0 }));
+                let mut row = menu.item().unwrap().clone();
+                assert_eq!(row.waiting_for_restart(), None);
+                let Is::One { at, .. } = &mut row.is else { panic!() };
+                *at = 0;
+                assert!(row.waiting_for_restart().is_some());
+            }
+        }
+    }
+
+    #[test]
     fn saved_startup_choice_only_needs_a_restart_after_a_change() {
         let mut original = option("aim_vignette", Some(1));
         assert_eq!(original.style.default, Some(2));
@@ -740,6 +779,23 @@ mod tests {
             assert!(menu.unconfirmed.is_none());
             assert!(menu.resetting().is_none());
         }
+    }
+
+    #[test]
+    fn released_reflection_hold_rebuilds_open_rows_without_interrupting_an_edit() {
+        let rows = || arrange(vec![option("upscaler", Some(1)), option("ray_reconstruction", Some(1))],
+            controller::leaf(false).items, None, false);
+        let mut menu = Menu::new(rows());
+        menu.places[0] = menu.leaves[0].items.iter().position(|i| i.key == "ray_reconstruction").unwrap();
+        menu.item().unwrap().is = Is::Fixed { value: "on".into(), by: "" };
+        menu.armed = true;
+        assert!(!menu.auto_changed(|| 1));
+        menu.armed = false;
+        assert!(menu.auto_changed(|| 1));
+        menu.renew(rows());
+        assert_eq!(menu.item().unwrap().key, "ray_reconstruction");
+        assert!(matches!(menu.item().unwrap().is, Is::One { .. }));
+        assert!(!menu.auto_changed(|| 1));
     }
 
     #[test]

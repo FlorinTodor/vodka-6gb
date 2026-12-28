@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the raw reflection override on standalone NVIDIA play.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
@@ -935,7 +936,7 @@ impl Session {
                 if env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|value| value == "1") {
                     cmd.env("LARP_REFLEX_WITH_XEFG", "1");
                 }
-                for key in ["LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP"] {
+                for key in ["LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP", "LARP_RR_RAW"] {
                     if let Some(value) = env::var_os(key) {
                         cmd.env(key, value);
                     }

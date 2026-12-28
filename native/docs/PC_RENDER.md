@@ -835,8 +835,15 @@ A list of 70,000 or more counts as whole without that file. Closed in the menu, 
   none of them was ever seen drawn with.
 * **Raw reflections.** On NVIDIA, preparation also tries to make a second version of five compute programs. Each must use the same
   bindings as its original. During validation with NVIDIA support enabled, Native checks all five pairs and asks the driver to create
-  the five pipeline states. Missing or incompatible versions leave the original programs available. The game still filters reflections.
-  The translator and preparation settings changed, so the next preparation can rebuild the Native pack on any adapter.
+  the five pipeline states. Prepare a new Native pack to make those programs available.
+  In F10, select DLSS, enable Ray Reconstruction and turn on Raw reflections, then restart. The setting is off by default.
+  The active desktop profile supplies the initial choice. Native's saved `raw_reflections` choice takes precedence.
+  `LARP_RR_RAW=on` or `off` overrides both. If the pack, driver, game version or reset hook fails a startup check,
+  the game keeps filtering reflections. F10 shows why.
+  While active, Ray Reconstruction cleans the full-detail reflections. The guide passes match scene depth, camera jitter
+  and the graphics queue's frame counter. Generated pictures do not advance that counter. If the passes fail, Native requests
+  a reset and waits for the game's filters to run again. DLSS and Ray Reconstruction stay on until recovery is confirmed.
+  If F10 reports that recovery failed, turn off Raw reflections and restart.
 * **Rays.** The 64 programs that trace rays walk the console's structures themselves. The walks are known by the program's hash and replaced by ray queries
   (`larp-shader`, `emit/sites`: places and hashes, none of the game's code). Their structures stand among the raw buffers of the binding data.
 * **Joined halves.** Some mesh programs hand on more values than one may here. For those a half is made for each pixel program they are drawn with. The

@@ -48,6 +48,13 @@ const SHADERS: &[(&str, &str, &str)] = &[
         "-T cs_6_0 -E main",
     ),
     ("rr_guides.hlsl", "rr_guides.dxil", "-T cs_6_0 -E main -Gis"),
+    ("rr_raw_energy.hlsl", "rr_raw_energy.dxil", "-T cs_6_0 -E main -HV 2018 -Gis"),
+    ("rr_raw_distance.hlsl", "rr_raw_distance.dxil", "-T cs_6_0 -E main -HV 2018 -Gis"),
+    ("rr_raw_layers.hlsl", "rr_raw_layers.dxil", "-T cs_6_0 -E main -HV 2018 -Gis"),
+    ("rr_raw_water.hlsl", "rr_raw_water.dxil", "-T cs_6_0 -E main -HV 2018 -Gis"),
+    ("rr_raw_glass.hlsl", "rr_raw_glass.dxil", "-T cs_6_0 -E main -HV 2018 -Gis"),
+    ("rr_raw_indirect.hlsl", "rr_raw_indirect.dxil", "-T cs_6_0 -E main -HV 2018 -rootsig-define RR_COUNT"),
+    ("rr_raw_mask.hlsl", "rr_raw_mask.dxil", "-T cs_6_0 -E main -Gis"),
     (
         "sampler_mips.hlsl",
         "sampler_mips.dxil",
@@ -114,6 +121,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/nis");
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/transfer.hlsl");
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/dlss/nr/shader.hlsl");
+    println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/rrraw");
     // A different compiler can change DXIL even when the recipe is identical.
     if std::path::Path::new(&dxc).is_absolute() {
         println!("cargo:rerun-if-changed={}", dxc.to_string_lossy());

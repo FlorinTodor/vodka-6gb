@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Adapted from gi_ultra.rs (GPL-3.0-or-later). Range repair by aqu1nex
 //! (VODKA #533), Nerr/larp-nerr f73e22b and sov87's larp-rt-ultra.
@@ -66,7 +67,7 @@ static DETAIL: Mutex<Detail> = Mutex::new(Detail {
 pub(crate) fn choose(full: bool) {
     let mut detail = DETAIL.lock().unwrap_or_else(PoisonError::into_inner);
     detail.wanted = full;
-    PENDING.store(full != detail.applied, Relaxed);
+    PENDING.store(!crate::settings::raw_armed() && full != detail.applied, Relaxed);
 }
 
 pub(crate) fn pending() -> bool {
@@ -152,8 +153,30 @@ unsafe fn switch(start: usize, full: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Bind the raw filter switches to the grid mode actually installed by
+/// full_reflections. The independent Ultra range repair stays in place.
+/// The grid remains full for this run even after filters return to stock.
+pub(crate) fn arm_raw(
+    install: impl FnOnce(bool) -> Result<Result<(), &'static str>, String>,
+) -> Result<Result<(), &'static str>, String> {
+    if TABLE_AT.get().is_none() {
+        return Ok(Err("site_mismatch"));
+    }
+    let mut detail = DETAIL.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = install(detail.applied)?;
+    if result.is_ok() {
+        detail.applied = true;
+        PENDING.store(false, Relaxed);
+    }
+    Ok(result)
+}
+
 /// The first reset callback after committing settings, before rebuilding pictures.
 pub(crate) fn reset() {
+    if crate::settings::raw_armed() {
+        crate::settings::raw_frame_reset();
+        return;
+    }
     let Some(&start) = TABLE_AT.get() else { return };
     let mut detail = DETAIL.lock().unwrap_or_else(PoisonError::into_inner);
     if detail.wanted != detail.applied {

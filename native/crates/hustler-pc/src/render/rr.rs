@@ -13,6 +13,8 @@ use super::recorder::Renderer;
 use super::textures::{Tex, Textures};
 use crate::d3d::err;
 
+pub(in crate::render) mod raw;
+
 const BUILT_IN: &str = "pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss";
 const MAX_FRESH_FRAMES: u64 = 4;
 const MAX_SIZES: usize = 8;
@@ -133,7 +135,9 @@ impl Cache {
 #[derive(Clone, Copy)]
 pub(super) struct Request {
     pub size: [u32; 2],
+    pub output: [u32; 2],
     pub reset: bool,
+    pub jitter: [f32; 2],
 }
 
 pub(super) struct Sources {
@@ -160,6 +164,7 @@ fn srv(tex: &Tex, format: u32) -> Option<[u32; 10]> {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub raw: raw::State,
     captures: Mutex<Cache>,
     pipeline: OnceLock<Result<Pipeline, String>>,
     outputs: Mutex<Outputs>,
@@ -185,7 +190,7 @@ impl State {
         self.captures.lock().unwrap_or_else(PoisonError::into_inner).record(Capture { frame, size, targets });
     }
 
-    pub fn sources(&self, textures: &Textures, Request { size, reset }: Request, frame: u64, color: &Tex, output: &Tex) -> Option<Sources> {
+    pub fn sources(&self, textures: &Textures, Request { size, reset, .. }: Request, frame: u64, color: &Tex, output: &Tex) -> Option<Sources> {
         let map = mapping()?;
         if !flat(color) || color.title.width < u64::from(size[0]) || color.title.height < size[1] {
             return None;
@@ -195,7 +200,11 @@ impl State {
             if reset {
                 cache.cut(frame);
             }
-            cache.latest(size, frame)?.targets.clone()
+            let capture = cache.latest(size, frame)?;
+            if crate::settings::raw_running() && capture.frame != frame {
+                return None;
+            }
+            capture.targets.clone()
         };
         let mut views = [[0; 10]; 5];
         let mut resolve = |i: usize| {
@@ -258,6 +267,7 @@ impl State {
     }
 
     pub fn frame(&self, r: &Renderer) {
+        self.raw.advance(r.ends.all());
         let mut outputs = self.outputs.lock().unwrap_or_else(PoisonError::into_inner);
         if !super::dlss::rr_on() {
             outputs.retire();
@@ -274,12 +284,15 @@ struct Pipeline {
 
 impl Pipeline {
     fn new(device: &ID3D12Device) -> Result<Self, String> {
-        const CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rr_guides.dxil"));
+        Self::from_code(device, include_bytes!(concat!(env!("OUT_DIR"), "/rr_guides.dxil")))
+    }
+
+    fn from_code(device: &ID3D12Device, code: &[u8]) -> Result<Self, String> {
         // SAFETY: DXC embeds the signature in this compute shader.
-        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, CODE) }.map_err(err("RR root signature"))?;
+        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, code) }.map_err(err("RR root signature"))?;
         let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: CODE.as_ptr().cast(), BytecodeLength: CODE.len() },
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
             ..Default::default()
         };
         // SAFETY: the description is live for the call, then we release its one extra reference.
@@ -291,6 +304,7 @@ impl Pipeline {
 
 pub(super) struct Guides {
     size: [u32; 2],
+    pub raw: Option<raw::Guide>,
     // Diffuse, integrated specular, normal with roughness, sanitized scene color.
     pub resources: [ID3D12Resource; 4],
 }
@@ -334,7 +348,7 @@ impl Outputs {
                 .map_err(err("RR guide texture"))?;
             texture.ok_or_else(|| "missing RR guide texture".to_owned())
         };
-        let guides = Arc::new(Guides { size, resources: [make()?, make()?, make()?, make()?] });
+        let guides = Arc::new(Guides { size, raw: None, resources: [make()?, make()?, make()?, make()?] });
         self.current = Some(guides.clone());
         Ok(guides)
     }

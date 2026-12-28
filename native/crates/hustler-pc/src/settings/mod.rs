@@ -26,6 +26,7 @@
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
+// VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -49,6 +50,15 @@
 //! wins over it.
 mod before;
 mod hdr_refresh;
+mod raw;
+pub(crate) use raw::{
+    Receipt as RawReceipt, armed as raw_armed, completed as raw_completed,
+    presented as raw_presented, receipt as raw_receipt,
+    frame_begins as raw_frame_begins, frame_reset as raw_frame_reset,
+    reset_requested as raw_reset_requested,
+    install as install_raw, notice as raw_notice,
+    running as raw_running, stand_down as stand_down_raw, watching as raw_watching,
+};
 pub(crate) mod controller;
 mod file;
 
@@ -604,6 +614,7 @@ pub fn load(path: PathBuf) {
         scaled_defaults(&mut opts, IMAGE_QUALITY, keys.image_quality());
         scaled_defaults(&mut opts, LATENCY, keys.latency());
         scaled_defaults(&mut opts, GENERATION, keys.generation());
+        raw::profile(&mut opts, keys.raw_reflections());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -629,6 +640,7 @@ pub fn load(path: PathBuf) {
     }
     desktop_report(&mut report, &opts);
     report.report(&path);
+    raw::load(&opts);
     opts.iter().for_each(tell);
     let hdr = opts.iter().find(|o| o.def.target == Target::Hdr).and_then(Opt::value) == Some(1.0);
     hdr_refresh::STARTUP.start(hdr, std::env::var("LARP_HDR_REFRESH").ok().as_deref());
@@ -740,6 +752,16 @@ pub(crate) fn screen_changed() {
         s.changed.push(o.def.key);
         CHANGED.store(true, Release);
     }
+}
+
+pub(crate) fn held_for_raw(key: &str) -> Option<&'static str> {
+    let target = match key {
+        "upscaler" => Target::Upscaler,
+        "ray_reconstruction" => Target::RayReconstruction,
+        _ => return None,
+    };
+    if !raw::held(target) { return None; }
+    Some(raw::hold_reason(&state().as_ref()?.opts))
 }
 
 fn wanted(target: Target) -> Option<f64> {
@@ -1025,6 +1047,9 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
             };
             (label, o.def.env.unwrap_or_default())
         });
+        if raw::held(o.def.target) {
+            fixed = Some((o.text(1.0), ""));
+        }
         if o.def.target == Target::PanelPosition && let Some(side) = side {
             if let Some(v) = side.value() {
                 usual = o.text(v);
@@ -1092,6 +1117,9 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     let s = guard.as_mut().ok_or("there are no settings")?;
     let index = s.opts.iter().position(|o| o.def.key == key).ok_or("nobody knows it")?;
     let o = &s.opts[index];
+    if raw::held(o.def.target) {
+        return Err(raw::hold_reason(&s.opts).into());
+    }
     if let Some(by) = o.def.env.filter(|_| o.env.is_some()) {
         return Err(format!("{by} in the environment says it"));
     }
@@ -1678,6 +1706,32 @@ mod tests {
             let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
             assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
         }
+    }
+
+    #[test]
+    fn raw_reflections_keep_the_launch_choice_until_restart() {
+        let key = "raw_reflections";
+        for profile in [None, Some(false), Some(true)] {
+            let mut all = opts("[picture]\nraw_reflections = on\n");
+            raw::profile(&mut all, profile);
+            assert!(raw::enabled(&all));
+            let on = named(key, "on").unwrap();
+            let off = named(key, "off").unwrap();
+            let o = opt(&mut all, key);
+            assert_eq!(o.pick, on);
+            assert!(matches!(o.def.when, When::Start(_)));
+            o.started = o.pick;
+            o.pick = off;
+            assert_eq!(o.started, on);
+            assert!(!raw::enabled(&all));
+            opt(&mut all, key).pick = named(key, "default").unwrap();
+            assert_eq!(raw::enabled(&all), profile == Some(true));
+            for value in [0.0, 1.0] {
+                opt(&mut all, key).env = Some(value);
+                assert_eq!(raw::enabled(&all), value == 1.0);
+            }
+        }
+        assert!(not_yet(&file::File::parse("raw_reflections = on")).is_empty());
     }
 
     #[test]

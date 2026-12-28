@@ -430,6 +430,11 @@ impl State {
             }
             flight.pictures.push(picture.clone());
             flight.pictures.extend(over.as_ref().map(|(t, ..)| t.clone()));
+            if generated.is_none() && crate::settings::raw_running()
+                && let Some(passes) = super::dlss::raw::passes()
+            {
+                passes.next_frame(&list);
+            }
             self.air.fly(n, &self.queue)?;
             self.sheets.iter_mut().filter(|s| s.until == u64::MAX).for_each(|s| s.until = self.air.n);
             if generated.is_some() {
@@ -482,6 +487,7 @@ impl State {
         if sample {
             streamline::presented(done.is_ok());
         }
+        super::dlss::raw::presented(done.is_ok());
         retired?;
         done?;
         reflex::nvapi::presented(number, generator.is_some());

@@ -33,7 +33,7 @@ use super::files::word;
 use super::labels;
 use super::mapper::Mapper;
 use super::objects;
-use super::recorder::{Lists, Open};
+use super::recorder::{Assets, Lists, Open};
 use super::slow::{self, On};
 use crate::d3d::err;
 
@@ -164,6 +164,7 @@ struct Pair {
 /// Kept from recording through the fence of the batch that actually ran it.
 struct Ran {
     pair: usize,
+    raw: Option<Box<super::dlss::raw::Flight>>,
     marks: Vec<u64>,
     _sharpen: Option<Arc<super::sharpen::Flight>>,
 }
@@ -305,10 +306,15 @@ impl Submission {
         for order in orders {
             match order {
                 Order::Run(mut open) => {
+                    let (upscaler, raw) = match open.upscaler.take() {
+                        Some(Assets::Upscale(held)) => (Some(held), None),
+                        Some(Assets::Raw(work)) => (None, Some(work)),
+                        None => (None, None),
+                    };
                     let kind = {
                         let pair = &mut lock(&self.pairs)[open.number];
                         pair.sent = true;
-                        pair.upscaler = open.upscaler.take();
+                        pair.upscaler = upscaler;
                         pair.kind
                     };
                     match open.list.cast::<ID3D12CommandList>() {
@@ -319,7 +325,7 @@ impl Submission {
                             super::listing::ran(open.name, which);
                             labels::went("run", which, open.name, 0);
                             g.group.push(Some(list));
-                            g.ran.push(Ran { pair: open.number, marks: open.marks, _sharpen: open.sharpen });
+                            g.ran.push(Ran { pair: open.number, raw, marks: open.marks, _sharpen: open.sharpen });
                             self.counts.ran[which].fetch_add(1, Relaxed);
                         }
                         _ => self.lost(open, &self.counts.wrong),
@@ -355,6 +361,16 @@ impl Submission {
         let _ = self.mapper.before(queue);
         // SAFETY: closed lists of the queue's kind, which nobody records into before the card is through with them.
         unsafe { queue.ExecuteCommandLists(&g.group) };
+        // A closed or discarded list proves nothing. Mark only the suffix
+        // passed to this ExecuteCommandLists, on the queue that received it.
+        if crate::settings::raw_armed() {
+            let first = g.ran.len() - g.group.len();
+            for ran in &g.ran[first..] {
+                if let Some(raw) = &ran.raw {
+                    raw.submitted(which);
+                }
+            }
+        }
         labels::went("called", which, began.elapsed().as_micros() as u64, g.group.len() as u64);
         g.group.clear();
         self.counts.calls[which].fetch_add(1, Relaxed);
@@ -398,7 +414,10 @@ impl Submission {
                     }
                     landing.pop_front().expect("just seen")
                 };
-                for Ran { pair, marks, .. } in &l.ran {
+                for Ran { pair, marks, raw, .. } in &l.ran {
+                    if done != u64::MAX && let Some(work) = raw {
+                        work.complete();
+                    }
                     if let Some(clock) = clock::there() {
                         clock.landed(card.kind, *pair, marks);
                     }

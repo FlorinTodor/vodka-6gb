@@ -92,7 +92,6 @@ pub(super) const LATER: &[&str] = &[
     "controller_remap_touchpad_click",
     "controller_remap_triangle",
     "controller_remap_up",
-    "raw_reflections",
     "field_of_view",
     "f10_menu_style",
     "trainer_opacity",

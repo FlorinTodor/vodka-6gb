@@ -13,6 +13,7 @@
 // VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
+// VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -74,6 +75,7 @@ pub enum Target {
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     RayReconstructionPreset,
+    RawReflections,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
@@ -198,7 +200,7 @@ impl Target {
             Target::Upscaler => Some("auto"),
             Target::UpscalerScale => None, // F10 and the renderer use the launch console and optional host override.
             Target::Sharpening => Some("0.2"),
-            Target::RayReconstruction => Some("off"),
+            Target::RayReconstruction | Target::RawReflections => Some("off"),
             Target::RayReconstructionPreset => Some("auto"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralTuning(target) => target.layer_default(),
@@ -267,6 +269,7 @@ impl Target {
             | Target::Sharpener
             | Target::RayReconstruction
             | Target::RayReconstructionPreset
+            | Target::RawReflections
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NeuralTuning(_)
@@ -916,6 +919,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0), c("nvidia", RR_NVIDIA_DEFAULT)],
         when: When::Start("the preset is chosen at DLSS initialization"),
         env: Some("LARP_RR_PRESET"),
+    },
+    Setting {
+        key: "raw_reflections",
+        page: Page::Picture,
+        label: "Raw reflections",
+        about: "The game passes unfiltered reflections to DLSS Ray Reconstruction. Both stay on until the game can safely resume filtering.",
+        target: Target::RawReflections,
+        choices: SWITCH,
+        when: When::Start("the title is patched for it at the start"),
+        env: Some("LARP_RR_RAW"),
     },
     Setting {
         key: "neural_rendering",

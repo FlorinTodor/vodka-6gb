@@ -262,6 +262,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
         generation: GENERATION.map(|(key, _)| generation_default(key, &text)),
         latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         image_quality: IMAGE_QUALITY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
@@ -605,6 +606,22 @@ mod tests {
         assert_eq!(profile_defaults(dir).image_quality, [1, 67, 0, 0, 0]);
         std::fs::write(&path, "upscaler = xess\nupscaler = off\nupscaler_mode = auto\n").unwrap();
         assert_eq!(profile_defaults(dir).image_quality, [0, UNSET, UNSET, UNSET, UNSET]);
+    }
+
+    #[test]
+    fn raw_reflections_use_the_active_profile_without_rewriting_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).raw_reflections, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (value, expected) in [("off", Some(false)), ("on", Some(true)), ("default", None), ("invalid", None)] {
+            let text = format!("[picture]\nraw_reflections = {value}\n");
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(profile_defaults(dir).raw_reflections, expected, "{value}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     #[test]

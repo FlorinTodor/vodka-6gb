@@ -47,6 +47,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
 use super::ends::Ends;
+use super::dlss::raw;
 use super::engine::{self, Engine, Pipe, Roots, at, block};
 use super::fast::Map;
 use super::kept::Kept;
@@ -66,6 +67,8 @@ use super::targets::Targets;
 use super::textures::{Shape, Tex, Textures};
 use super::views::{BLOCK, Blocks, DrawBuffer, Mapped, NULL, SYSTEM, TITLE, Views, WORDS, short_word};
 use crate::d3d::err;
+
+mod raw_capture;
 use crate::title::get;
 
 /// A piece of the tables' buffer a recorder writes words and constants to.
@@ -147,7 +150,7 @@ fn take_entry(entries: &mut &[(u8, u32)], entry: u32) -> bool {
 
 /// A list of ours that is being recorded.
 pub(crate) struct Open {
-    pub(crate) upscaler: Option<Arc<dyn Send + Sync>>,
+    pub(super) upscaler: Option<Assets>,
     pub(super) scene: Option<Box<super::framegen::Inputs>>,
     pub(crate) list: ID3D12GraphicsCommandList7,
     /// Whatever the lists' keeper wants to know it by.
@@ -162,6 +165,28 @@ pub(crate) struct Open {
     pub(crate) crumbs: Vec<String>,
     /// Only an upscale list can have a sharpening pass.
     pub(crate) sharpen: Option<Arc<super::sharpen::Flight>>,
+}
+
+pub(super) enum Assets {
+    Upscale(Arc<dyn Send + Sync>),
+    Raw(Box<raw::Flight>),
+}
+
+impl Open {
+    fn raw(&mut self) -> &mut raw::Flight {
+        // The dedicated upscale list attaches its ordinary references last.
+        let assets = self.upscaler.get_or_insert_with(|| Assets::Raw(Box::default()));
+        let Assets::Raw(work) = assets else { unreachable!("upscale list already sealed") };
+        work
+    }
+
+    fn retain_upscale(&mut self, held: impl Send + Sync + 'static) {
+        if let Some(Assets::Raw(work)) = &mut self.upscaler {
+            work.keep.push(Box::new(held));
+        } else {
+            self.upscaler = Some(Assets::Upscale(Arc::new(held)));
+        }
+    }
 }
 
 /// Borrow only the open list, leaving other recorder fields free to change. The recorder
@@ -1170,16 +1195,31 @@ impl Recorder {
                 let first = rec.ring_slots(super::rr::DESCRIPTORS);
                 given.guides = r.rr.convert(r, list, first, inputs, &color).inspect_err(|why| r.why(why)).ok();
             }
+            let raw_request = rr.filter(|_| crate::settings::raw_running());
+            if let Some(request) = raw_request && let Some(guides) = given.guides.take() {
+                let first = rec.ring_slots(super::rr::raw::DESCRIPTORS);
+                let ticket = rec.open.as_mut().unwrap().raw().ticket.clone();
+                given.guides = raw::passes().filter(|_| !rec.compute_queue).and_then(|passes| {
+                    let context = super::rr::raw::Context { device: &r.device, views: &r.views, frame: raw::Frame::now(r.ends.all()) };
+                    r.rr.raw.convert(passes, &context, list, first, request, &depth, [reactive.as_ref(), transparency.as_ref()], &guides, &ticket)
+                        .inspect_err(|why| r.why(why)).ok()
+                });
+                rec.open.as_mut().unwrap().raw().keep.push(Box::new(guides));
+            }
             super::layouts::to_write(list, &output, true);
             f(list, &mut given);
             let open = rec.open.as_mut().expect("a list is open");
+            if let Some(request) = raw_request {
+                let guide = given.guides.as_ref().and_then(|g| g.raw.as_ref());
+                open.raw().picture(raw::Frame::now(r.ends.all()), request, guide);
+            }
             // The copy may be discarded before present, even on a failed upscale.
             open.scene = given.scene;
             open.sharpen = given.sharpen;
             if let Some(flight) = &open.sharpen {
                 flight.record(list);
             }
-            open.upscaler = Some(Arc::new((given.keep, given.copies, given.guides)));
+            open.retain_upscale((given.keep, given.copies, given.guides));
             super::layouts::to_write(list, &output, false);
         };
         // SAFETY: the caller's.
@@ -1350,6 +1390,11 @@ impl Recorder {
             if !drawn {
                 return;
             }
+            if matches!(work, Work::Vertices { count: 3, instances: 1, .. })
+                && crate::settings::raw_running() && made.trace_draw()
+            {
+                self.raw_draw(made);
+            }
             if listing::on() {
                 let (what, from) = match work {
                     Work::Vertices { count, instances, first } => (format!("draw {count} x {instances} from {first}"), None),
@@ -1395,6 +1440,33 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (no pipeline)", None, None, None);
                 return;
             };
+            let active = crate::settings::raw_running();
+            let hash = (active || crate::settings::raw_watching()).then(|| made.compute_hash()).flatten();
+            let filter = hash.and_then(raw::filter);
+            let mut raw_hash = hash.filter(|&h| active && raw_capture::observed(h));
+            // As in Normal, a predicated compute trace cannot establish a
+            // camera stamp. Only direct traces and verified draws can do so.
+            if indirect.is_some() && raw_hash == Some(raw::COMPUTE_TRACE) { raw_hash = None; }
+            let predicate = if let (Some(_), Some(address)) = (raw_hash, indirect) {
+                let address = r.space.title_address(address);
+                self.reach("raw reflection arguments", address, 12);
+                let list = self.list();
+                self.tracker.memory();
+                self.tracker.emit(&list);
+                let condition = r.space.place(address).and_then(|(buffer, at)| {
+                    raw::passes()?.predicate(&r.device, &list, buffer, at).ok()
+                });
+                if let Some(gate) = &condition {
+                    self.open.as_mut().unwrap().raw().predicates.push(gate.clone());
+                    self.state = 0;
+                    self.sets[1].anew(0);
+                } else {
+                    crate::settings::stand_down_raw("The raw reflection producer has an unverified GPU dispatch count.");
+                    raw_hash = None;
+                }
+                condition
+            } else { None };
+            let made = raw_hash.and_then(raw::sibling).unwrap_or(made);
             if clock::running().is_some() || crash::on() {
                 let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
                 self.mark(object as u64, || names.clone());
@@ -1416,6 +1488,31 @@ impl Recorder {
                 }
             }
             slow::is_over(began, || format!("to dispatch {} ({pipe:?}, {indirect:x?})", made.past()));
+            if let Some(receipt) = filter {
+                match indirect {
+                    None => self.open.as_mut().unwrap().raw().direct(receipt, groups),
+                    Some(address) => {
+                        if let Some((buffer, at)) = r.space.place(r.space.title_address(address)) {
+                            let list = self.list();
+                            self.open.as_mut().unwrap().raw().indirect(receipt, &r.device, &list, buffer, at);
+                        }
+                    }
+                }
+            }
+            if let Some(hash) = raw_hash {
+                if let Some(gate) = predicate {
+                    if hash == super::pack::rr_raw::CULL {
+                        // The cull writes in place. Even when it did no work,
+                        // the same surface still holds the opaque prepass.
+                        self.raw_dispatch(pipe, made, hash, Some(&gate.ticket));
+                    } else {
+                        let list = self.list();
+                        gate.when_nonempty(&list, || self.raw_dispatch(pipe, made, hash, Some(&gate.ticket)));
+                    }
+                } else if !groups.contains(&0) {
+                    self.raw_dispatch(pipe, made, hash, None);
+                }
+            }
             if listing::on() {
                 let what = indirect.map_or_else(|| format!("dispatch {} {} {}", groups[0], groups[1], groups[2]), |a| format!("dispatch at {a:#x}"));
                 self.write_down(pipe, &what, indirect.map(|a| (2, a)), Some((made, 0)), None);

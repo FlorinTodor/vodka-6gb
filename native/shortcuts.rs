@@ -155,7 +155,8 @@ const WITH_IMAGE_QUALITY: usize = WITH_NEURAL + IMAGE_QUALITY.len();
 pub(crate) const LATENCY: [(&str, u8); 2] = [("reflex", 1), ("anti_lag", 1)];
 const WITH_LATENCY: usize = WITH_IMAGE_QUALITY + LATENCY.len();
 pub(crate) const GENERATION: [(&str, u8); 2] = [("frame_generation", 1), ("frame_generator", 1)];
-const SIZE: usize = WITH_LATENCY + GENERATION.len();
+const WITH_GENERATION: usize = WITH_LATENCY + GENERATION.len();
+const SIZE: usize = WITH_GENERATION + 1;
 
 pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
     // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
@@ -220,6 +221,7 @@ pub(crate) struct Defaults {
     pub(crate) image_quality: [u8; IMAGE_QUALITY.len()],
     pub(crate) latency: [u8; LATENCY.len()],
     pub(crate) generation: [u8; GENERATION.len()],
+    pub(crate) raw_reflections: Option<bool>,
 }
 
 impl Default for Defaults {
@@ -247,6 +249,7 @@ impl Default for Defaults {
             image_quality: [UNSET; IMAGE_QUALITY.len()],
             latency: [UNSET; LATENCY.len()],
             generation: [UNSET; GENERATION.len()],
+            raw_reflections: None,
         }
     }
 }
@@ -322,6 +325,7 @@ impl Channel {
             image_quality,
             latency,
             generation,
+            raw_reflections,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -375,9 +379,10 @@ impl Channel {
                 for (byte, value) in bytes[WITH_IMAGE_QUALITY..WITH_LATENCY].iter().zip(latency) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
-                for (byte, value) in bytes[WITH_LATENCY..].iter().zip(generation) {
+                for (byte, value) in bytes[WITH_LATENCY..WITH_GENERATION].iter().zip(generation) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
+                bytes[WITH_GENERATION].store(raw_reflections.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -476,9 +481,17 @@ impl Channel {
     }
 
     pub(crate) fn generation(&self) -> [u8; GENERATION.len()] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_GENERATION, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_LATENCY + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; GENERATION.len()])
+    }
+
+    pub(crate) fn raw_reflections(&self) -> Option<bool> {
+        match self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].load(Ordering::Acquire)).ok()? {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
     }
 
     pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
@@ -617,6 +630,21 @@ mod tests {
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
         assert_eq!(game.latency(), [UNSET, 1]);
+        assert_eq!(game.raw_reflections(), None);
+    }
+
+    #[test]
+    fn raw_reflections_preserve_off_and_the_existing_generation_pair() {
+        for choice in [None, Some(true), Some(false)] {
+            let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+            let defaults = Defaults { generation: [3, 1], raw_reflections: choice, ..Defaults::default() };
+            let desktop = Channel::connect(&id, Some(defaults)).unwrap();
+            let game = Channel::connect(&id, None).unwrap();
+            assert_eq!(game.generation(), [3, 1]);
+            assert_eq!(game.raw_reflections(), choice);
+            desktop.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].store(3, Ordering::Release)).unwrap();
+            assert_eq!(game.raw_reflections(), None);
+        }
     }
 
     #[test]
@@ -646,6 +674,7 @@ mod tests {
             image_quality: [2, 67, 0, 2, 1],
             latency: [2, 0],
             generation: [5, 1],
+            raw_reflections: Some(true),
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -674,6 +703,7 @@ mod tests {
             assert_eq!(game.image_quality(), defaults.image_quality);
             assert_eq!(game.latency(), defaults.latency);
             assert_eq!(game.generation(), defaults.generation);
+        assert_eq!(game.raw_reflections(), defaults.raw_reflections);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }

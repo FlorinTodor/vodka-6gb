@@ -240,6 +240,7 @@ fn check_generated_output(extra: u32, require_six: bool) {
 
 const OUTPUT: [u32; 2] = [1920, 1080];
 const RENDER: [u32; 2] = [1280, 720];
+const STEP: i32 = 12;
 
 struct Scene {
     sets: framegen::Sets,
@@ -250,14 +251,14 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(gpu: &Gpu, textures: &Textures) -> Self {
+    fn new(gpu: &Gpu, textures: &Textures, output: [u32; 2]) -> Self {
         let make = |id, [w, h]: [u32; 2], format| {
             textures.of(id, &[3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, 5, 0]).unwrap()
         };
         let scene = Self {
             sets: framegen::Sets::default(),
-            picture: make(0x100, OUTPUT, 28),
-            overlay: make(0x200, OUTPUT, 28),
+            picture: make(0x100, output, 28),
+            overlay: make(0x200, output, 28),
             depth: make(0x300, RENDER, 41),
             motion: make(0x400, RENDER, 34),
         };
@@ -266,14 +267,15 @@ impl Scene {
             clear(&gpu.device, list, &scene.overlay, 28, [0.0; 4], None);
             clear(&gpu.device, list, &scene.overlay, 28, [0.0, 1.0, 0.0, 1.0], Some(RECT { left: 20, top: 20, right: 100, bottom: 100 }));
             clear(&gpu.device, list, &scene.depth, 41, [0.4; 4], None);
-            clear(&gpu.device, list, &scene.motion, 34, [-8.0, 0.0, 0.0, 0.0], None);
+            let motion = -STEP as f32 * RENDER[0] as f32 / output[0] as f32;
+            clear(&gpu.device, list, &scene.motion, 34, [motion, 0.0, 0.0, 0.0], None);
         });
         scene
     }
 
     fn next(&mut self, gpu: &Gpu, n: u32) -> framegen::Inputs {
         let mut copies = None;
-        let left = 600 + 12 * n as i32;
+        let left = 600 + STEP * n as i32;
         gpu.run(|list| unsafe {
             clear(&gpu.device, list, &self.picture, 28, [0.0, 0.0, 0.0, 1.0], None);
             let rect = RECT { left, top: 400, right: left + 240, bottom: 640 };
@@ -314,7 +316,7 @@ fn fsr_framegen_gpu_readback() {
     let gpu = Gpu::get().expect("D3D12");
     adapter(&gpu);
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
-    let mut scene = Scene::new(&gpu, &textures);
+    let mut scene = Scene::new(&gpu, &textures, OUTPUT);
     let every = Every::default();
     let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures, Box::new(every.clone()), hidden, |_| Vec::new()).unwrap();
     let mut state = lock(&screen.0);
@@ -388,7 +390,7 @@ fn xess_framegen_gpu_readback() {
     let gpu = Gpu::get().expect("D3D12");
     let name = adapter(&gpu);
     let textures = Arc::new(Textures::new(&gpu.device).unwrap());
-    let mut scene = Scene::new(&gpu, &textures);
+    let mut scene = Scene::new(&gpu, &textures, OUTPUT);
     let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures, Box::new(Never), hidden, |_| Vec::new()).unwrap();
     let mut state = lock(&screen.0);
     let planes = [plane(&0x100, 0), plane(&0x200, 0)];
@@ -425,13 +427,17 @@ fn xess_framegen_gpu_readback() {
     state.air.settle(&gpu.queue).unwrap();
     let chain = state.chain.as_mut().unwrap();
     let window = chain.window;
+    assert_eq!(chain.size, OUTPUT);
     chain.change(&gpu.device, RENDER, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
     assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
     assert_eq!(chain.targets.len(), BUFFERS as usize);
+    // show_with sizes the chain from the picture. Replace both planes so the next present keeps the new size.
+    scene = Scene::new(&gpu, &state.textures, RENDER);
     for n in 17..21 {
         state.show_with(&planes, Some(Generator::Xess(1)), Some(scene.next(&gpu, n)), true).unwrap();
+        assert_eq!(state.chain.as_ref().unwrap().size, RENDER);
     }
-    assert_eq!(framegen::shown_for_one(), Some(2.0), "resized chain did not resume");
+    let resized = framegen::shown_for_one();
     let mut invalid = scene.next(&gpu, 21);
     invalid = framegen::Inputs::synthetic(invalid.copies, framegen::Said { fov: f32::NAN, ..invalid.said });
     state.show_with(&planes, Some(Generator::Xess(1)), Some(invalid), true).unwrap();
@@ -439,10 +445,10 @@ fn xess_framegen_gpu_readback() {
     assert_eq!(framegen::last_output(), Some(framegen::Output::NONE));
     state.show_with(&planes, None, None, false).unwrap();
     assert!(!xefg::presents());
-    assert_eq!(generated, [true; 3], "generation before and after off and menu");
     drop(state);
     drop(screen);
     unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(HWND(window as _)).unwrap() };
     let complaints = gpu.complaints();
     assert!(complaints.is_empty(), "{complaints:?}");
+    assert_eq!((generated, resized), ([true; 3], Some(2.0)), "XeSS generation at startup, after Off, after menu and the final rate after resize");
 }

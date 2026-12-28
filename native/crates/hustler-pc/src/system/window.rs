@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! The game's window (docs/PC_SYSTEM.md, "The window"): an ordinary one, or one that covers the screen it is on.
 //!
@@ -517,6 +518,15 @@ pub(crate) fn lives(window: usize) -> bool {
     unsafe { IsWindow(window as HWND) != 0 }
 }
 
+/// A minimized window can keep its old client rectangle. Neither that
+/// rectangle nor a temporarily empty client can show interpolated pictures.
+pub(crate) fn drawable(window: usize) -> bool {
+    let window = window as HWND;
+    let mut client = RECT::default();
+    // SAFETY: Windows checks the handle and writes into our rectangle.
+    !is_small(window) && unsafe { GetClientRect(window, &mut client) != 0 } && size(&client).into_iter().all(|n| n > 0)
+}
+
 /// It shows pictures of this size from here on.
 pub(crate) fn shows(window: usize, [width, height]: [u32; 2]) {
     if handle() != Some(window) {
@@ -607,6 +617,28 @@ mod tests {
         };
         assert_eq!(bounds(false), [-1920, 270, 0, 810]);
         assert_eq!(bounds(true), [-1920, 0, 0, 1080]);
+    }
+
+    #[test]
+    fn interpolation_requires_a_nonempty_unminimized_client() {
+        use windows_sys::w;
+        for (style, width, height, expected) in [
+            (WS_POPUP, 640, 480, true),
+            (WS_POPUP, 0, 480, false),
+            (WS_POPUP, 640, 0, false),
+            (WS_POPUP | WS_MINIMIZE, 640, 480, false),
+        ] {
+            // SAFETY: a hidden system control created and destroyed on this thread.
+            let drawable_now = unsafe {
+                let null = std::ptr::null_mut();
+                let window = CreateWindowExW(0, w!("STATIC"), w!(""), style, 0, 0, width, height, null, null, null, null);
+                assert!(!window.is_null());
+                let result = drawable(window as usize);
+                DestroyWindow(window);
+                result
+            };
+            assert_eq!(drawable_now, expected, "style {style:x}, {width} by {height}");
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -218,6 +219,21 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
     })
 }
 
+// A zero dimension would ask DXGI to infer a size from the window.
+// Reject it before creating or resizing the swap chain.
+fn picture_size(width: u64, height: u32) -> Option<[u32; 2]> {
+    let size = [u32::try_from(width).ok()?, height];
+    (!size.contains(&0)).then_some(size)
+}
+
+#[test]
+fn picture_size_rejects_empty_or_truncated_surfaces() {
+    assert_eq!(picture_size(5120, 1440), Some([5120, 1440]));
+    assert_eq!(picture_size(0, 1440), None);
+    assert_eq!(picture_size(3840, 0), None);
+    assert_eq!(picture_size((1 << 32) + 3840, 1080), None);
+}
+
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
         super::sharpen::trim_disabled();
@@ -245,7 +261,7 @@ impl State {
         let format = if bright { DXGI_FORMAT_R10G10B10A2_UNORM } else { source };
         // (More than one over the picture never comes.)
         let over = planes.iter().enumerate().find(|&(i, _)| i != under).map(|(_, p)| texture(p).map(|(t, f)| (t, f, p.colours == BRIGHT))).transpose()?;
-        let size = [picture.title.width as u32, picture.title.height];
+        let size = picture_size(picture.title.width, picture.title.height).ok_or("invalid picture size for presentation")?;
         // A Streamline proxy owns its factory and queue for the run. Never put a
         // second proxy on it. Native chains may change owner after the queue drains.
         debug_assert!(!intel || !streamline::ready());
@@ -285,7 +301,7 @@ impl State {
         let panes = (self.over)(size);
         let number = reflex::present();
         let dlss = match generator {
-            Some(Generator::Dlss(count)) if streamline::ready() => count,
+            Some(Generator::Dlss(count)) if streamline::ready() && window::drawable(window) => count,
             _ => 0,
         };
         // Shut down the previous generator before even the first of a manual pair.

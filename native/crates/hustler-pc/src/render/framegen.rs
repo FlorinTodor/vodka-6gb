@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
@@ -139,6 +140,8 @@ pub(super) fn observed(current: Output) {
 }
 
 pub(super) fn missed() {
+    *held(&EARLIER) = None;
+    streamline::missed();
     observed(Output::NONE);
 }
 

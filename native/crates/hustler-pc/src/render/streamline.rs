@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
@@ -261,6 +262,12 @@ enum Raise {
 /// Last accepted request and its driver-limited extra frames (0 off).
 /// A later capability report does not change the options already given.
 struct Given {
+    // The last usable frame, separately from the driver's accepted options.
+    sizes: Option<[[u32; 2]; 3]>,
+    minimum: u32,
+    probe_after_resize: bool,
+    // A token may be missing when we turn Off. Clear tags at the next opportunity.
+    tags: bool,
     field: bool,
     requested: u32,
     applied: u32,
@@ -271,7 +278,60 @@ struct Given {
 }
 
 impl Given {
-    const OFF: Self = Self { field: false, requested: 0, applied: 0, resize: Resize::Stable, retry: None, raise: Raise::None };
+    const OFF: Self = Self {
+        sizes: None, minimum: 0, probe_after_resize: false, tags: false, field: false,
+        requested: 0, applied: 0, resize: Resize::Stable, retry: None, raise: Raise::None,
+    };
+
+    fn remember_minimum(&mut self, minimum: u32) {
+        if minimum > 0 {
+            self.minimum = minimum;
+        }
+    }
+
+    // Probe only on the presenting thread, before tagging the first frame
+    // with changed options. A new minimum can reject that very frame.
+    fn prepare<T>(&mut self, inputs: Option<T>, size: [u32; 2], count: u32, probe: impl FnOnce() -> u32) -> Option<T> {
+        let inputs = inputs?;
+        let fits = |minimum: u32| size.into_iter().all(|n| n >= minimum.max(1));
+        if count == 0 || size.contains(&0) || (!self.probe_after_resize && !fits(self.minimum)) {
+            return None;
+        }
+        if self.probe_after_resize || self.resize == Resize::Retry || self.requested != count {
+            // The new buffers may allow a lower minimum. A failed or empty
+            // probe cannot override the last positive report.
+            self.probe_after_resize = false;
+            self.remember_minimum(probe());
+        }
+        fits(self.minimum).then_some(inputs)
+    }
+
+    // Off needs no token. Submit it whenever untagged inputs interrupt
+    // an accepted On, including every retry until it is accepted.
+    fn options(&mut self, tagged: bool, count: u32, said: u32, options: &mut abi::DlssgOptions) -> Option<u32> {
+        if !tagged {
+            self.interrupt();
+        }
+        let wanted = if tagged { count } else { 0 };
+        let change = self.needs(wanted);
+        if !change && !matches!(self.raise, Raise::Try(_)) {
+            return None;
+        }
+        if !tagged {
+            options.mode = abi::DLSSG_OFF;
+        } else if !change && let Raise::Try(next) = self.raise {
+            options.num_frames_to_generate = next;
+        } else {
+            // One extra is the conservative trial when the probe could not tell us.
+            options.num_frames_to_generate = self.proposal(count, most_of(said));
+        }
+        Some(wanted)
+    }
+
+    fn interrupt(&mut self) {
+        self.sizes = None;
+        self.pause_raise();
+    }
 
     fn on(&self) -> bool {
         self.applied != 0
@@ -318,12 +378,20 @@ impl Given {
         }
     }
 
-    fn hold_off(&mut self) -> bool {
-        if self.resize != Resize::HoldOff {
-            return false;
+    fn before_resize(&mut self) {
+        self.interrupt();
+        self.probe_after_resize = true;
+        self.retry = None;
+    }
+
+    fn hold_off(&self) -> bool {
+        self.resize == Resize::HoldOff
+    }
+
+    fn finish_present(&mut self, succeeded: bool) {
+        if succeeded && self.hold_off() {
+            self.resize = Resize::Stable;
         }
-        self.resize = Resize::Stable;
-        true
     }
 
     fn resized(&mut self, code: i32) -> bool {
@@ -360,7 +428,10 @@ impl Given {
         } else {
             Raise::None
         };
-        *self = Self { field: self.field, requested, applied, resize: Resize::Stable, retry: None, raise };
+        // A resize Off refused before ResizeBuffers may succeed at the
+        // next present. That plain picture must also succeed before On.
+        let resize = if self.resize == Resize::Retry && applied == 0 { Resize::HoldOff } else { Resize::Stable };
+        *self = Self { requested, applied, resize, retry: None, raise, ..*self };
         true
     }
 }
@@ -995,9 +1066,26 @@ fn camera_of<'a>(f: &'a Frame) -> Option<&'a Camera> {
     f.camera.as_ref().filter(|_| title_camera())
 }
 
-/// The last tagged frame's render, motion vector and back buffer sizes;
-/// a frame tagged at other sizes starts anew (reset). None after a resize.
-static SIZES: Mutex<Option<[[u32; 2]; 3]>> = Mutex::new(None);
+/// The frame never reached the swap chain. Discard interpolation history,
+/// keeping accepted options until Streamline accepts their replacement.
+pub(super) fn missed() {
+    given().interrupt();
+}
+
+fn within(size: [u32; 2], (width, height): (u64, u32)) -> bool {
+    !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height
+}
+
+fn texture_size(t: &ID3D12Resource) -> (u64, u32) {
+    // SAFETY: a live texture held through this call.
+    let desc = unsafe { t.GetDesc() };
+    (desc.Width, desc.Height)
+}
+
+// Streamline takes the extent of the active back buffer with a null resource.
+fn backbuffer(size: [u32; 2]) -> abi::ResourceTag {
+    abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::ONLY_VALID_NOW, abi::Extent::sized(size))
+}
 
 /// Whether a frame's numbers are fit to give Streamline: its jitter, motion
 /// vector scale and planes are numbers (the far plane may be infinite: an
@@ -1007,10 +1095,7 @@ static SIZES: Mutex<Option<[[u32; 2]; 3]>> = Mutex::new(None);
 pub(super) fn fit(jitter: [f32; 2], vectors_scale: [f32; 2], planes: [f32; 2], sizes: [[u32; 2]; 2], copies: [(u64, u32); 2]) -> bool {
     let finite = jitter.iter().chain(&vectors_scale).all(|v| v.is_finite());
     let planes = !planes.iter().any(|p| p.is_nan()) && planes[0].min(planes[1]).is_finite();
-    let sizes = sizes
-        .into_iter()
-        .zip(copies)
-        .all(|(size, (width, height))| !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height);
+    let sizes = sizes.into_iter().zip(copies).all(|(size, copy)| within(size, copy));
     finite && planes && sizes
 }
 
@@ -1094,34 +1179,28 @@ fn constants(f: &Frame) -> abi::Constants {
 /// its upscaler dispatch; without, tags emptied: a menu or a load), and the
 /// options for `count` frames generated to it (0 off), given when they
 /// change. `number` is the frame's number in Reflex's markers. True if
-/// frames are generated to it.
+/// this frame can supply camera history for the next one.
 pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffers: u32, count: u32) -> bool {
     if !ready() {
         return false;
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.dlssg)) else { return false };
-    let token = token(number);
+    let token = (number != 0).then(|| token(number)).flatten();
     let mut given = given();
-    // Off already used this present's options. Leave SIZES empty so the
-    // next tagged frame resets history, even if this one lacks a token.
     if given.hold_off() {
         return false;
     }
-    let Some(token) = token else {
-        given.pause_raise();
-        once!(warn, number, "Streamline: no frame token; frames are presented as they are");
-        return false;
-    };
+    // A missing token prevents tagging. Off takes only the viewport and
+    // must still be submitted, including retries after a refusal.
+    if token.is_none() {
+        once!(warn, number, "Streamline: no frame token, requesting generation Off");
+    }
     let viewport = abi::ViewportHandle::new(VIEWPORT);
-    // A frame whose numbers are not fit ([`fit`]) is not tagged: frame
-    // generation is off for it, as in a menu.
     let frame = frame.filter(|f| {
-        let copies = [f.depth, f.vectors].map(|t| {
-            // SAFETY: the description of a live texture.
-            let desc = unsafe { t.GetDesc() };
-            (desc.Width, desc.Height)
-        });
-        let fit = fit(f.jitter, f.vectors_scale, f.planes, [f.render, f.vectors_size], copies);
+        let copies = [f.depth, f.vectors].map(texture_size);
+        let fit = fit(f.jitter, f.vectors_scale, f.planes, [f.render, f.vectors_size], copies)
+            && f.hudless.is_none_or(|(t, _)| within(size, texture_size(t)))
+            && f.distortion.is_none_or(|(t, extent)| within(extent, texture_size(t)));
         if !fit {
             once!(
                 warn,
@@ -1136,13 +1215,32 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         }
         fit
     });
-    let tagged = match frame {
-        Some(f) if count > 0 => {
+    let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+    options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+    options.on_error_callback = Some(present_error);
+    if !size.contains(&0) {
+        options.num_back_buffers = buffers;
+        options.color_width = size[0];
+        options.color_height = size[1];
+    }
+    let mut said = 1;
+    let mut low_memory = false;
+    let inputs = given.prepare(frame.zip(token), size, count, || {
+        let mut state = abi::DlssgState::default();
+        // SAFETY: a structure to fill and complete options for this viewport.
+        let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
+        let most = if fine(code) { state.num_frames_to_generate_max } else { 0 };
+        low_memory = code == abi::RESULT_WARN_OUT_OF_VRAM;
+        said = reported(code, most);
+        record_limit(&MOST, most_of(most), 0);
+        if fine(code) { state.min_width_or_height } else { 0 }
+    });
+    let tagged = match inputs {
+        Some((f, token)) => {
             let sizes = [f.render, f.vectors_size, size];
-            let mut last_sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
             let mut constants = constants(f);
             // Other sizes than the last tagged frame's: start anew.
-            if *last_sizes != Some(sizes) {
+            if given.sizes != Some(sizes) {
                 constants.reset = abi::TRUE;
             }
             // SAFETY: constants for this frame and viewport.
@@ -1166,17 +1264,20 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
                 hudless_tag,
+                backbuffer(size),
                 abi::ResourceTag::new(field, abi::BUFFER_DISTORTION, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(extent)),
             ];
             // Clear a previous field exactly once before presenting an unwarped frame.
-            let tags = &tags[..if given.field || distortion.is_some() { 4 } else { 3 }];
+            let tags = &tags[..if given.field || distortion.is_some() { 5 } else { 4 }];
             // SAFETY: tags of live textures in the state they are in at the
             // present, which follows the lists that wrote them on the queue.
             let tagged = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+            given.tags = true;
             if tagged == abi::RESULT_OK {
                 given.field = distortion.is_some();
             } else {
                 if distortion.is_some() {
+                    given.field = true;
                     super::framewarp::refused();
                 }
                 once!(warn, "Streamline frame generation: slSetTagForFrame: {} ({tagged})", abi::result_name(tagged));
@@ -1209,51 +1310,25 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             }
             let done = code == abi::RESULT_OK && tagged == abi::RESULT_OK;
             if done {
-                *last_sizes = Some(sizes);
+                given.sizes = Some(sizes);
             }
             done
         }
-        _ => {
-            if given.on() || given.field {
-                // What was tagged may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_DISTORTION]
-                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-                let count = if given.field { 4 } else { 3 };
-                // SAFETY: null tags.
-                if unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count, std::ptr::null_mut()) } == abi::RESULT_OK {
-                    given.field = false;
-                }
-            }
-            false
-        }
+        None => false,
     };
-    let on = tagged && count > 0;
-    let wanted = if on { count } else { 0 };
-    let change = given.needs(wanted);
-    if change || matches!(given.raise, Raise::Try(_)) {
-        let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = buffers;
-        options.color_width = size[0];
-        options.color_height = size[1];
-        options.on_error_callback = Some(present_error);
-        options.num_frames_to_generate = 1;
-        let mut said = 1;
-        let mut low_memory = false;
-        if !change && let Raise::Try(next) = given.raise {
-            options.num_frames_to_generate = next;
-        } else if on {
-            // The most the driver makes for these back buffers and size.
-            let mut state = abi::DlssgState::default();
-            // SAFETY: a structure to fill, with the options it reads.
-            let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
-            let most = if fine(code) { state.num_frames_to_generate_max } else { 0 };
-            low_memory = code == abi::RESULT_WARN_OUT_OF_VRAM;
-            said = reported(code, most);
-            record_limit(&MOST, most_of(most), 0);
-            // One extra is the conservative trial when the probe could not tell us.
-            options.num_frames_to_generate = given.proposal(count, most_of(said));
+    if !tagged && given.tags && !size.contains(&0) && let Some(token) = token {
+        // Release any previously tagged inputs, including a field whose submission failed.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_BACKBUFFER, abi::BUFFER_DISTORTION]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::ONLY_VALID_NOW, abi::Extent::sized([0, 0])));
+        let count = if given.field { 5 } else { 4 };
+        // SAFETY: null resource tags clear references. No resource is sampled.
+        if unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count, std::ptr::null_mut()) } == abi::RESULT_OK {
+            given.tags = false;
+            given.field = false;
         }
+    }
+    if let Some(wanted) = given.options(tagged, count, said, &mut options) {
+        let on = wanted != 0;
         // SAFETY: filled options for the viewport, on the presenting thread.
         let mut code = unsafe { (functions.set_options)(&viewport, &options) };
         // A count the driver refuses although the Unlocker is loaded: its own most, for the rest of the run.
@@ -1281,7 +1356,10 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             SHOWN.store(0, Relaxed);
         }
     }
-    given.on()
+    if !given.on() {
+        given.sizes = None;
+    }
+    tagged && given.on()
 }
 
 unsafe extern "C" fn present_error(error: *const i32) {
@@ -1301,7 +1379,8 @@ pub(crate) fn presented(succeeded: bool) {
         return;
     }
     let watching = {
-        let given = given();
+        let mut given = given();
+        given.finish_present(succeeded);
         if !given.on() {
             return;
         }
@@ -1327,8 +1406,12 @@ pub(crate) fn presented(succeeded: bool) {
         SHOWN_ALL.fetch_add(u64::from(shown), Relaxed);
     }
     record_limit(&MOST, most_of(state.num_frames_to_generate_max), shown);
-    if watching {
-        given().observe(most_of(state.num_frames_to_generate_max), code, shown);
+    {
+        let mut given = given();
+        given.remember_minimum(state.min_width_or_height);
+        if watching {
+            given.observe(most_of(state.num_frames_to_generate_max), code, shown);
+        }
     }
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
@@ -1346,13 +1429,12 @@ pub(crate) fn presented(succeeded: bool) {
 pub(crate) fn resizing() {
     // The next tagged frame starts anew.
     MOST.store(0, Relaxed);
-    *SIZES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if !ready() {
         return;
     }
     let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut given = given();
-    given.retry = None;
+    given.before_resize();
     if given.on() {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT);
@@ -1417,7 +1499,7 @@ pub(crate) fn shown_for_one() -> Option<f32> {
 pub(crate) fn needs_off() -> bool {
     let mut given = given();
     // Cancel a pending lower trial even when no On request has succeeded.
-    given.needs(0) || given.resize == Resize::HoldOff
+    given.needs(0) || given.resize == Resize::HoldOff || given.tags
 }
 
 /// Extra frames in the last accepted options (0 off). See [`shown_each`] for actual output.
@@ -1803,6 +1885,10 @@ mod tests {
                 let disabled = code != -1;
                 assert_eq!(given.resized(code), disabled);
                 assert_eq!(given.hold_off(), disabled);
+                given.finish_present(false);
+                given.interrupt();
+                assert_eq!(given.hold_off(), disabled);
+                given.finish_present(true);
                 assert!(!given.hold_off());
                 assert_eq!(given.applied, if disabled { 0 } else { 2 });
                 assert_eq!(given.needs(next), !disabled || next != 0);
@@ -1870,6 +1956,103 @@ mod tests {
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {
         assert_eq!([(0, 0), (0, 2), (1, 2), (2, 0), (2, 3)].map(|(chosen, count)| mode_with(chosen, count)), [0, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn the_first_probe_can_reject_the_picture_before_tagging_it() {
+        let mut g = Given::OFF;
+        for size in [[0, 0], [0, 1440], [2560, 0]] {
+            assert!(g.prepare(Some(()), size, 2, || unreachable!()).is_none());
+        }
+        assert!(g.prepare(Some(()), [1920, 719], 2, || 720).is_none());
+        g.remember_minimum(0);
+        assert!(g.prepare(Some(()), [719, 1440], 2, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 720], 2, || 720).is_some());
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        assert!(g.prepare(Some(()), [1920, 720], 2, || unreachable!()).is_some());
+        // A fresh state sample raises the minimum even if the setting is unchanged.
+        g.remember_minimum(768);
+        assert!(g.prepare(Some(()), [1920, 720], 2, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 1080], 0, || unreachable!()).is_none());
+        assert!(g.prepare(Some(()), [1920, 1080], 3, || 1200).is_none());
+    }
+
+    #[test]
+    fn resize_only_replaces_a_known_minimum_with_a_positive_report() {
+        for (reported, expected) in [(0, 720), (480, 480), (1080, 1080)] {
+            let mut g = Given::OFF;
+            g.remember_minimum(720);
+            assert!(g.accepted(1, 1, abi::RESULT_OK));
+            g.before_resize();
+            assert!(g.resized(abi::RESULT_OK));
+            g.finish_present(true);
+            let size = [640, 480];
+            assert!(g.prepare(Some(()), [0, 480], 1, || unreachable!()).is_none());
+            assert!(g.prepare(None::<()>, size, 1, || unreachable!()).is_none());
+            assert_eq!(g.prepare(Some(()), size, 1, || reported).is_some(), expected <= 480);
+            assert_eq!(g.minimum, expected);
+            if expected > 480 {
+                assert!(g.prepare(Some(()), size, 1, || unreachable!()).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_retried_resize_off_still_requires_a_successful_plain_present() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        g.before_resize();
+        assert!(!g.resized(-1));
+        assert!(g.needs(0));
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        g.finish_present(false);
+        assert!(g.hold_off());
+        g.finish_present(true);
+        assert!(!g.hold_off());
+        assert!(g.needs(2));
+    }
+
+    #[test]
+    fn a_missing_token_interrupts_history_even_when_off_is_refused() {
+        let mut g = Given::OFF;
+        let size = [5120, 1440];
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.sizes = Some([size; 3]);
+        g.tags = true;
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(matches!(g.raise, Raise::Try(5)));
+        for code in [abi::RESULT_INVALID_PARAMETER, abi::RESULT_OK] {
+            let input = Some(()).zip(None::<()>);
+            let tagged = g.prepare(input, size, 5, || unreachable!()).is_some();
+            let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+            let wanted = g.options(tagged, 5, 5, &mut options).expect("submit Off even without a token");
+            assert_eq!((wanted, options.mode), (0, abi::DLSSG_OFF));
+            let stopped = g.accepted(wanted, 0, code);
+            assert_eq!(stopped, code == abi::RESULT_OK);
+            assert_eq!(g.on(), !stopped);
+            assert!(g.sizes.is_none() && g.tags);
+            assert!(!matches!(g.raise, Raise::Try(_)));
+        }
+        let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
+        assert!(g.options(false, 5, 1, &mut options).is_none());
+        let tagged = g.prepare(Some(()), size, 5, || 720).is_some();
+        assert_eq!(g.options(tagged, 5, 5, &mut options), Some(5));
+        assert_eq!(options.mode, abi::DLSSG_ON);
+        assert!(g.sizes.is_none());
+    }
+
+    #[test]
+    fn backbuffer_has_only_an_extent_and_optional_inputs_must_fit() {
+        let tag = backbuffer([3840, 1080]);
+        assert!(tag.resource.is_null());
+        assert_eq!(tag.kind, abi::BUFFER_BACKBUFFER);
+        assert_eq!(tag.lifecycle, abi::ONLY_VALID_NOW);
+        assert_eq!([tag.extent.left, tag.extent.top, tag.extent.width, tag.extent.height], [0, 0, 3840, 1080]);
+        for size in [[0, 1], [1, 0], [3841, 1080], [3840, 1081]] {
+            assert!(!within(size, (3840, 1080)));
+        }
+        assert!(within([3840, 1080], (3840, 1080)));
+        assert!(within([1280, 720], (3840, 1080)));
     }
 
     #[test]

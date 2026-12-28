@@ -737,6 +737,13 @@ The numbers include the original frame. For example, FSR can accept 2x and show 
 A missing driver count appears as `--`. A failed present clears the previous sample. If a switch is refused,
 the status still names the provider that presented the frame.
 
+DLSS-G requests Off when the window is minimized or empty, when the frame token is missing
+or when the inputs do not fit their textures. It checks the back buffer against the minimum
+reported by the driver. The next usable frame resets interpolation history. A refused Off
+keeps the last accepted count and retries while the interruption lasts. After a resize,
+an empty probe preserves the last known minimum. When the driver accepts resize Off,
+Native waits for a successful plain present before asking for On again.
+
 FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
 both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
 (2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.

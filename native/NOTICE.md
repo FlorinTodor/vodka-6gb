@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-28
 
+* Native DLSS-G adapts the extent validation, minimized-window handling and backbuffer tag from [Sanjxz's Streamline work](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/626106f7d0a8d4c4fee3158b0a413811b2743ed5).
 * Sinkleberg's [#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442) at [10467411](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/104674117e5b15f31b9d5e598d5de17836010d6e) checks the five program files, guards prerelease repair, enables learned warmup for full preparation and directs incorrect tool launches to the right executable. The integration retains #340's diagnostic, controller and budget arguments.
 
 * Resolution selection and the host interface adapt Sinkleberg's [#446](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/446) at 2b9d225b. The shared VI-Ultrawide credits accompany the package. The Native mod loader stays separate.

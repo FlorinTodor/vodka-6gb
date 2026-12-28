@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,6 +9,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const SHADERS: &[(&str, &str, &str)] = &[
+    // VODKA Continued, 2026-12-27. Normal's soft shadow filter with Native's atlas format.
+    (
+        "../../../../shaders/smooth/b1eb5db361c10621.compute.hlsl",
+        "smooth_lamps.dxil",
+        "-T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -D VODKA_NATIVE_PACKED_SHADOW_ATLAS=1",
+    ),
     ("nr.hlsl", "nr.dxil", "-T cs_6_0 -E main"),
     ("quad_mask.hlsl", "quad_mask.dxil", "-T ps_6_0 -E main"),
     ("rays.hlsl", "rays_triangles.dxil", "-T cs_6_6 -E triangles"),
@@ -103,6 +110,7 @@ fn main() {
     let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc".into());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-changed=shaders");
+    println!("cargo:rerun-if-changed=../../../shaders/smooth/b1eb5db361c10621.compute.hlsl");
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/nis");
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/transfer.hlsl");
     println!("cargo:rerun-if-changed=../../../crates/larp-gpu/src/dlss/nr/shader.hlsl");

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 //! `native.pack`: the finished PC programs of the whole game in one file.
 //!
 //! The file, all numbers little endian: `HUSTLER2`, the number of programs (u32), nought (u32); for each program 56 bytes, by rising key:
@@ -145,6 +146,11 @@ impl Pack {
         let map = Map::of(&file).ok()?;
         tracing::warn!(file = %file.display(), "PC renderer: a program of a folder runs in the place of the pack's");
         Some(Code { at: 0, len: map.len, map: Arc::new(map) })
+    }
+
+    /// A custom set of programs is authoritative, including the bindings it expects.
+    pub(super) fn custom_programs(&self) -> bool {
+        self.others.is_some()
     }
 
     /// Whether it has a finished program `hash` of `stage`.

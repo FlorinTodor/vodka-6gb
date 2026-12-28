@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-27. Forward desktop Stop to the early preparation wait.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
@@ -102,6 +103,13 @@ impl Ready {
         });
         let of = compiled::name(of, &fading_in(folder).to_le_bytes());
         Ready { folder: folder.to_owned(), file: folder.join(format!("ready-{:016x}.bin", program as u64)), of }
+    }
+
+    // Recheck only the affected program on a setting change. Driver blobs
+    // for both variants retain their own DXIL and root-signature keys.
+    fn with_shadows(mut self, on: bool) -> Self {
+        self.of = compiled::name(self.of, &[u8::from(on)]);
+        self
     }
 
     /// A learned list grows during play. Only opt-in starts include its contents
@@ -339,7 +347,8 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
         let Some(dir) = program.parent() else { return };
         files.push(dir.join(r"D3D12\D3D12Core.dll"));
     }
-    let mut ready = Ready::new(&folder, &program, head, &files);
+    let shadows = crate::settings::smooth_shadows();
+    let mut ready = Ready::new(&folder, &program, head, &files).with_shadows(shadows);
     if std::env::var("VODKA_NATIVE_WARMUP_LEARNED").as_deref() == Ok("1") {
         // The existing worker already processes this list, including quad variants.
         ready = ready.with_learned(&own_list(places));
@@ -393,6 +402,7 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
     };
     let mut other = Command::new(&program);
     other.env(COMPILES, "1");
+    other.env("LARP_SHADOW_SMOOTHING", if shadows { "on" } else { "off" });
     let came = by_another(other, &mut look);
     let (Far { looked, missing, made, work, done }, minutes) = (last, began.elapsed().as_secs_f64() / 60.0);
     match came {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
@@ -129,6 +130,7 @@ pub enum Target {
     PanelScale,
     AnisotropicFiltering,
     FullReflections,
+    ShadowSmoothing,
     RainFix,
     PanelPosition,
     StickSensitivity(Stick),
@@ -212,6 +214,7 @@ impl Target {
             Target::Exposure => Some("0"),
             Target::DisplayMode => Some("borderless"),
             Target::FramePacing => Some("on"),
+            Target::ShadowSmoothing => Some("on"),
             Target::HdrPaperWhite => Some("150"),
             Target::VSync | Target::Hdr | Target::PerfOverlay | Target::EdgeButton(_) => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
@@ -279,6 +282,7 @@ impl Target {
             | Target::PanelScale
             | Target::AnisotropicFiltering
             | Target::FullReflections
+            | Target::ShadowSmoothing
             | Target::RainFix
             | Target::PerfOverlay
             | Target::PerfAlerts
@@ -964,6 +968,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
         when: When::Now,
         env: Some("LARP_ANISO"),
+    },
+    Setting {
+        key: "shadow_smoothing",
+        page: Page::Picture,
+        label: "Smooth lamp shadows",
+        about: "Soften ray-traced lamp shadows on Medium or higher. Costs some GPU time.",
+        target: Target::ShadowSmoothing,
+        choices: SWITCH,
+        when: When::Start("the filter program is chosen once, at start"),
+        env: Some("LARP_SHADOW_SMOOTHING"),
     },
     Setting {
         key: "full_reflections",

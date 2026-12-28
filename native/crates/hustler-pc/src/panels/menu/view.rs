@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
@@ -192,6 +193,10 @@ impl Menu {
     }
 
     pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
+        self.build_with_lamp_notice(limiter, crate::render::pipelines::shadow_warning())
+    }
+
+    fn build_with_lamp_notice(&mut self, limiter: Option<Limiter>, lamp: Option<&str>) -> SettingsView {
         let page = &self.leaves[self.leaf];
         let snapshot = self.generation.clone().or_else(|| {
             page.items.iter().any(|item| matches!(item.key, GENERATOR | MULTIPLIER))
@@ -262,10 +267,13 @@ impl Menu {
                     && let Some(text) = self.warp {
                     status = Some(Status { text: text.into(), problem: false });
                 }
-                if status.is_none() && let Some(value) = item.waiting_for_restart() {
+                info = item.info(&snapshot, changed, report);
+                if item.key == "shadow_smoothing" && let Some(why) = lamp {
+                    // The startup choice was a request. The original program is in use.
+                    info.notice = Some(why.to_owned());
+                } else if status.is_none() && let Some(value) = item.waiting_for_restart() {
                     status = Some(Status { text: format!("This run: {value}"), problem: false });
                 }
-                info = item.info(&snapshot, changed, report);
                 if !matches!(self.said, Some((_, Notice::Failed(_))))
                     && let Some(line) = crate::render::hdr::calibration_status(item.key, self.hdr_peak) {
                     info.notice = Some(line);
@@ -554,6 +562,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn graphics_lamp_switch_tracks_the_program_chosen_at_startup() {
+        let key = "shadow_smoothing";
+        let options = vec![option(key, None)];
+        let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+        menu.places[0] = menu.leaves[0].items.iter().position(|r| r.key == key).unwrap();
+        let panel = menu.build(None);
+        let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+        assert_eq!(row.label, "Smooth lamp shadows");
+        assert!(panel.info.about.contains("Medium"));
+        assert!(matches!(row.control, Control::Switch(true)));
+        assert!(row.tag.is_none());
+        menu.act(Do::Left, Instant::now());
+        let panel = menu.build(None);
+        let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+        assert!(matches!(row.control, Control::Switch(false)));
+        assert_eq!(row.tag, Some("Next start".into()));
+        assert_eq!(panel.status.unwrap().text, "This run: On");
+        let fallback = menu.build_with_lamp_notice(None, Some("Filter refused"));
+        assert_eq!(fallback.info.notice.as_deref(), Some("Filter refused"));
+        assert!(fallback.status.is_none());
+        assert_eq!(menu.settle(), Some(Act::Set { key, to: 1 }));
+        assert_eq!(menu.resetting(), Some(Act::Set { key, to: 0 }));
     }
 
     #[test]

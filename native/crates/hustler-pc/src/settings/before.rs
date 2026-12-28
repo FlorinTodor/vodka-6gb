@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
@@ -99,7 +100,6 @@ pub(super) const LATER: &[&str] = &[
     "neural_rendering_strength",
     "neural_rendering_style",
     "raw_reflections",
-    "shadow_smoothing",
     "field_of_view",
     "f10_menu_style",
     "trainer_opacity",

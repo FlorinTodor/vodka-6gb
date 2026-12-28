@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
@@ -209,6 +210,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         hdr: HDR.map(integer),
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
+        shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
         warp: WARP.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
@@ -402,6 +404,22 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn native_lamp_shadows_follow_the_active_profile_without_writing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).shadow_smoothing, None);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (mode, expected) in [("off", Some(false)), ("on", Some(true)), ("default", None), ("bad", None)] {
+            let ini = format!("[picture]\nshadow_smoothing = {mode}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).shadow_smoothing, expected);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
     }
 
     #[test]

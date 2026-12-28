@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -509,6 +510,9 @@ pub fn load(path: PathBuf) {
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
         scaled_defaults(&mut opts, WARP, keys.warp());
+        if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
+            o.profile = keys.shadow_smoothing().map(usize::from);
+        }
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
@@ -521,6 +525,9 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.started = o.pick;
+        if o.def.target == Target::ShadowSmoothing {
+            o.started = SMOOTH.get().copied().map(usize::from).or(o.started);
+        }
     }
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
@@ -644,6 +651,32 @@ pub(crate) fn screen_changed() {
 
 fn wanted(target: Target) -> Option<f64> {
     state().as_ref()?.opts.iter().find(|o| o.def.target == target)?.value()
+}
+
+// AMD can prepare pipelines before the settings manager starts. Freeze just
+// this preference first, so the worker and the game choose the same program.
+static SMOOTH: OnceLock<bool> = OnceLock::new();
+
+fn lamp_choice(text: &str, profile: Option<bool>) -> bool {
+    let def = SETTINGS.iter().find(|s| s.target == Target::ShadowSmoothing).unwrap();
+    let file = file::File::parse(text);
+    let saved = file.entries().filter(|e| e.key == def.key).filter_map(|e| choice(def, e.value)).last().flatten();
+    saved.map(|i| def.choices[i].value != 0.0).or(profile).unwrap_or(true)
+}
+
+pub(crate) fn start_shadows(path: &Path) {
+    SMOOTH.get_or_init(|| {
+        let def = SETTINGS.iter().find(|s| s.target == Target::ShadowSmoothing).unwrap();
+        if let Some(value) = environment(def) {
+            return value != 0.0;
+        }
+        let text = read(path).ok().flatten().unwrap_or_default();
+        lamp_choice(&text, desktop::keys().and_then(|keys| keys.shadow_smoothing()))
+    });
+}
+
+pub(crate) fn smooth_shadows() -> bool {
+    SMOOTH.get().copied().unwrap_or(true)
 }
 
 /// Whether one of the engine's effects of the screen stays.
@@ -1443,6 +1476,32 @@ mod tests {
         // (Whoever runs the tests may have some of the variables.)
         all.iter_mut().for_each(|o| o.env = None);
         all
+    }
+
+    #[test]
+    fn early_lamp_choice_matches_the_menu_with_desktop_defaults_and_duplicates() {
+        for (text, profile, expected) in [
+            ("", None, true),
+            ("", Some(false), false),
+            ("shadow_smoothing = off\nshadow_smoothing = junk", Some(true), false),
+            ("shadow_smoothing = on\nshadow_smoothing = default", Some(false), false),
+            ("shadow_smoothing = 0\nshadow_smoothing = On", Some(false), true),
+            ("shadow_smoothing = 1\nshadow_smoothing = 0", None, false),
+        ] {
+            let text = format!("[picture]\n{text}\n");
+            assert_eq!(lamp_choice(&text, profile), expected);
+            assert!(not_yet(&file::File::parse(&text)).is_empty());
+            let mut all = opts(&text);
+            let o = opt(&mut all, "shadow_smoothing");
+            o.profile = profile.map(usize::from);
+            assert_eq!(o.value() != Some(0.0), expected);
+            for (v, on) in [("0", false), ("off", false), ("1", true), ("yes", true)] {
+                o.env = meant(o.def, v);
+                assert_eq!(o.value(), Some(f64::from(u8::from(on))));
+            }
+            o.env = meant(o.def, "unknown");
+            assert_eq!(o.value() != Some(0.0), expected);
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Track the shared lamp shader in Native builds.
 # VODKA Continued, 2026-12-28. Track the shared F10 menu and its layout.
 # VODKA Continued, 2026-12-28. Include the shared F9 sources and Outfit license.
 # VODKA Continued, 2026-12-28. Check the shipped DualSense and NIS notices and shared inputs.
@@ -73,7 +74,7 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
                                "crates/larp-hle/src/settings/menu", "crates/larp-gpu/src/overlay/fit.rs",
                                "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
-                               "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl",
+                               "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl", "shaders/smooth",
                                "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",
                                "launcher/src/fonts", "apps/larp/Cargo.toml", "Cargo.toml"):
                     self.assertIn(source, paths[paths.index("--") + 1:])

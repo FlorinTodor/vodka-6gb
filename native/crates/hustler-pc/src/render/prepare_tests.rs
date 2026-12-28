@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
 // https://git.gtahub.st/skodar/CoinTosser/pulls/2 at 5bf114b3874421cdaf37449dabb40c0758f8686b
@@ -9,6 +10,20 @@ use crate::render::compiled::tests::folder as test_folder;
 use crate::render::desc::Stage;
 use crate::render::pack::{name, tests::real};
 use crate::render::testgpu::Gpu;
+
+#[test]
+fn shadows_change_offline_readiness_even_with_the_same_pack() {
+    let dir = test_folder("ready-lamps");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(compiled::LIST), [1; 64]).unwrap();
+    let ready = |on| Ready::new(&dir, Path::new("larp.exe"), b"driver", &[]).with_shadows(on);
+    for on in [true, false, true] {
+        assert!(ready(on).is().is_none());
+        ready(on).say(None).unwrap();
+        assert!(ready(on).is().is_some());
+        assert!(ready(!on).is().is_none());
+    }
+}
 
 #[test]
 fn warmup_learned_rechecks_changed_lists_and_keeps_default_readiness() {

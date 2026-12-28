@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
@@ -190,6 +191,7 @@ fn set_up() -> Result<Option<usize>, String> {
         }
         return Ok(None);
     }
+    settings::start_shadows(&at.data.join("settings.ini"));
     if let Some(threads) = render::only_compiles() {
         render::card()?;
         return render::compile_everything(&places, threads).map(|()| None);

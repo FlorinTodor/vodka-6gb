@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's offline compile budget and hodenbaer's polling (0585b408) for Native preparation.
 // VODKA Continued, 2026-12-28. Map the Native preparation worker to skuzadev's shader progress stages (47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -44,10 +45,10 @@ use super::desc::Pipeline;
 use super::driver::Place;
 use super::finished::Finished;
 use super::pack::Pack;
-use super::pipelines::{Missing, Pipelines};
+use super::pipelines::{Missing, Pipelines, Pressure, headroom, pressure};
 use super::start::{Places, folder, kept, known};
 use super::{card, collect, created, driver, trial};
-use crate::panels::waiting::{self, Pressure, Wish};
+use crate::panels::waiting::{self, Wish};
 use crate::system::{gone, roomy};
 
 static PREPARED: OnceLock<LUID> = OnceLock::new();
@@ -231,15 +232,13 @@ struct Sheet {
 impl Sheet {
     fn is(&self, far: Far) {
         let Far { looked, missing, made, work, done, pressure } = far;
-        // Publish the whole limit in one word. Zero means unrestricted.
-        // The low bits distinguish commit from RAM and one slot from two.
-        let limit = pressure.map_or(0, |p| (p.workers << 2) | (u32::from(p.commit) << 1) | (p.slots - 1));
+        let limit = pressure.map_or(0, Pressure::encode);
         self.far.iter().zip([looked, missing, made, work, done, limit]).for_each(|(to, n)| to.store(n, Release));
     }
 
     fn far(&self) -> Far {
         let [looked, missing, made, work, done, limit] = std::array::from_fn(|i| self.far[i].load(Acquire));
-        let pressure = (limit != 0).then_some(Pressure { workers: limit >> 2, commit: limit & 2 != 0, slots: 1 + (limit & 1) });
+        let pressure = Pressure::decode(limit);
         Far { looked, missing, made, work, done, pressure }
     }
 
@@ -754,29 +753,6 @@ fn pair((of, quad): &Wanted) -> ([Option<u64>; 4], bool) {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Normal's offline compile budget (skuzadev, 0585b408). A running driver call
-/// finishes even if a later sample admits fewer workers.
-fn pressure(workers: usize, sample: Option<(u64, u64)>) -> Option<Pressure> {
-    let (commit, ram) = sample?;
-    let slots = match commit.min(ram) {
-        n if n < 1 << 30 => 1,
-        n if n < 2 << 30 => 2,
-        _ => return None,
-    };
-    (slots < workers).then_some(Pressure { commit: commit < ram, slots: slots as u32, workers: workers as u32 })
-}
-
-fn headroom() -> Option<(u64, u64)> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-
-    // SAFETY: a writable status structure with its size filled in.
-    unsafe {
-        let mut all: MEMORYSTATUSEX = std::mem::zeroed();
-        all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut all) != 0).then_some((all.ullAvailPageFile, all.ullAvailPhys))
-    }
 }
 
 #[derive(Default)]

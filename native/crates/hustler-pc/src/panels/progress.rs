@@ -1,10 +1,11 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's two-sample activity window and text (9ae1b881, 47fa12ac).
 // VODKA Continued, 2026-12-28. Use the shared notice panels from ClemEsBot1 (6ada08ad).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Native version of the in-game batch rule
 // from skuzadev on main (0585b408) and skuza-oss's hide setting (8c65543e).
 //! Progress for the live pipeline queue. Pre-play has its own interactive window.
-use crate::render::pipelines::ShaderWork;
+use crate::render::pipelines::{Pressure, ShaderWork};
 use larp_overlay::Notice;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ struct Batch {
     count: (u64, u64),
     loading: bool,
     detail: bool,
+    pressure: Option<Pressure>,
 }
 
 #[derive(Default)]
@@ -76,6 +78,7 @@ impl Progress {
             count: (done, total),
             loading,
             detail: loading && building,
+            pressure: work.pressure,
         });
         std::mem::replace(&mut self.visible, batch) != batch
     }
@@ -87,7 +90,7 @@ impl Progress {
             headline: if batch.loading { "Loading shaders from the cache" } else { "Preparing shaders" }.into(),
             detail: batch.detail.then(|| "Preparing shaders".into()),
             done: Some(batch.count),
-            warning: None,
+            warning: batch.pressure.map(Pressure::warning),
         })
     }
 }
@@ -131,9 +134,25 @@ mod tests {
         assert!(p.notice().is_none());
     }
 
-    const LOAD: ShaderWork = ShaderWork { loading: true, building: false };
-    const BUILD: ShaderWork = ShaderWork { loading: false, building: true };
-    const IDLE: ShaderWork = ShaderWork { loading: false, building: false };
+    const LOAD: ShaderWork = ShaderWork { loading: true, building: false, pressure: None };
+    const BUILD: ShaderWork = ShaderWork { loading: false, building: true, pressure: None };
+    const IDLE: ShaderWork = ShaderWork { loading: false, building: false, pressure: None };
+
+    #[test]
+    fn worker_limits_refresh_even_when_no_job_has_finished() {
+        let mut p = Progress::default();
+        let t = Instant::now();
+        let limited = |commit| ShaderWork { pressure: Some(Pressure { commit, slots: 2, workers: 6 }), ..LOAD };
+        p.start(false, || (10, 12, IDLE));
+        assert!(p.tick(t, || (10, 12, limited(true))));
+        assert!(matches!(p.notice(), Some(Notice::Progress { warning: Some(text), .. }) if text == "Low on virtual memory, 2 of 6 workers"));
+        assert!(p.tick(t + TICK, || (10, 12, limited(false))));
+        assert!(matches!(p.notice(), Some(Notice::Progress { warning: Some(text), .. }) if text == "Low on free RAM, 2 of 6 workers"));
+        assert!(p.tick(t + TICK * 2, || (10, 12, LOAD)));
+        assert!(matches!(p.notice(), Some(Notice::Progress { warning: None, .. })));
+        assert!(p.tick(t + TICK * 3, || (22, 0, limited(true))));
+        assert!(p.notice().is_none());
+    }
 
     #[test]
     fn activity_changes_the_card_even_if_the_counts_stand_still() {
@@ -177,7 +196,7 @@ mod tests {
         assert!(!p.visible.unwrap().loading);
         assert!(p.tick(t + TICK * 6, || (58, 6, LOAD)));
         assert!(p.tick(t + TICK * 7, || (55, 10, IDLE)));
-        assert_eq!(p.visible.unwrap(), Batch { count: (0, 10), loading: false, detail: false });
+        assert_eq!(p.visible.unwrap(), Batch { count: (0, 10), loading: false, detail: false, pressure: None });
     }
 
     #[test]
@@ -186,7 +205,7 @@ mod tests {
         let t = Instant::now();
         assert!(p.tick(t, || (0, 12, ShaderWork::default())));
         assert!(matches!(p.notice(), Some(Notice::Progress { done: Some((0, 12)), .. })));
-        assert!(p.tick(t + TICK, || (6, 6, ShaderWork { loading: false, building: true })));
+        assert!(p.tick(t + TICK, || (6, 6, ShaderWork { loading: false, building: true, pressure: None })));
         assert_eq!(p.notice(), Some(Notice::Progress {
             headline: "Preparing shaders".into(), detail: None, done: Some((6, 12)), warning: None,
         }));

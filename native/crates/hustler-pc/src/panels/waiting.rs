@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Show skuzadev's worker limit warning (47fa12ac) during Native preparation.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's cache check and preparation stages (2c71b272, 47fa12ac).
 // VODKA Continued, 2026-12-27. Use ClemEsBot1's shared overlay widgets (6ada08ad) during Native startup.
@@ -6,6 +7,7 @@
 //!
 //! It is a small window of its own, painted like a panel and with a thread of its own, so that it answers while the rest works. It stays until the
 //! game's window is in front. If it went before that, Windows would hand the foreground to another program, and the game would begin behind that one.
+use crate::render::pipelines::Pressure;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8};
@@ -35,21 +37,6 @@ pub(crate) enum Wish {
     GoOn,
     /// Not to play at all: the window was closed.
     End,
-}
-
-/// Slots left open by the preparation worker, from the same sample that limited it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Pressure {
-    pub(crate) commit: bool,
-    pub(crate) slots: u32,
-    pub(crate) workers: u32,
-}
-
-impl Pressure {
-    fn warning(self) -> String {
-        let resource = if self.commit { "virtual memory" } else { "free RAM" };
-        format!("Low on {resource}, {} of {} workers", self.slots, self.workers)
-    }
 }
 
 /// Keep startup separate from a completed meter. The player may have

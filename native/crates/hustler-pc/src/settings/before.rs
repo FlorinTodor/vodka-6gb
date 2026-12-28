@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
@@ -91,14 +92,6 @@ pub(super) const LATER: &[&str] = &[
     "controller_remap_touchpad_click",
     "controller_remap_triangle",
     "controller_remap_up",
-    "neural_rendering_auto_mask",
-    "neural_rendering_detail",
-    "neural_rendering_local_tone",
-    "neural_rendering_passes",
-    "neural_rendering_preset",
-    "neural_rendering_skin_detail",
-    "neural_rendering_strength",
-    "neural_rendering_style",
     "raw_reflections",
     "field_of_view",
     "f10_menu_style",

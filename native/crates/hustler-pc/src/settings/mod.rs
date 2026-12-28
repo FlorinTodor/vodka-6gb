@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
@@ -619,6 +620,7 @@ fn tell(o: &Opt) {
         Target::FrameGenerator => framegen::choose(value),
         Target::NeuralRendering => nr::choose(value == Some(1.0)),
         Target::NeuralRenderingScale => nr::choose_scale(value),
+        Target::NeuralTuning(_) => nr::configure(o.def.key, value),
         Target::Upscaler => dlss::choose(value),
         Target::RayReconstruction => dlss::choose_rr(value),
         Target::RayReconstructionPreset => dlss::choose_rr_preset(value),
@@ -958,7 +960,9 @@ fn idle(of: &Setting) -> bool {
         FrameGeneration | FrameGenerator => return !framegen::available(),
         Upscaler | UpscalerScale | Sharpener | Sharpening => return !dlss::any(),
         RayReconstruction | RayReconstructionPreset => return !dlss::rr_there(),
-        NeuralRendering | NeuralRenderingScale => return !nr::there(),
+        // The preferences apply before model discovery. F10 reports
+        // whether the upscaler and model can actually run this frame.
+        NeuralRendering | NeuralRenderingScale | NeuralTuning(_) => return false,
         _ => {}
     }
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
@@ -1478,6 +1482,37 @@ mod tests {
         // (Whoever runs the tests may have some of the variables.)
         all.iter_mut().for_each(|o| o.env = None);
         all
+    }
+
+    #[test]
+    fn neural_choices_round_trip_and_remain_editable_without_a_model() {
+        let normal = larp_game::normal::SETTINGS.iter().filter(|d| d.key.starts_with("neural_rendering"));
+        let mut tested = 0;
+        for def in normal {
+            let key = def.key;
+            let local = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert_eq!(local.target.layer_default(), def.target.layer_default(), "{key}");
+            assert_eq!(local.env, def.env);
+            assert_eq!(local.choices, def.choices);
+            assert!(matches!(local.when, When::Now));
+            for (i, c) in def.choices.iter().enumerate() {
+                let mut ini = file::File::parse("[picture]\nunrelated = retained\n");
+                ini.set(key, c.text, local.page);
+                let text = ini.text();
+                assert!(text.contains("unrelated = retained"));
+                assert!(not_yet(&file::File::parse(&text)).is_empty());
+                let mut all = opts(&text);
+                assert_eq!(opt(&mut all, key).value(), Some(c.value));
+                let visible = shown_for(&all);
+                let row = visible.iter().find(|o| o.def.key == key).unwrap();
+                assert_eq!(row.pick, Some(i), "{key}");
+                assert!(row.unavailable.is_none());
+                ini.set(key, "default", local.page);
+                assert_eq!(opt(&mut opts(&ini.text()), key).value(), None);
+                tested += 1;
+            }
+        }
+        assert_eq!(tested, 38);
     }
 
     #[test]
@@ -2697,9 +2732,7 @@ right_stick_curve = default";
         }
         assert_eq!(hidden.contains(&"reflex"), !streamline::there());
         let nothing = ["ray_reconstruction", "sync_interval"];
-        for key in ["neural_rendering", "neural_rendering_scale"] {
-            assert_eq!(hidden.contains(&key), !nr::there());
-        }
+        assert!(!hidden.iter().any(|key| key.starts_with("neural_rendering")));
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         for key in ["hdr", "hdr_paper_white"] {
             let def = SETTINGS.iter().find(|d| d.key == key).unwrap();

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -73,8 +74,9 @@ pub enum Target {
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
     /// The size its model works at, each side as a part of the picture's
-    /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75 or 0.5.
+    /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75, 0.5 or 0.25.
     NeuralRenderingScale,
+    NeuralTuning(crate::normal::Target),
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -195,6 +197,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::RayReconstructionPreset => Some("auto"),
             Target::NeuralRendering => Some("off"),
+            Target::NeuralTuning(target) => target.layer_default(),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
@@ -262,6 +265,7 @@ impl Target {
             | Target::RayReconstructionPreset
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralTuning(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -676,6 +680,23 @@ const fn untested(
     Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
+/// Preserve the Normal tuning defaults, values, units and order used by the shared controls.
+macro_rules! neural {
+    ($target:ident) => {const {
+        let mut i = 0;
+        loop {
+            let def = &crate::normal::SETTINGS[i];
+            if matches!(def.target, crate::normal::Target::$target) {
+                break Setting {
+                    key: def.key, page: Page::Picture, label: def.label, about: def.about,
+                    target: Target::NeuralTuning(def.target), choices: def.choices, when: When::Now, env: def.env,
+                };
+            }
+            i += 1;
+        }
+    }};
+}
+
 /// The HDR calibrations occupy the same U32 fields in the graphics block on both hosts.
 /// Import the exact range from Normal and fail the build if the layout ever changes.
 const fn hdr_field(offset: usize) -> Setting {
@@ -905,10 +926,18 @@ pub const SETTINGS: &[Setting] = &[
         label: "Neural Rendering resolution",
         about: "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
         target: Target::NeuralRenderingScale,
-        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5)],
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
         when: When::Now,
         env: None,
     },
+    neural!(NeuralRenderingPasses),
+    neural!(NeuralRenderingStyle),
+    neural!(NeuralRenderingStrength),
+    neural!(NeuralRenderingDetail),
+    neural!(NeuralRenderingLocalTone),
+    neural!(NeuralRenderingSkinDetail),
+    neural!(NeuralRenderingAutoMask),
+    neural!(NeuralRenderingPreset),
     Setting {
         key: "frame_generation",
         page: Page::Picture,

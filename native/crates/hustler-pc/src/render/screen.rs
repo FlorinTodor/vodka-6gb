@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
@@ -324,6 +325,7 @@ impl State {
         // Both flips share a single snapshot. The generated image already has the scene adjustments.
         let original = Laid::new(Part { texture: &picture.resource, format: source, bright: planes[under].colours == BRIGHT }, chain.white);
         let mut enhanced = None;
+        let mut second_nr = None;
         let mut due = None;
         let mut shown = 1;
         let mut warped = framewarp::Picture::default();
@@ -337,13 +339,17 @@ impl State {
             let bright = planes[under].colours == BRIGHT;
             if due.is_none() {
                 enhanced = self.nr.present(&self.device, &list, &picture.resource, size, source, bright, inputs.as_ref(), &mut flight.nr);
+            } else {
+                flight.nr = second_nr.take();
             }
             let (texture, format_in) = enhanced.as_ref().map_or((&picture.resource, source), |(t, f)| (t, *f));
             if due.is_none() {
                 if framewarp::wants_inputs() {
                     flight.copies = inputs.as_ref().map(|i| i.copies.clone());
                     warped = flight.warp.get_or_insert_with(Default::default).record(
-                        &self.device, &list, texture, format_in, size, over.is_some(), inputs.as_ref(),
+                        &self.device, &list, texture,
+                        if enhanced.is_some() { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_COMMON },
+                        format_in, size, over.is_some(), inputs.as_ref(),
                         // A rejected Off request leaves the previous DLSS-G options active.
                         generator.is_some() || streamline::generating() != 0, dlss != 0 && bare.is_some(),
                     );
@@ -415,6 +421,11 @@ impl State {
                     intel.warn(why);
                     intel.disable()?;
                 }
+            }
+            // FSR draws the real picture on a second list. Air::open can
+            // retire the first flight before that list has even been recorded.
+            if generated.is_some() && enhanced.is_some() {
+                second_nr = flight.nr.clone();
             }
             flight.pictures.push(picture.clone());
             flight.pictures.extend(over.as_ref().map(|(t, ..)| t.clone()));

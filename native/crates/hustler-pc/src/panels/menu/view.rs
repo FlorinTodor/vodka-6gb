@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
@@ -22,6 +23,7 @@ pub(super) struct Visual {
     pub(super) reveal: bool,
     drag: Option<Drag>,
     sampled: Option<Instant>,
+    neural: Option<String>,
     playstation: bool,
     stats: (Option<f32>, Option<Vram>),
     fps_sample: Option<(Instant, u64)>,
@@ -34,6 +36,10 @@ fn settings_fps(last: &mut Option<(Instant, u64)>, now: Instant, frames: u64) ->
 }
 
 impl Visual {
+    fn neural_changed(&self, read: impl FnOnce() -> String) -> bool {
+        self.neural.as_ref().is_some_and(|drawn| *drawn != read())
+    }
+
     // Hit targets refer to the last painted rows. A save or hotplug
     // can rebuild that list before another pointer event is drained.
     pub(super) fn invalidate(&mut self) {
@@ -190,6 +196,7 @@ impl Menu {
         let look = hustler_input::pad_look_playstation();
         let changed = std::mem::replace(&mut v.playstation, look) != look;
         std::mem::replace(&mut v.stats, stats.clone()) != stats || changed
+            || v.neural_changed(crate::render::nr::status)
     }
 
     pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
@@ -219,6 +226,7 @@ impl Menu {
         let mut rows = Vec::new();
         let mut selected = 0;
         self.visual.mapping.clear();
+        self.visual.neural = None;
         let confirm = self.unconfirmed.is_some();
         let capturing = self.capturing();
         let mut status = self.said.as_ref().map(|(text, what)| Status { text: text.clone(), problem: !matches!(what, Notice::Good) });
@@ -268,6 +276,13 @@ impl Menu {
                     status = Some(Status { text: text.into(), problem: false });
                 }
                 info = item.info(&snapshot, changed, report);
+                if item.key.starts_with("neural_rendering") {
+                    // Compare against the last painted value, including
+                    // transient states drawn between regular samples.
+                    let message = crate::render::nr::status();
+                    if !message.is_empty() { info.notice = Some(message.clone()); }
+                    self.visual.neural = Some(message);
+                }
                 if item.key == "shadow_smoothing" && let Some(why) = lamp {
                     // The startup choice was a request. The original program is in use.
                     info.notice = Some(why.to_owned());
@@ -561,6 +576,57 @@ mod tests {
                     assert!(matches!(menu.item().unwrap().is, Is::Custom { .. }));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn redraw_when_neural_status_changes_even_with_constant_fps_and_memory() {
+        let mut visual = Visual::default();
+        assert!(!visual.neural_changed(|| panic!("unrelated row")));
+        visual.neural = Some("Updating".into());
+        assert!(!visual.neural_changed(|| "Updating".into()));
+        assert!(visual.neural_changed(|| "Active".into()));
+        assert!(visual.neural_changed(String::new));
+    }
+
+    #[test]
+    fn graphics_neural_rendering_matches_normal_on_and_off_and_preserves_hidden_choices() {
+        let defs = larp_game::normal::SETTINGS.iter()
+            .filter(|s| s.key.starts_with("neural_rendering")).collect::<Vec<_>>();
+        assert_eq!(defs.len(), 10);
+        for on in [false, true] {
+            let items = defs.iter().map(|def| {
+                let pick = if def.key == "neural_rendering" { usize::from(on) } else { def.choices.len() - 1 };
+                option(def.key, Some(pick))
+            }).collect();
+            let mut menu = Menu::new(arrange(items, controller::leaf(false).items, None, false));
+            let mut shown = Vec::new();
+            for index in 0..menu.leaves[0].items.len() {
+                let item = &menu.leaves[0].items[index];
+                let key = item.key;
+                if !key.starts_with("neural_rendering") {
+                    continue;
+                }
+                shown.push(key);
+                let def = defs.iter().find(|d| d.key == key).unwrap();
+                let expected = catalog::order(def).into_iter().map(|i| i + 1).collect::<Vec<_>>();
+                assert_eq!(item.style.order, expected, "{key}");
+                assert_eq!(item.style.default, def.choice_index(def.target.layer_default().unwrap()).map(|i| i + 1));
+                menu.places[0] = index;
+                let panel = menu.build(None);
+                let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                let words = catalog::words(key);
+                assert_eq!(row.label, words.label);
+                assert_eq!(panel.info.about, words.about);
+                if key == "neural_rendering" {
+                    assert!(matches!(row.control, Control::Switch(v) if v == on));
+                } else {
+                    assert!(on);
+                    assert_eq!(menu.resetting(), Some(Act::Set { key, to: 0 }));
+                }
+            }
+            let want = defs.iter().map(|d| d.key).filter(|&k| on || k == "neural_rendering").collect::<Vec<_>>();
+            assert_eq!(shown, want);
         }
     }
 

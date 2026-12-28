@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -1639,6 +1640,7 @@ impl Slot {
         device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
+        color_state: D3D12_RESOURCE_STATES,
         format: DXGI_FORMAT,
         size: [u32; 2],
         ui: bool,
@@ -1694,6 +1696,7 @@ impl Slot {
                 device,
                 list,
                 color,
+                color_state,
                 format,
                 size,
                 &inputs,
@@ -1719,6 +1722,7 @@ impl Slot {
         device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
+        color_state: D3D12_RESOURCE_STATES,
         format: DXGI_FORMAT,
         size: [u32; 2],
         inputs: &WarpFrameInputs,
@@ -1753,11 +1757,11 @@ impl Slot {
         }
         let out = self.output.as_ref()?;
         self.depth = Some(inputs.depth.clone());
-        // SAFETY: the renderer leaves the scene at home. The copy is in READ.
+        // SAFETY: engine textures arrive in COMMON, NR output in PIXEL_SHADER_RESOURCE.
         // Restore both color states even on a partial NGX failure.
         unsafe {
             list.ResourceBarrier(&[
-                transition(color, D3D12_RESOURCE_STATE_COMMON, READ),
+                transition(color, color_state, READ),
                 transition(out, REST, WRITE),
             ])
         };
@@ -1787,7 +1791,7 @@ impl Slot {
         unsafe {
             list.ResourceBarrier(&[
                 transition(out, WRITE, REST),
-                transition(color, READ, D3D12_RESOURCE_STATE_COMMON),
+                transition(color, READ, color_state),
             ])
         };
         if !ok && result.is_none() {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's offline working set recovery (820c5027, e3ff0e09).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's offline compile budget and hodenbaer's polling (0585b408) for Native preparation.
 // VODKA Continued, 2026-12-28. Map the Native preparation worker to skuzadev's shader progress stages (47fa12ac).
@@ -50,6 +51,8 @@ use super::start::{Places, folder, kept, known};
 use super::{card, collect, created, driver, trial};
 use crate::panels::waiting::{self, Wish};
 use crate::system::{gone, roomy};
+
+mod working_set;
 
 static PREPARED: OnceLock<LUID> = OnceLock::new();
 
@@ -203,6 +206,17 @@ struct Far {
 }
 
 impl Far {
+    // A stopped writer must not trigger recovery. Writes can also fail
+    // while the progress reader is in Windows.
+    fn report_compile(self, lost: impl Fn() -> u64, look: &mut dyn FnMut(Far) -> bool) -> bool {
+        if lost() >= LOST {
+            // Keep watching the parent until all outstanding calls return.
+            look(Self { pressure: None, ..self });
+            return false;
+        }
+        look(self) && lost() < LOST
+    }
+
     fn stage(self, elapsed: Duration, part: f32, left: Option<Duration>) -> waiting::Stage {
         if self.missing == 0 {
             waiting::Stage::Checking(elapsed.as_secs(), self.pressure)
@@ -629,7 +643,16 @@ fn is_whole(through: bool, another_time: u64, not_kept: u64) -> bool {
 }
 
 fn work(pipelines: Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, game: Option<ByGame>, tracked: bool) -> Result<(), String> {
-    let (said, through) = all(&pipelines, lists, drawn, threads, &|far| game.as_ref().is_none_or(|g| g.goes_on(far)))?;
+    let mut recovery = (!cfg!(test) && only_compiles().is_some()).then(|| working_set::Recovery::new(Instant::now()));
+    let (said, through) = all(&pipelines, lists, drawn, threads, &mut |far| {
+        if game.as_ref().is_some_and(|g| !g.goes_on(far)) {
+            return false;
+        }
+        if let Some(recovery) = &mut recovery {
+            recovery.check(far);
+        }
+        true
+    })?;
     // (While they are open.)
     let files = driver::files();
     let (another_time, not_kept) = (pipelines.another_time(), pipelines.not_kept_at_last());
@@ -659,7 +682,7 @@ fn work(pipelines: Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
 /// Compiles every pipeline the engine is known to create (`lists`: [`created`]; one that is not there is passed over) that is not kept on disk yet.
 /// It can be broken off at any time: what is written stays. `look` gets how far it is, again and again, and says whether to go on. What came of it, in
 /// words, and whether it came to its end.
-fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, look: &dyn Fn(Far) -> bool) -> Result<(String, bool), String> {
+fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, look: &mut dyn FnMut(Far) -> bool) -> Result<(String, bool), String> {
     let mut listed = Vec::new();
     for list in lists.iter().filter(|l| l.exists()) {
         match created::pipelines(list) {
@@ -706,7 +729,7 @@ fn all(pipelines: &Pipelines, lists: &[PathBuf], drawn: Vec<Wanted>, threads: us
         }
         let (done, left) = costs.far();
         let far = Far { looked: wanted.len() as u32, missing: turn.len() as u32, made: made as u32, work: done + left, done, pressure };
-        look(far) && pipelines.not_kept() < LOST
+        far.report_compile(|| pipelines.not_kept(), look)
     };
     let whole = looked
         && each(turn.len(), threads, &mut looks, &|k| {

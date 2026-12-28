@@ -57,8 +57,9 @@ fn parse_mode(value: Option<&str>) -> Mode {
     match value.map(str::trim) {
         Some("primary") => Mode::Primary,
         // Normal's title mode has no common mask. Native ignores the console's individual requests.
-        Some("free" | "off" | "all" | "title") => Mode::Free,
-        Some("fast" | "auto") | None => Mode::Fast,
+        // Free unless asked for: on a Ryzen 9 7900X3D the preferred cores alone were slower (37.9 against 38.7 FPS in a 4K city flight).
+        Some("free" | "off" | "all" | "title") | None => Mode::Free,
+        Some("fast" | "auto") => Mode::Fast,
         Some(other) => {
             tracing::warn!("thread placement: unknown LARP_CORES={other}, using fast");
             Mode::Fast
@@ -300,12 +301,12 @@ mod tests {
 
     #[test]
     fn larp_cores_modes() {
-        for value in [None, Some("auto"), Some("fast"), Some("unknown")] {
+        for value in [Some("auto"), Some("fast"), Some("unknown")] {
             assert_eq!(parse_mode(value), Mode::Fast);
         }
         assert_eq!(parse_mode(Some(" primary ")), Mode::Primary);
-        for value in ["free", "off", "all", "title"] {
-            assert_eq!(parse_mode(Some(value)), Mode::Free);
+        for value in [None, Some("free"), Some("off"), Some("all"), Some("title")] {
+            assert_eq!(parse_mode(value), Mode::Free);
         }
     }
 

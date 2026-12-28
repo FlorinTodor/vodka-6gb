@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
@@ -62,6 +63,7 @@ use larp_loader::LoadedImage;
 
 use feedback::Feedback;
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
+pub use mouselook::pad_screens_supported;
 pub use prompts::pad_look_playstation;
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
 
@@ -79,6 +81,8 @@ pub struct Host {
     /// Pads, keys and mouse are kept from the game: a panel of ours has them. Nothing else may ever do that, no test either: whoever sits there can
     /// always take over. Asked once a frame and for every message.
     pub held_out: fn() -> bool,
+    /// View and Menu on one physical pad. Called on the rising edge only.
+    pub toggle_menu: fn(),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -192,6 +196,12 @@ pub fn window_message(window: isize, message: u32, wparam: usize, lparam: isize)
 /// reads the pads.
 pub fn pads_now() -> pad::PadState {
     frame::pads_now()
+}
+
+/// The most recent foreground reading. Background neutral samples must
+/// never release a held button for F10's edge detector.
+pub fn menu_pad() -> Option<pad::PadState> {
+    frame::focused_pad()
 }
 
 /// The local player's vehicle state at the last gameplay input sample, safe

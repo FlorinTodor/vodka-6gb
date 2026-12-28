@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
@@ -58,6 +59,8 @@ struct Opt {
     def: &'static Setting,
     /// Which of its choices stands in the file; none: as the engine has it, or we.
     pick: Option<usize>,
+    /// The saved selection at launch, for restart feedback.
+    started: Option<usize>,
     /// Desktop default for this launch. Never written as a native selection.
     profile: Option<usize>,
     /// A numeric mip offset from the file between the menu's choices.
@@ -317,7 +320,7 @@ fn native_key(key: &str) -> &str {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, custom: None, profile: None, env: environment(def), own: None }).collect();
+    let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, started: None, custom: None, profile: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
     }
@@ -504,6 +507,9 @@ pub fn load(path: PathBuf) {
         {
             o.profile = o.def.choices.iter().position(|c| c.value == f64::from(alerts));
         }
+    }
+    for o in &mut opts {
+        o.started = o.pick;
     }
     let not_yet = not_yet(&file);
     if !not_yet.is_empty() {
@@ -797,6 +803,7 @@ pub(crate) struct Shown {
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
     pub(crate) pick: Option<usize>,
+    pub(crate) started: Option<usize>,
     /// A value from the file and the index of the next higher choice.
     pub(crate) custom: Option<(String, usize)>,
     /// An environment variable says it: the value, and which.
@@ -810,9 +817,6 @@ fn blocked(target: Target) -> Option<crate::render::Unavailable> {
     match target {
         Target::Upscaler if !dlss::any() => dlss::dlss_unavailable(),
         Target::UpscalerScale if !dlss::any() => dlss::dlss_unavailable().or(Some(DlssOff)),
-        // Even with the upscaler off, the requested count affects Reflex.
-        // Leave the switch available so the player can turn it off too.
-        Target::FrameGeneration | Target::FrameGenerator if !framegen::available() => streamline::unavailable().or_else(dlss::dlss_unavailable),
         _ => None,
     }
 }
@@ -838,10 +842,16 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
             return None;
         }
         let unavailable = blocked(o.def.target);
-        if o.def.at_launch() || o.def.ini_only() || (unavailable.is_none() && idle(o.def)) {
+        // An unavailable generator is still a preference. Keep both rows
+        // editable, including Off. F10 reports the current provider separately.
+        let generation = matches!(o.def.target, Target::FrameGenerator | Target::FrameGeneration);
+        if o.def.at_launch() || o.def.ini_only() || (!generation && unavailable.is_none() && idle(o.def)) {
             return None;
         }
         let mut usual = o.usual();
+        if o.def.target == Target::RainFix && o.profile.is_none() {
+            usual = o.text(if engine::rain::default_enabled() { 1.0 } else { 0.0 });
+        }
         if let Target::DualSense(key) = o.def.target && o.profile.is_none() {
             use hustler_input::dualsense;
             use larp_game::normal::ControllerOption as C;
@@ -877,6 +887,7 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
             def: o.def,
             usual,
             pick: o.pick,
+            started: o.started,
             custom: o.custom.map(|v| (o.text(v), o.def.choices.partition_point(|c| c.value < v))),
             fixed,
         })
@@ -2448,6 +2459,18 @@ right_stick_curve = default";
         tell(filter);
         assert_eq!(sharpen::mode(), sharpen::Mode::Rcas);
         sharpen::ask(0.0);
+    }
+
+    #[test]
+    fn generation_preferences_remain_accessible_without_a_device() {
+        let mut all = opts("frame_generation = 6x\nframe_generator = xess\n");
+        for o in &mut all { o.env = None; }
+        let visible = shown_for(&all);
+        for (key, text) in [("frame_generation", "6x"), ("frame_generator", "xess")] {
+            let row = visible.iter().find(|o| o.def.key == key).unwrap();
+            assert_eq!(row.def.choices[row.pick.unwrap()].text, text);
+            assert!(row.unavailable.is_none() && row.fixed.is_none());
+        }
     }
 
     #[test]

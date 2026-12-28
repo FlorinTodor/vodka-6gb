@@ -1,5 +1,6 @@
 """Build the optional native folder on Windows. Never read an installed game."""
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Track the shared F10 menu and its layout.
 # VODKA Continued, 2026-12-28. Include the shared F9 sources and Outfit license.
 # VODKA Continued, 2026-12-28. Ship the NIS license and check shared sources for build identification.
 # VODKA Continued, 2026-12-27. Identify native packages in the existing startup log.
@@ -73,6 +74,7 @@ def source_revision():
                      "--ignore-submodules=none", "--",
                      "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
                      "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
+                     "crates/larp-hle/src/settings/menu", "crates/larp-gpu/src/overlay/fit.rs",
                      "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
                      "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl",
                      "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",

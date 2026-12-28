@@ -1,0 +1,613 @@
+// VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
+// VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Use Normal's measured rows for drawing, scrolling and pointer hit testing.
+use super::*;
+use super::super::{Pane, catalog, fit, pane};
+use crate::{render::framegen, settings};
+use larp_overlay::generation::{self, Backend, Choice, GENERATOR, MULTIPLIER, Report};
+use hustler_input::{mnk, remap};
+use larp_overlay::{Limiter, SettingsView, Theme, Vram};
+use larp_overlay::settings::{Control, Info, PadLook, Row, Setting, Status, Tag, Target};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Visual {
+    shown: Option<(SettingsView, fit::Fit, [u32; 2])>,
+    mapping: Vec<Option<usize>>,
+    scroll: [f32; 7],
+    pub(super) hover: Option<Target>,
+    pub(super) reveal: bool,
+    drag: Option<Drag>,
+    sampled: Option<Instant>,
+    playstation: bool,
+    stats: (Option<f32>, Option<Vram>),
+    fps_sample: Option<(Instant, u64)>,
+}
+
+fn settings_fps(last: &mut Option<(Instant, u64)>, now: Instant, frames: u64) -> Option<f32> {
+    let (at, count) = last.replace((now, frames))?;
+    let seconds = now.saturating_duration_since(at).as_secs_f32();
+    (seconds > 0.0 && seconds <= 2.0).then(|| frames.saturating_sub(count) as f32 / seconds)
+}
+
+impl Visual {
+    // Hit targets refer to the last painted rows. A save or hotplug
+    // can rebuild that list before another pointer event is drained.
+    pub(super) fn invalidate(&mut self) {
+        self.shown = None;
+        self.hover = None;
+        self.drag = None;
+        self.mapping.clear();
+    }
+}
+
+impl Item {
+    fn control(&self, listening: bool, armed: bool, layout: &remap::Layout, look: PadLook, generation: &MenuState) -> Control {
+        let choice = |value, index: usize, count: usize| match self.style.kind {
+            Some(Kind::Switch) => Control::Switch(index != 0),
+            Some(Kind::Fixed) => Control::Fixed(value),
+            Some(Kind::Slider) => Control::Slider {
+                value, fraction: index as f32 / count.saturating_sub(1).max(1) as f32,
+            },
+            _ => Control::Stepper { value, index, count },
+        };
+        match &self.is {
+            Is::Control { id, at } => controls::control(*id, (*at != controls::index(*id)).then_some(*at), false),
+            Is::One { of, at } => {
+                let actual = if *at == 0 { self.style.default.unwrap_or(0) } else { *at };
+                if let Some(on) = self.style.on {
+                    return Control::Switch(actual == on);
+                }
+                let mut value = of.get(actual).cloned().unwrap_or_default();
+                if self.key == "frame_generator" && *at == 0 {
+                    value = generation::auto_label(&generation.live);
+                }
+                if self.style.order.is_empty() {
+                    choice(value, *at, of.len())
+                } else {
+                    choice(value, self.style.index(*at), self.style.order.len())
+                }
+            }
+            Is::Custom { value, next, .. } => choice(value.clone(), self.style.index(*next), self.style.order.len()),
+            Is::Fixed { value, .. } => Control::Fixed(value.clone()),
+            Is::Unavailable(reason) => Control::Fixed((*reason).into()),
+            Is::Key(text) => Control::Key { text: if listening { "Press a key".into() } else { text.clone() }, listening },
+            Is::Does => Control::Button(if armed { "Press again to reset" } else if self.key == "follow_pad" { "Use desktop" } else { "Reset" }.into()),
+            Is::Pad { seat, button, .. } => {
+                let buttons = remap::presses(layout, seat.unwrap_or(0)).into_iter().enumerate()
+                    .filter_map(|(i, action)| (action == *button).then_some(i as u8)).collect();
+                Control::Pad { buttons, look, listening }
+            }
+        }
+    }
+
+    fn waiting_for_restart(&self) -> Option<&str> {
+        if self.when != Some("Next start") {
+            return None;
+        }
+        let Is::One { at, of } = &self.is else { return None };
+        let default = self.style.default.unwrap_or(0);
+        let selected = if *at == 0 { default } else { *at };
+        let started = self.style.started.unwrap_or(default);
+        if selected == started {
+            return None;
+        }
+        of.get(started).map(String::as_str)
+    }
+
+    fn changed(&self, layout: &remap::Layout) -> bool {
+        match &self.is {
+            Is::Control { id, at } => *at != controls::index(*id) || !controls::is_default(*id),
+            Is::Key(_) => self.style.control.is_some_and(|id| !controls::is_default(id)),
+            Is::One { at, .. } if self.key == "WalkScale" => *at != 20,
+            Is::One { at, .. } => *at != 0 && Some(*at) != self.style.default,
+            Is::Custom { .. } => true,
+            Is::Pad { seat, button, .. } => (0..layout.len()).filter(|&s| seat.is_none_or(|at| s == at))
+                .any(|s| remap::presses(layout, s).iter().enumerate().any(|(i, b)| (*b == *button) != (i == *button))),
+            Is::Does if self.key == "reset_pad" => (0..layout.len()).any(|s| remap::presses(layout, s).iter().enumerate().any(|(i, &b)| i != b)),
+            _ => false,
+        }
+    }
+
+    fn info(&self, state: &MenuState, changed: bool, report: Report) -> Info {
+        let mut info = Info { title: self.label.into(), about: self.about.clone(), ..Info::default() };
+        let mut facts = generation::facts(&state.live, self.key);
+        if !facts.is_empty() {
+            let g = state.frames;
+            if g != Default::default() {
+                let rate = |n: u32| if n == 0 { "--".to_owned() } else { format!("{n}×") };
+                facts.extend([
+                    (if state.presenting.is_empty() { "Driver max".into() } else { format!("{} max", state.presenting) }, rate(g.limit)),
+                    ("Accepted".into(), if g.accepted == 0 { "Off".into() } else { rate(g.accepted) }),
+                    ("Last shown".into(), rate(g.shown)),
+                ]);
+            }
+        }
+        if report.notice.is_some() {
+            info.notice = report.notice;
+        }
+        let default = match &self.is {
+            Is::Does => return info,
+            Is::Fixed { by, .. } => {
+                info.facts = facts;
+                if !by.is_empty() {
+                    info.about.push_str(&format!(" The environment variable {by} fixes this value."));
+                }
+                return info;
+            }
+            Is::Unavailable(reason) => {
+                info.notice = Some((*reason).into());
+                return info;
+            }
+            Is::Pad { seat, button, value, .. } => {
+                if seat.is_none() && value == "Varies by seat" {
+                    info.facts.push(("Binding".into(), value.clone()));
+                }
+                remap::name(*button, hustler_input::touchpad::split_requested()).into()
+            }
+            Is::Key(_) | Is::Control { .. } => self.style.control.map(controls::default_text).unwrap_or_default(),
+            Is::One { .. } if self.key == "WalkScale" => "30%".into(),
+            Is::One { .. } if matches!(self.key, "panel_opacity" | "menu_opacity") => "Overlay opacity".into(),
+            Is::One { .. } if self.key == GENERATOR => generation::auto_label(&state.live),
+            Is::One { of, .. } | Is::Custom { of, .. } => of.get(self.style.default.unwrap_or(0)).cloned().unwrap_or_else(|| "Game".into()),
+        };
+        info.reset = changed || matches!(self.is, Is::One { at: 1.., .. } if self.key != "WalkScale");
+        info.facts.push(("Applies".into(), report.applies.or(self.when).unwrap_or("Now").into()));
+        info.facts.extend(facts);
+        info.facts.push(("Default".into(), default));
+        info
+    }
+}
+
+impl Menu {
+    pub(in crate::panels) fn sample(&mut self, now: Instant) -> bool {
+        let v = &mut self.visual;
+        if v.sampled.is_some_and(|then| now.duration_since(then) < Duration::from_millis(500)) {
+            return false;
+        }
+        v.sampled = Some(now);
+        let fps = settings_fps(&mut v.fps_sample, now, crate::render::frames::now());
+        let memory = crate::render::card::hud_memory().map(|[used, target, budget]| Vram {
+            used, target: Some(target), budget, ..Vram::default()
+        });
+        let stats = (fps, memory);
+        let look = hustler_input::pad_look_playstation();
+        let changed = std::mem::replace(&mut v.playstation, look) != look;
+        std::mem::replace(&mut v.stats, stats.clone()) != stats || changed
+    }
+
+    pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
+        let page = &self.leaves[self.leaf];
+        let snapshot = self.generation.clone().or_else(|| {
+            page.items.iter().any(|item| matches!(item.key, GENERATOR | MULTIPLIER))
+                .then(framegen::generation).flatten()
+        }).unwrap_or_default();
+        let preview = |key| page.items.iter().find(|item| item.key == key).and_then(|item| match item.is {
+            Is::One { at, .. } => Some(at as u32),
+            _ => None,
+        });
+        let choice = Choice {
+            rate: preview(MULTIPLIER).unwrap_or(snapshot.rate).max(1),
+            saved: preview(GENERATOR).map_or(snapshot.provider, |at| Backend::from_setting(at as f64)),
+            run: snapshot.provider,
+        };
+        let layout = settings::controller::layout();
+        let playstation = hustler_input::pad_look_playstation();
+        self.visual.playstation = playstation;
+        let look = if playstation { PadLook::PlayStation } else { PadLook::Xbox };
+        let mut info = Info::default();
+        let mut rows = Vec::new();
+        let mut selected = 0;
+        self.visual.mapping.clear();
+        let confirm = self.unconfirmed.is_some();
+        let capturing = self.capturing();
+        let mut status = self.said.as_ref().map(|(text, what)| Status { text: text.clone(), problem: !matches!(what, Notice::Good) });
+        for (index, item) in page.items.iter().enumerate() {
+            for &(title, note, major) in &item.style.headings {
+                self.visual.mapping.push(None);
+                rows.push(Row::Heading { title: title.into(), note: note.map(str::to_owned), major });
+            }
+            let here = self.places[self.leaf] == index;
+            let changed = item.changed(&layout);
+            let control = item.control(here && (self.listening || capturing), here && self.armed, &layout, look, &snapshot);
+            let report = generation::report(&snapshot.live, choice, item.key);
+            let tag = if here && confirm {
+                Some(Tag { text: "Not applied".into(), warn: true })
+            } else if let Some(text) = &report.tag {
+                Some(Tag { text: text.clone(), warn: true })
+            } else if matches!(item.is, Is::Fixed { by, .. } if !by.is_empty()) {
+                Some("Environment".into())
+            } else if matches!(item.is, Is::One { at: 0, .. })
+                && item.key.starts_with("controller_trigger_")
+                && super::super::catalog_source::definitions().find(|def| def.key == item.key).is_some_and(catalog::follows_trigger_strength) {
+                Some("Match trigger strength".into())
+            } else if matches!(item.is, Is::Control { at, .. } if item.style.started.is_some_and(|started| started != at))
+                || item.waiting_for_restart().is_some() {
+                Some("Next start".into())
+            } else {
+                None
+            };
+            if here {
+                selected = rows.len();
+                if status.is_none() && item.inactive() {
+                    status = Some(Status { text: controls::OFF.into(), problem: false });
+                }
+                if status.is_none() && (matches!(item.is, Is::Pad { .. }) || item.key == "reset_pad")
+                    && !hustler_input::pad_screens_supported() {
+                    status = Some(Status {
+                        text: "Button remapping is not active on this game version. Your choices are saved.".into(),
+                        problem: false,
+                    });
+                }
+                if status.is_none() && report.blocked && snapshot.live.running.is_none() {
+                    status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
+                }
+                if status.is_none() && let Some(value) = item.waiting_for_restart() {
+                    status = Some(Status { text: format!("This run: {value}"), problem: false });
+                }
+                info = item.info(&snapshot, changed, report);
+                if !matches!(self.said, Some((_, Notice::Failed(_))))
+                    && let Some(line) = crate::render::hdr::calibration_status(item.key, self.hdr_peak) {
+                    info.notice = Some(line);
+                }
+                if capturing && let Is::Pad { hint, .. } = item.is { info.about = hint.into(); }
+                let prompt = if confirm {
+                    let button = if playstation { "Cross" } else { "A" };
+                    let to = match &control {
+                        Control::Stepper { value, .. } => value.as_str(),
+                        _ => "the selected upscaler",
+                    };
+                    Some(format!("Press Enter or {button}, or click this row, to switch to {to}."))
+                } else if self.listening {
+                    Some("Press a key or Mouse1 to Mouse5.".into())
+                } else if capturing {
+                    Some("Press a controller button within 5 seconds. Esc cancels.".into())
+                } else { None };
+                if let Some(text) = prompt { status = Some(Status { text, problem: false }); }
+            }
+            rows.push(Row::Setting(Setting { label: item.label.into(), control, tag, changed }));
+            self.visual.mapping.push(Some(index));
+        }
+        let mut view = SettingsView {
+            version: env!("VODKA_MENU_VERSION").into(),
+            tabs: self.leaves.iter().map(|p| p.name.into()).collect(),
+            tab: self.leaf, limiter, fps: self.visual.stats.0, vram: self.visual.stats.1.clone(), rows, selected,
+            scroll: self.visual.scroll[self.leaf], info, status, hover: self.visual.hover,
+            hints: catalog::hints(&mnk::vk_name(mnk::menu_key()), self.listening, capturing, confirm),
+        };
+        view.scroll = view.scroll.min(view.scroll_most());
+        if std::mem::take(&mut self.visual.reveal) && !page.items.is_empty() {
+            view.scroll = view.scroll_to(selected);
+        }
+        self.visual.scroll[self.leaf] = view.scroll;
+        view
+    }
+
+    pub(in crate::panels) fn draw(&mut self, picture: [u32; 2], style: settings::Appearance, theme: &Theme,
+        limiter: Option<Limiter>) -> Option<Arc<Pane>> {
+        let Some(fit) = fit::settings(picture.into(), (style.menu * 100.0).round() as u32) else {
+            self.visual.invalidate();
+            return None;
+        };
+        let view = self.build(limiter);
+        let raster = view.draw_native(theme, fit.scale, (style.menu_opacity.unwrap_or(style.opacity) * 100.0).round() as u32);
+        self.visual.shown = Some((view, fit, picture));
+        Some(Arc::new(pane(raster, [fit.x, fit.y])))
+    }
+}
+
+// A drag stays with the original setting and transform, including when resizing F10 itself.
+#[derive(Clone, Copy)]
+enum Drag {
+    Slider(&'static str, fit::Fit, [u32; 2]),
+    Scrollbar,
+}
+
+impl Menu {
+    fn fraction(&mut self, fraction: f32, now: Instant) {
+        let Some(item) = self.item() else { return };
+        if item.inactive() { return; }
+        let index = |n: usize| (fraction.clamp(0.0, 1.0) * n.saturating_sub(1) as f32).round() as usize;
+        match &mut item.is {
+            Is::Control { id, at } => *at = index(controls::count(*id)),
+            Is::One { at, of } => {
+                *at = if item.style.order.is_empty() {
+                    index(of.len())
+                } else {
+                    item.style.order[index(item.style.order.len())]
+                };
+            }
+            Is::Custom { of, .. } if !item.style.order.is_empty() => {
+                let at = item.style.order[index(item.style.order.len())];
+                item.is = Is::One { of: std::mem::take(of), at };
+            }
+            _ => return,
+        }
+        self.changed = Some(now);
+        self.said = None;
+    }
+
+    fn release(&mut self, acts: &mut Vec<Act>) {
+        self.visual.drag = None;
+        self.visual.hover = None;
+        acts.extend(self.settle());
+    }
+
+    fn leave(&mut self) -> bool {
+        if let Some(act) = self.settle() {
+            super::super::done(self, act);
+            if matches!(self.said, Some((_, Notice::Failed(_)))) { return false; }
+        }
+        self.armed = false;
+        self.said = None;
+        true
+    }
+
+    pub(in crate::panels) fn pointer(&mut self, input: Option<super::super::pointer::Pointer>, now: Instant, acts: &mut Vec<Act>) -> bool {
+        let Some(p) = input else {
+            let dirty = self.visual.hover.take().is_some() || self.visual.drag.is_some();
+            if self.visual.drag.is_some() { self.release(acts); }
+            return dirty;
+        };
+        if !p.pressed && !p.moved && !p.released && p.wheel == 0 && (p.down || self.visual.drag.is_none()) { return false; }
+        let Some((view, fit, size)) = &self.visual.shown else { return false };
+        let at = fit.point((*size).into(), p.at);
+        if let Some(drag) = self.visual.drag {
+            match drag {
+                Drag::Slider(key, original, size) => {
+                    if self.leaves[self.leaf].items.get(self.places[self.leaf]).is_none_or(|i| i.key != key) {
+                        self.release(acts);
+                        return true;
+                    }
+                    let fraction = view.slider_fraction(view.selected, original.point(size.into(), p.at));
+                    self.fraction(fraction, now);
+                }
+                Drag::Scrollbar => self.visual.scroll[self.leaf] = view.scroll_at(at),
+            }
+            if p.released || !p.down { self.release(acts); }
+            return true;
+        }
+        if p.wheel != 0 {
+            self.visual.scroll[self.leaf] = (view.scroll + p.wheel as f32 * 100.0).clamp(0.0, view.scroll_most());
+            self.visual.hover = None;
+            return true;
+        }
+        if !p.pressed && (!p.moved || p.down) { return false; }
+        let (fit, size) = (*fit, *size);
+        let target = view.target(at);
+        let hover = match target {
+            Some(Target::Slider(i, _)) => Some(Target::Slider(i, 0.0)),
+            Some(Target::Scrollbar(_)) => Some(Target::Scrollbar(0.0)),
+            other => other,
+        };
+        let mut dirty = std::mem::replace(&mut self.visual.hover, hover) != hover;
+        let Some(target) = target else { return dirty };
+        if let Target::Row(i) | Target::Previous(i) | Target::Next(i) | Target::Switch(i)
+            | Target::Press(i) | Target::Slider(i, _) = target
+            && let Some(index) = self.visual.mapping.get(i).copied().flatten()
+            && self.places[self.leaf] != index
+        {
+            let key = self.leaves[self.leaf].items[index].key;
+            if !self.leave() { return true; }
+            let Some(current) = self.leaves[self.leaf].items.iter().position(|row| row.key == key) else { return true };
+            self.places[self.leaf] = current;
+            dirty = true;
+        }
+        if !p.pressed { return dirty; }
+        match target {
+            Target::Tab(page) => {
+                if page != self.leaf && self.leave() {
+                    self.leaf = page;
+                    self.visual.reveal = true;
+                }
+            }
+            Target::Close => acts.extend(self.act(Do::Back, now)),
+            Target::Previous(_) => acts.extend(self.act(Do::Left, now)),
+            Target::Next(_) => acts.extend(self.act(Do::Right, now)),
+            Target::Press(_) | Target::Switch(_) => acts.extend(self.act(Do::Enter, now)),
+            Target::Row(_) if self.unconfirmed.is_some() => acts.extend(self.act(Do::Enter, now)),
+            Target::Row(_) => return dirty,
+            Target::Reset => acts.extend(self.resetting()),
+            Target::Slider(_, f) => {
+                if let Some(key) = self.item().map(|item| item.key) {
+                    self.visual.drag = Some(Drag::Slider(key, fit, size));
+                    self.fraction(f, now);
+                }
+            }
+            Target::Scrollbar(scroll) => {
+                self.visual.drag = Some(Drag::Scrollbar);
+                self.visual.scroll[self.leaf] = scroll;
+            }
+        }
+        if self.visual.drag.is_some() && (p.released || !p.down) { self.release(acts); }
+        true
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.visual.drag.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::{arrange, controller, item, pointer::Pointer};
+
+    fn option(key: &str, pick: Option<usize>) -> Item {
+        let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+        let usual = match def.target.layer_default() {
+            Some("match trigger strength") => hustler_input::dualsense::default_trigger_strength().to_string(),
+            Some("launcher") if key == "rain_fix" => if crate::engine::rain::default_enabled() { "on" } else { "off" }.into(),
+            _ if key == "frame_rate" => larp_game::normal::DEFAULT_FRAME_RATE.to_string(),
+            other => other.unwrap_or_default().into(),
+        };
+        item(&settings::Shown { def, usual,
+            pick, started: pick, custom: None, fixed: None, unavailable: None })
+    }
+
+    #[test]
+    fn saved_startup_choice_only_needs_a_restart_after_a_change() {
+        let mut original = option("aim_vignette", Some(1));
+        assert_eq!(original.style.default, Some(2));
+        assert_eq!(original.waiting_for_restart(), None);
+        let Is::One { at, .. } = &mut original.is else { panic!() };
+        *at = 1;
+        assert!(original.waiting_for_restart().is_some());
+        let mut row = option("aim_vignette", Some(0));
+        assert_eq!(row.waiting_for_restart(), None);
+        let Is::One { at, .. } = &mut row.is else { panic!() };
+        *at = 0;
+        assert!(row.waiting_for_restart().is_some());
+        row.style.started = None;
+        assert_eq!(row.waiting_for_restart(), None);
+        let Is::One { at, .. } = &mut row.is else { panic!() };
+        *at = row.style.default.unwrap();
+        assert_eq!(row.waiting_for_restart(), None);
+    }
+
+    fn example() -> Menu {
+        let options = vec![option("upscaler", Some(0)), option("frame_generator", None),
+            option("frame_generation", Some(1)), option("hdr", Some(1)), option("panel_scale", None)];
+        Menu::new(arrange(options, controller::leaf(false).items, None, false))
+    }
+
+    #[test]
+    fn every_tab_uses_normal_headings_and_selectable_rows_across_aspect_ratios() {
+        let mut m = example();
+        let theme = Theme::parse("");
+        assert_eq!(m.leaves.len(), 7);
+        for (i, tab) in catalog::Tab::ALL.into_iter().enumerate() {
+            m.leaf = i;
+            let v = m.build(None);
+            assert_eq!(v.tabs[i], tab.name());
+            assert!(v.rows.iter().any(|r| matches!(r, Row::Heading { .. })));
+            assert!(matches!(v.rows[v.selected], Row::Setting(_)));
+            assert_eq!(m.visual.mapping[v.selected], Some(0));
+            assert_eq!(v.rows.len(), m.visual.mapping.len());
+            for size in [[1280, 720], [1920, 1080], [3840, 1080], [5120, 1440], [1280, 960], [1920, 1200]] {
+                let panel = m.draw(size, settings::Appearance::default(), &theme, None).unwrap();
+                assert_eq!(panel.texels.len(), (panel.size[0] * panel.size[1]) as usize);
+                assert!((0..2).all(|n| panel.at[n] + panel.size[n] <= size[n]));
+                assert!(panel.texels.iter().any(|&p| p >> 24 != 0));
+            }
+        }
+    }
+
+    #[test]
+    fn picture_has_the_normal_filter_switch_and_advanced_keeps_each_level() {
+        let key = "anisotropic_filtering";
+        let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+        for (index, choice) in def.choices.iter().enumerate() {
+            let options = vec![option(key, Some(index))];
+            let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+            let rows = &menu.leaves[0].items;
+            menu.places[0] = rows.iter().position(|i| i.key == key).unwrap();
+            let view = menu.build(None);
+            let Row::Setting(selected) = &view.rows[view.selected] else { panic!() };
+            assert_eq!(selected.label, "16x anisotropic filtering");
+            assert!(matches!(selected.control, Control::Switch(on) if on == (choice.value == 16.0)));
+            let fine = menu.leaves.last().unwrap().items.iter().find(|i| i.key == key).unwrap();
+            assert_eq!(fine.style.kind, Some(Kind::Stepper));
+            assert_eq!(fine.style.order.len(), def.choices.len());
+            assert!(matches!(fine.is, Is::One { at, .. } if at == index + 1));
+            let now = Instant::now();
+            menu.act(Do::Enter, now);
+            let target = if choice.value == 16.0 { "off" } else { "16x" };
+            assert_eq!(menu.settle(), Some(Act::Set { key, to: def.choice_index(target).unwrap() + 1 }));
+        }
+    }
+
+    #[test]
+    fn upscaler_waits_for_confirmation_and_cancel_leaves_the_running_value_alone() {
+        let now = Instant::now();
+        let mut m = example();
+        assert_eq!(m.item().unwrap().key, "upscaler");
+        m.act(Do::Right, now);
+        assert!(m.unconfirmed.is_some());
+        assert!(m.due(now + Duration::from_secs(10)).is_none());
+        assert!(m.act(Do::Down, now).is_empty());
+        m.act(Do::Up, now);
+        assert!(matches!(m.item().unwrap().is, Is::One { at: 1, .. }));
+        m.act(Do::Right, now);
+        assert_eq!(m.act(Do::Enter, now), [Act::Set { key: "upscaler", to: 2 }]);
+    }
+
+    #[test]
+    fn a_game_owned_slider_visits_the_first_step_from_either_side() {
+        for direction in [Do::Left, Do::Right] {
+            let row = option("scaling_mode", None);
+            assert!(row.style.default.is_none());
+            let first = row.style.order[0];
+            let mut m = Menu::new(vec![Leaf { name: "Advanced", items: vec![row] }]);
+            m.act(direction, Instant::now());
+            assert_eq!(m.settle(), Some(Act::Set { key: "scaling_mode", to: first }));
+        }
+    }
+
+    #[test]
+    fn shortcut_steps_skip_the_other_panel_key() {
+        let key = |name: &str| larp_game::settings::SETTINGS.iter().find(|d| d.key == name).unwrap();
+        let pick = |name, text| key(name).choice_index(text).unwrap();
+        let rows = vec![option("menu_key", Some(pick("menu_key", "f2"))), option("panel_key", Some(pick("panel_key", "f3")))];
+        let pages = arrange(rows, Vec::new(), None, false);
+        let visible = |name, text| pages.iter().flat_map(|p| &p.items).find(|i| i.key == name).unwrap()
+            .style.order.contains(&(pick(name, text) + 1));
+        assert!(visible("panel_key", "f3") && visible("menu_key", "f2"));
+        assert!(!visible("panel_key", "f2") && !visible("menu_key", "f3"));
+    }
+
+    #[test]
+    fn controller_reset_needs_a_second_press_and_leaving_disarms_it() {
+        let now = Instant::now();
+        let mut m = example();
+        m.leaf = 4;
+        m.places[4] = m.leaves[4].items.iter().position(|i| i.key == "reset_pad").unwrap();
+        assert_eq!(m.act(Do::Enter, now), []);
+        m.act(Do::Up, now);
+        m.act(Do::Down, now);
+        assert_eq!(m.act(Do::Enter, now), []);
+        assert_eq!(m.act(Do::Enter, now), [Act::Told("reset_pad")]);
+    }
+
+    #[test]
+    fn frame_generator_auto_and_each_explicit_choice_are_reachable_without_wrapping() {
+        let now = Instant::now();
+        let mut m = example();
+        m.places[0] = m.leaves[0].items.iter().position(|i| i.key == "frame_generator").unwrap();
+        for to in 1..=3 {
+            m.act(Do::Right, now);
+            assert_eq!(m.settle(), Some(Act::Set { key: "frame_generator", to }));
+        }
+        m.act(Do::Right, now);
+        assert_eq!(m.settle(), None);
+        assert_eq!(m.resetting(), Some(Act::Set { key: "frame_generator", to: 0 }));
+    }
+
+    #[test]
+    fn pointer_uses_the_same_geometry_as_the_rendered_tabs() {
+        let mut m = example();
+        let size = [1280, 720];
+        let view = m.build(None);
+        let f = fit::settings(size.into(), 100).unwrap();
+        let mut point = None;
+        for y in (0..180).step_by(4) {
+            for x in (0..1060).step_by(4) {
+                let p = larp_overlay::Point::new(x as f32, y as f32);
+                if view.target(p) == Some(Target::Tab(2)) {
+                    point = Some([(f.x as f32 + x as f32 * f.scale) / 1280.0, (f.y as f32 + y as f32 * f.scale) / 720.0]);
+                    break;
+                }
+            }
+            if point.is_some() { break; }
+        }
+        m.visual.shown = Some((view, f, size));
+        let click = Pointer { at: point.unwrap(), pressed: true, released: true, ..Pointer::default() };
+        assert!(m.pointer(Some(click), Instant::now(), &mut Vec::new()));
+        assert_eq!(m.leaf, 2);
+        m.renew(example().leaves);
+        assert!(!m.pointer(Some(click), Instant::now(), &mut Vec::new()));
+        assert!(m.visual.shown.is_none());
+    }
+
+}

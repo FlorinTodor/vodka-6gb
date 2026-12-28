@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Intel proxy swap chain and XeLL. Adapted from larp-gpu and MrEikka/jaxe (GPL-3.0).
@@ -162,6 +163,16 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 static PRESENTS: AtomicBool = AtomicBool::new(false);
+static DECLINED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn declined() {
+    DECLINED.store(true, Release);
+}
+
+pub(super) fn failed() -> bool {
+    DECLINED.load(Acquire)
+}
+
 const FILES: [&str; 2] = ["libxess_fg.dll", "libxell.dll"];
 
 pub(super) fn there() -> bool {
@@ -317,6 +328,7 @@ pub(super) fn swap_chain(
     // SAFETY: initialized proxy. Start plain until there is a complete set of tags.
     checked("initial disable", unsafe { (api.set_enabled)(fg, 0) })?;
     tracing::info!(version = VERSION.get().map_or("?", String::as_str), offered, "XeSS frame generation");
+    DECLINED.store(false, Release);
     PRESENTS.store(true, Release);
     Ok((swap, Running { api, fg: generation, xell: latency, offered, count: 0, id: 0, enabled: false, warned: false }))
 }

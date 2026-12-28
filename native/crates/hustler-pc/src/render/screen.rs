@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
@@ -874,6 +875,7 @@ impl Chain {
                         Some(proxy)
                     }
                     Err(why) => {
+                        xefg::declined();
                         tracing::warn!(why, "XeSS declined the swap chain, using plain DXGI");
                         None
                     }

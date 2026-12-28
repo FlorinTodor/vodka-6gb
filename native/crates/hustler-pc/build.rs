@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Rebuild Hustler's helper shaders from the recipes in shaders/*.hlsl.
@@ -92,6 +93,12 @@ const SHADERS: &[(&str, &str, &str)] = &[
 ];
 
 fn main() {
+    let manifest = "../../../apps/larp/Cargo.toml";
+    println!("cargo:rerun-if-changed={manifest}");
+    let text = std::fs::read_to_string(manifest).expect("Normal package manifest");
+    let version = text.lines().take_while(|l| !l.starts_with("[["))
+        .find_map(|l| l.strip_prefix("version = ")).expect("Normal package version");
+    println!("cargo:rustc-env=VODKA_MENU_VERSION={}", version.trim().trim_matches('"'));
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let dxc = env::var_os("DXC").unwrap_or_else(|| "dxc".into());
     println!("cargo:rerun-if-env-changed=DXC");

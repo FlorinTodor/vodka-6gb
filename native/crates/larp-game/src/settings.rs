@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
@@ -584,10 +585,6 @@ const OVERLAY_OPACITIES: &[Choice] = &[
     c("100%", 1.0),
 ];
 
-const MENU_SCALES: &[Choice] = &[
-    c("75%", 0.75), c("80%", 0.80), c("85%", 0.85), c("90%", 0.90), c("95%", 0.95),
-    c("100%", 1.0), c("105%", 1.05), c("110%", 1.10), c("115%", 1.15),
-];
 const PANEL_SCALES: &[Choice] = &[
     c("50%", 0.50),
     c("75%", 0.75),
@@ -1390,14 +1387,14 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PANEL_OPACITY"),
     },
     Setting {
-        key: "menu_scale",
+        key: crate::normal::MENU_SCALE.key,
         page: Page::Picture,
-        label: "Settings menu size",
-        about: "Resize this menu and its text. The menu stays centered.",
+        label: crate::normal::MENU_SCALE.label,
+        about: crate::normal::MENU_SCALE.about,
         target: Target::MenuScale,
-        choices: MENU_SCALES,
+        choices: crate::normal::MENU_SCALE.choices,
         when: When::Now,
-        env: Some("LARP_MENU_SCALE"),
+        env: crate::normal::MENU_SCALE.env,
     },
     dualsense(ControllerOption::Connection),
     dualsense(ControllerOption::VibrationStrength),
@@ -1709,6 +1706,18 @@ pub const SETTINGS: &[Setting] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn f10_scale_is_the_shared_host_setting() {
+        let normal = &crate::normal::MENU_SCALE;
+        let native = super::SETTINGS.iter().find(|s| s.key == normal.key).unwrap();
+        assert_eq!((native.label, native.about, native.choices, native.env), (normal.label, normal.about, normal.choices, normal.env));
+        assert_eq!(native.target, super::Target::MenuScale);
+        assert_eq!(native.target.layer_default(), normal.layer_default());
+        assert_eq!(native.when, super::When::Now);
+        assert_eq!(native.choices.len(), 9);
+        assert!(!crate::normal::SETTINGS.iter().any(|s| s.key == normal.key));
+    }
+
     use super::*;
 
     fn lines(text: &str, width: usize) -> usize {

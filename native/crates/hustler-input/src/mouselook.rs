@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
 //! Native 1:1 mouse aiming for retail b99f876b, ported from Darner's
@@ -1048,6 +1049,11 @@ pub(super) fn warp_camera_unavailable(base: usize) -> bool {
 
 pub fn menu_or_paused() -> Option<&'static str> {
     screen_shown(screen_base(), false)
+}
+
+/// The title build must expose the screens used to distinguish menus from gameplay.
+pub fn pad_screens_supported() -> bool {
+    screen_base() != 0
 }
 
 /// Only shape physical input in confirmed gameplay, including with mouse aim off.

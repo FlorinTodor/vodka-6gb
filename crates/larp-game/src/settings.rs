@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 //! The title's graphics settings the layer offers the player (the
 //! settings file and the menu over the game, `larp_hle::settings`):
 //! where each lies in the title's settings block, its type, the values
@@ -2993,6 +2994,33 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
 ];
+
+/// Interpret LARP_RAIN_FIX the same way at hook installation and in F10.
+pub fn rain_fix_default(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| {
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
+    })
+}
+
+macro_rules! percentages {
+    ($($n:literal),+) => {
+        &[$(Choice { text: concat!(stringify!($n), "%"), value: $n as f64 / 100.0 }),+]
+    };
+}
+
+/// Shared in-game definitions outside the desktop launcher's settings list.
+pub const MENU_SCALE: Setting = Setting {
+    key: "menu_scale",
+    page: Page::Picture,
+    label: "Settings menu size",
+    about: "Resize the F10 menu and its text. The menu stays centered.",
+    target: Target::PanelScale,
+    choices: percentages!(75, 80, 85, 90, 95, 100, 105, 110, 115),
+    when: When::Now,
+    env: Some("LARP_MENU_SCALE"),
+};
+
+pub const MENU_SETTINGS: &[Setting] = &[MENU_SCALE];
 
 #[cfg(test)]
 mod tests {

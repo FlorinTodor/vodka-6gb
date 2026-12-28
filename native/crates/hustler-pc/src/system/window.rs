@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
 //! The game's window (docs/PC_SYSTEM.md, "The window"): an ordinary one, or one that covers the screen it is on.
@@ -466,6 +467,22 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
     }
     if whole && let Some(answer) = fullscreen_frame(window, message, lparam, picture()) {
         return Some(answer);
+    }
+    if crate::panels::open() {
+        match message {
+            WM_KILLFOCUS | WM_CANCELMODE => crate::panels::suspend(),
+            WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
+                // SAFETY: shared system cursor, on the thread owning the client area.
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                return Some(1);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL
+                if !hustler_input::mnk::capturing_rebind() => {
+                crate::panels::pointer::window_message(window, message, wparam, lparam);
+                return Some(0);
+            }
+            _ => {}
+        }
     }
     if crate::panels::message(message, wparam, lparam) {
         return Some(0);

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
@@ -126,7 +127,6 @@ impl Output {
         }
     }
 
-    #[cfg(test)]
     fn running(self) -> bool {
         self.frames.accepted > 1 && self.frames.shown > 1
     }
@@ -159,6 +159,90 @@ pub(crate) fn shown_for_one() -> Option<f32> {
     } else {
         Some(last.frames.shown as f32)
     }
+}
+
+/// The settings panel reads one completed present and never queries vendor
+/// APIs. A provider can be ready without having produced a single frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuState {
+    pub(crate) live: larp_overlay::generation::Live,
+    pub(crate) frames: Generation,
+    pub(crate) rate: u32,
+    pub(crate) presenting: &'static str,
+    pub(crate) provider: Option<larp_overlay::generation::Backend>,
+}
+
+// Report the renderer's selection only if that path can present.
+// An unavailable proxy does not make plan() fall through to FSR.
+fn available_auto(selected: Option<Generator>, ready: bool, intel_failed: bool) -> Option<larp_overlay::generation::Backend> {
+    use larp_overlay::generation::Backend;
+    match selected {
+        Some(Generator::Dlss(_)) if ready => Some(Backend::Dlss),
+        Some(Generator::Fsr) => Some(Backend::Fsr),
+        Some(Generator::Xess(_)) if !ready && !intel_failed => Some(Backend::Xess),
+        _ => None,
+    }
+}
+
+pub(crate) fn generation() -> Option<MenuState> {
+    use larp_overlay::generation::{Backend, Blocked, Cap, Live};
+    let last = last_output()?;
+    let (dlss, fsr, intel) = (streamline::frames_there(), fsrfg::there(), xefg::there());
+    let ready = streamline::ready();
+    // Match plan(), including its DLSS upscaler requirement and proxy ownership.
+    let active = dlss::active();
+    let nvidia = dlss && dlss::active_dlss();
+    let selected = select(0, 1, active, nvidia, fsr, intel);
+    let auto = available_auto(selected, ready, xefg::failed());
+    let backend = match last.name {
+        "DLSS-G" => Some(Backend::Dlss),
+        "FSR" => Some(Backend::Fsr),
+        "XeSS" => Some(Backend::Xess),
+        _ => None,
+    };
+    let measured = |provider| Cap {
+        most: last.frames.limit.clamp(2, if provider == Backend::Dlss { 6 } else { 4 }),
+        known: backend == Some(provider) && last.frames.limit >= 2 && last.frames.accepted > 1,
+    };
+    let generators = [
+        if ready && nvidia {
+            Ok(measured(Backend::Dlss))
+        } else if ready && dlss {
+            Err(Blocked::Unsupported("Select DLSS upscaling for DLSS frame generation."))
+        } else {
+            Err(Blocked::Unsupported(streamline::generation_notice()))
+        },
+        if fsr {
+            Ok(Cap { most: 2, known: true })
+        } else if fsrfg::failed() {
+            Err(Blocked::Stopped)
+        } else {
+            Err(Blocked::NotInstalled)
+        },
+        if xefg::failed() {
+            Err(Blocked::Stopped)
+        } else if !intel {
+            Err(Blocked::NotInstalled)
+        } else if ready {
+            Err(Blocked::Startup)
+        } else {
+            Ok(measured(Backend::Xess))
+        },
+    ];
+    Some(MenuState {
+        live: Live {
+            generators,
+            auto,
+            dlss_stack: streamline::stack(),
+            switch_xess: true,
+            running: backend.filter(|_| last.running()).map(|b| (b, last.frames.shown)),
+            upscaling: active,
+        },
+        frames: last.frames,
+        presenting: last.name,
+        rate: streamline::requested() + 1,
+        provider: Backend::from_setting(CHOICE.load(Relaxed) as f64),
+    })
 }
 
 /// A texture's change of state in the older kind of barrier, which Streamline's own are of as well.
@@ -705,6 +789,19 @@ mod tests {
         assert_eq!(shown_for_one(), None);
         let _publishing = held(&LAST);
         assert_eq!(last_output(), None);
+    }
+
+    #[test]
+    fn auto_in_the_menu_does_not_advertise_an_unused_fallback() {
+        use larp_overlay::generation::Backend;
+        let all = select(0, 1, true, true, true, true);
+        assert_eq!(available_auto(all, false, false), None);
+        assert_eq!(available_auto(all, true, false), Some(Backend::Dlss));
+        let intel = select(0, 1, true, false, false, true);
+        assert_eq!(available_auto(intel, true, false), None);
+        assert_eq!(available_auto(intel, false, true), None);
+        assert_eq!(available_auto(intel, false, false), Some(Backend::Xess));
+        assert_eq!(available_auto(select(0, 1, true, false, true, true), true, true), Some(Backend::Fsr));
     }
 
     #[test]

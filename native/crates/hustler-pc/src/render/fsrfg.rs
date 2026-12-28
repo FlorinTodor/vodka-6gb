@@ -139,9 +139,13 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static FAILED: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn failed() -> bool {
+    FAILED.load(Relaxed)
+}
+
 pub(super) fn there() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
-    !FAILED.load(Relaxed) && *INSTALLED.get_or_init(|| upscale::folder("fsr", &FILES).is_some())
+    !failed() && *INSTALLED.get_or_init(|| upscale::folder("fsr", &FILES).is_some())
 }
 
 fn load() -> Result<Api, String> {

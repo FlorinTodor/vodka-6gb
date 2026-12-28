@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Report unavailable NVIDIA settings in the Picture menu.
@@ -504,6 +505,10 @@ static TAKEN: AtomicU64 = AtomicU64::new(NOTHING);
 const NOTHING: u64 = u64::MAX;
 
 /// The option `upscaler`: values from larp-game, default automatic.
+pub(crate) fn auto_backend() -> u32 {
+    select(AUTO, READY.load(Acquire))
+}
+
 pub(crate) fn choose(upscaler: Option<f64>) {
     ASKED.store(upscaler.map_or(AUTO, |v| v as u32), Relaxed);
 }

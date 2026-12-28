@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -66,7 +67,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -180,7 +181,7 @@ fn state() -> MutexGuard<'static, Option<State>> {
 /// The choice of `of` with this text, or with this number; `Some(None)`: `default`; none: it has no such choice.
 fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default")
-        || (matches!(of.target, Target::FrameGenerator | Target::UpscalerScale) && text.eq_ignore_ascii_case("auto"))
+        || (of.target == Target::UpscalerScale && text.eq_ignore_ascii_case("auto"))
     {
         return Some(None);
     }
@@ -266,7 +267,6 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
                 of.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value)
             }
         },
-        Target::FrameGenerator if word == "auto" => Some(0.0),
         // The desktop sends "default" for NVIDIA default. In the file
         // "default" resets the override, so that choice is spelled "nvidia".
         Target::RayReconstructionPreset if word == "default" => Some(larp_game::settings::RR_NVIDIA_DEFAULT),
@@ -603,6 +603,7 @@ pub fn load(path: PathBuf) {
         neural_defaults(&mut opts, keys.neural());
         scaled_defaults(&mut opts, IMAGE_QUALITY, keys.image_quality());
         scaled_defaults(&mut opts, LATENCY, keys.latency());
+        scaled_defaults(&mut opts, GENERATION, keys.generation());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -1676,6 +1677,37 @@ mod tests {
             let rows = shown_for(&all);
             let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
             assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
+        }
+    }
+
+    #[test]
+    fn generation_uses_the_desktop_pair_until_overridden_or_reset() {
+        for extras in 0..=5 {
+            for provider in 0..=3 {
+                let mut all = opts("frame_generation = off\nframe_generator = auto\n");
+                scaled_defaults(&mut all, GENERATION, [extras, provider]);
+                for (key, value) in [("frame_generation", extras), ("frame_generator", provider)] {
+                    let o = opt(&mut all, key);
+                    let profile = o.def.choices.iter().find(|c| c.value == f64::from(value)).unwrap();
+                    assert_eq!(o.usual(), profile.text);
+                    assert_eq!(o.value(), Some(0.0));
+                    o.env = Some(1.0);
+                    assert_eq!(o.value(), Some(1.0));
+                    o.env = None;
+                    o.pick = named(key, "default").unwrap();
+                    assert_eq!(o.value(), Some(profile.value));
+                }
+                let mut report = crate::session::Settings::default();
+                desktop_report(&mut report, &all);
+                assert_eq!(report.desktop.len(), 2);
+            }
+        }
+        for bad in [UNSET, 6, 100] {
+            let mut all = opts("");
+            scaled_defaults(&mut all, GENERATION, [bad, bad]);
+            for (key, _) in GENERATION {
+                assert_eq!(opt(&mut all, key).value(), None);
+            }
         }
     }
 

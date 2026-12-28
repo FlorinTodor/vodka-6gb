@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -579,7 +580,7 @@ fn item(o: &settings::Shown) -> Item {
     } else if o.def.choices.len() > def.choices.len() && o.def.key != "upscaler" {
         order.sort_by(|&a, &b| o.def.choices[a - 1].value.total_cmp(&o.def.choices[b - 1].value));
     }
-    if matches!(o.def.key, "frame_generator" | "controller_light_bar_color" | "controller_light_bar_jason" | "controller_light_bar_lucia") {
+    if matches!(o.def.key, "controller_light_bar_color" | "controller_light_bar_jason" | "controller_light_bar_lucia") {
         order.insert(0, 0);
     }
     row.style.order = order;

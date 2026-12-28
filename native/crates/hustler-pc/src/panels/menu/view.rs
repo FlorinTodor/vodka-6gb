@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -68,6 +69,18 @@ impl Visual {
 }
 
 impl Item {
+    // Zero in a row means Reset to the launch profile. The provider
+    // stepper is ordered Auto, DLSS, FSR, XeSS. The rate starts at Off (1).
+    fn generation_value(&self, at: usize) -> u32 {
+        if self.key == GENERATOR && !self.style.order.is_empty() {
+            self.style.index(at) as u32
+        } else if at == 0 {
+            self.style.default.unwrap_or(0) as u32
+        } else {
+            at as u32
+        }
+    }
+
     fn control(&self, listening: bool, armed: bool, layout: &remap::Layout, look: PadLook, generation: &MenuState) -> Control {
         let choice = |value, index: usize, count: usize| match self.style.kind {
             Some(Kind::Switch) => Control::Switch(index != 0),
@@ -85,7 +98,7 @@ impl Item {
                     return Control::Switch(actual == on);
                 }
                 let mut value = of.get(actual).cloned().unwrap_or_default();
-                if self.key == "frame_generator" && *at == 0 {
+                if self.key == GENERATOR && self.generation_value(*at) == 0 {
                     value = generation::auto_label(&generation.live);
                 }
                 if self.style.order.is_empty() {
@@ -187,7 +200,7 @@ impl Item {
             Is::Key(_) | Is::Control { .. } => self.style.control.map(controls::default_text).unwrap_or_default(),
             Is::One { .. } if self.key == "WalkScale" => "30%".into(),
             Is::One { .. } if matches!(self.key, "panel_opacity" | "menu_opacity") => "Overlay opacity".into(),
-            Is::One { .. } if self.key == GENERATOR => generation::auto_label(&state.live),
+            Is::One { .. } if self.key == GENERATOR && self.generation_value(0) == 0 => generation::auto_label(&state.live),
             Is::One { of, .. } | Is::Custom { of, .. } => of.get(self.style.default.unwrap_or(0)).cloned().unwrap_or_else(|| "Game".into()),
         };
         info.reset = changed || matches!(self.is, Is::One { at: 1.., .. } if self.key != "WalkScale");
@@ -228,7 +241,7 @@ impl Menu {
                 .then(framegen::generation).flatten()
         }).unwrap_or_default();
         let preview = |key| page.items.iter().find(|item| item.key == key).and_then(|item| match item.is {
-            Is::One { at, .. } => Some(at as u32),
+            Is::One { at, .. } => Some(item.generation_value(at)),
             _ => None,
         });
         let choice = Choice {
@@ -969,6 +982,43 @@ mod tests {
         m.act(Do::Down, now);
         assert_eq!(m.act(Do::Enter, now), []);
         assert_eq!(m.act(Do::Enter, now), [Act::Told("reset_pad")]);
+    }
+
+    #[test]
+    fn generation_previews_show_inherited_rates_and_keep_auto_separate_from_reset() {
+        let inherited = |key: &str, usual: &str| {
+            let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            item(&settings::Shown { def, usual: usual.into(), pick: None, started: None, custom: None, fixed: None })
+        };
+        for (rate, count) in [("off", 1), ("2x", 2), ("4x", 4), ("5x", 5), ("6x", 6)] {
+            let row = inherited(MULTIPLIER, rate);
+            assert_eq!(row.generation_value(0), count);
+            assert_eq!(row.generation_value(1), 1);
+            let pages = arrange(vec![row, inherited(GENERATOR, "fsr")], vec![], None, false);
+            assert_eq!(pages.iter().flat_map(|p| &p.items).any(|i| i.key == GENERATOR), count > 1);
+        }
+        let now = Instant::now();
+        for (provider, code) in [("auto", 0), ("dlss", 1), ("fsr", 2), ("xess", 3)] {
+            let row = inherited(GENERATOR, provider);
+            assert_eq!(row.generation_value(0), code);
+            assert_eq!(row.style.order.len(), 4);
+            for (i, &at) in row.style.order.iter().enumerate() {
+                assert_eq!(row.generation_value(at), i as u32);
+                let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == GENERATOR).unwrap();
+                assert_eq!(def.choices[at - 1].value, i as f64);
+            }
+            let mut m = Menu::new(vec![Leaf { name: "Graphics", items: vec![row] }]);
+            let label = Backend::from_setting(f64::from(code)).map_or_else(
+                || generation::auto_label(&Default::default()), |v| v.name().to_string(),
+            );
+            m.generation = Some(MenuState::default());
+            assert!(m.build(None).info.facts.contains(&("Default".into(), label)));
+            if code != 0 {
+                for _ in 0..code { m.act(Do::Left, now); }
+                assert_eq!(m.settle(), Some(Act::Set { key: GENERATOR, to: 4 }));
+                assert_eq!(m.resetting(), Some(Act::Set { key: GENERATOR, to: 0 }));
+            }
+        }
     }
 
     #[test]

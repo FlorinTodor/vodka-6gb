@@ -71,6 +71,13 @@ window, `texture_detail`, `first_person` (F7), the people and cars in the street
 for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
 (see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. HDR10 needs a compatible display with Windows HDR enabled.
 
+**Play native** reads **Frame generation** and **Frame generation type** from the active desktop profile at launch.
+In **F10 > Graphics > Smoothness and response**, select Off to stop generation or Auto to let Native choose the
+provider. Both choices override desktop preferences. Reset either row to inherit that preference again.
+In Native's settings.ini, use frame_generator = auto for Auto and default to inherit the desktop choice.
+The type row appears when generation is enabled. Restart to switch between XeSS and Streamline.
+Saved 5x and 6x requests still require compatible DLSS hardware and runtime support.
+
 In **F10 > Graphics > Smoothness and response**, you can save NVIDIA Reflex (Off, On or Boost) and AMD Anti-Lag 2
 (Off or On) even when the current GPU cannot run them. With **Play native**, Reset restores the choice from the desktop profile used at launch.
 A saved Native choice takes priority. With no saved choice, Reflex defaults to On and Anti-Lag 2 to Off.

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
@@ -207,7 +208,7 @@ impl Target {
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("Auto: DLSS, FSR, then XeSS"),
+            Target::FrameGenerator => Some("auto"),
             Target::TextureDetail => Some("full"),
             Target::TextureSharpness => Some("sharp"),
             Target::TextureBias => Some("off"),
@@ -959,7 +960,8 @@ pub const SETTINGS: &[Setting] = &[
         label: "Frame generator",
         about: "FSR shows 2x. XeSS shows up to 4x on supported cards. Restart to switch between the Streamline and XeSS swap chains.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        // Keep the existing provider indices. Auto overrides a desktop provider.
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("auto", 0.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },

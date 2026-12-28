@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
@@ -152,7 +153,9 @@ pub(crate) const IMAGE_QUALITY: [(&str, u8); 5] = [
 ];
 const WITH_IMAGE_QUALITY: usize = WITH_NEURAL + IMAGE_QUALITY.len();
 pub(crate) const LATENCY: [(&str, u8); 2] = [("reflex", 1), ("anti_lag", 1)];
-const SIZE: usize = WITH_IMAGE_QUALITY + LATENCY.len();
+const WITH_LATENCY: usize = WITH_IMAGE_QUALITY + LATENCY.len();
+pub(crate) const GENERATION: [(&str, u8); 2] = [("frame_generation", 1), ("frame_generator", 1)];
+const SIZE: usize = WITH_LATENCY + GENERATION.len();
 
 pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
     // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
@@ -216,6 +219,7 @@ pub(crate) struct Defaults {
     pub(crate) neural: [u8; NEURAL.len()],
     pub(crate) image_quality: [u8; IMAGE_QUALITY.len()],
     pub(crate) latency: [u8; LATENCY.len()],
+    pub(crate) generation: [u8; GENERATION.len()],
 }
 
 impl Default for Defaults {
@@ -242,6 +246,7 @@ impl Default for Defaults {
             neural: [UNSET; NEURAL.len()],
             image_quality: [UNSET; IMAGE_QUALITY.len()],
             latency: [UNSET; LATENCY.len()],
+            generation: [UNSET; GENERATION.len()],
         }
     }
 }
@@ -316,6 +321,7 @@ impl Channel {
             neural,
             image_quality,
             latency,
+            generation,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -366,7 +372,10 @@ impl Channel {
                 for (byte, value) in bytes[WITH_NEURAL..WITH_IMAGE_QUALITY].iter().zip(image_quality) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
-                for (byte, value) in bytes[WITH_IMAGE_QUALITY..].iter().zip(latency) {
+                for (byte, value) in bytes[WITH_IMAGE_QUALITY..WITH_LATENCY].iter().zip(latency) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_LATENCY..].iter().zip(generation) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -466,8 +475,14 @@ impl Channel {
         }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
-    pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
+    pub(crate) fn generation(&self) -> [u8; GENERATION.len()] {
         self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_LATENCY + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; GENERATION.len()])
+    }
+
+    pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
+        self.with_bytes::<WITH_LATENCY, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_IMAGE_QUALITY + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; LATENCY.len()])
     }
@@ -581,7 +596,27 @@ mod tests {
         }).unwrap();
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.latency(), [UNSET; LATENCY.len()]);
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
         assert_eq!(game.image_quality(), [UNSET, UNSET, UNSET, UNSET, 1]);
+    }
+
+    #[test]
+    fn older_desktop_mapping_has_no_generation_choices_and_keeps_latency() {
+        let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+        let name = HSTRING::from(format!(r"Local\VodkaNativeKeys-v1-{id}"));
+        // SAFETY: the name lives through creation. The channel owns the new mapping.
+        let desktop = unsafe {
+            let raw = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, WITH_LATENCY as u32, &name,
+            ).unwrap();
+            Channel(OwnedHandle::from_raw_handle(raw.0))
+        };
+        desktop.with_bytes::<WITH_LATENCY, _>(|bytes| {
+            bytes[WITH_LATENCY - 1].store(2, Ordering::Release);
+        }).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
+        assert_eq!(game.latency(), [UNSET, 1]);
     }
 
     #[test]
@@ -610,6 +645,7 @@ mod tests {
             neural: [1, 25, 3, 0, 40, 75, 100, 101, 0, UNSET],
             image_quality: [2, 67, 0, 2, 1],
             latency: [2, 0],
+            generation: [5, 1],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -637,6 +673,7 @@ mod tests {
             assert_eq!(game.neural(), defaults.neural);
             assert_eq!(game.image_quality(), defaults.image_quality);
             assert_eq!(game.latency(), defaults.latency);
+            assert_eq!(game.generation(), defaults.generation);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -660,6 +697,7 @@ mod tests {
         assert_eq!(game.neural(), [UNSET; NEURAL.len()]);
         assert_eq!(game.image_quality(), [UNSET; IMAGE_QUALITY.len()]);
         assert_eq!(game.latency(), [UNSET; LATENCY.len()]);
+        assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
@@ -22,7 +23,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -182,6 +183,29 @@ fn emit_native(app: &AppHandle, status: &Status) {
     let _ = app.emit("process-status", payload);
 }
 
+// The desktop catalog may be older than Native's. Preserve 5x and 6x
+// requests from newer profiles without enabling them for Normal. As in the
+// Native INI, bare numbers count extra frames, not the final multiplier.
+fn generation_default(key: &str, text: &str) -> u8 {
+    let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else { return UNSET };
+    settings::entries(text).filter(|&(name, _)| name == key).filter_map(|(_, raw)| {
+        if def.is_default_value(raw) {
+            return Some(UNSET);
+        }
+        if let Some(i) = def.choice_index(raw) {
+            return Some(def.choices[i].value as u8);
+        }
+        if key == "frame_generator" {
+            return (raw.eq_ignore_ascii_case("auto") || raw.parse::<f64>().ok() == Some(0.0)).then_some(0);
+        }
+        ["5x", "6x"].iter().enumerate().find_map(|(i, label)| {
+            let extra = 4 + i as u8;
+            (raw.eq_ignore_ascii_case(label)
+                || raw.parse::<f64>().is_ok_and(|v| (v - f64::from(extra)).abs() < 1e-4)).then_some(extra)
+        })
+    }).last().unwrap_or(UNSET)
+}
+
 // The active profile is already saved under the settings gate. Read only
 // its title settings, never inactive profiles, arbitrary variables or an
 // alternative native data directory. No file is created for missing settings.
@@ -189,9 +213,10 @@ fn profile_defaults(data: &Path) -> Defaults {
     if !data.is_absolute() {
         return Defaults::default();
     }
-    let Ok(values) = settings::load(data) else {
+    let Ok(text) = settings::read_optional(&settings::path(data)) else {
         return Defaults::default();
     };
+    let values = settings::parse(&text);
     let choice = |key: &str, inherit: bool, unit: f64| {
         let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
         let value = values
@@ -220,6 +245,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        generation: GENERATION.map(|(key, _)| generation_default(key, &text)),
         latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         image_quality: IMAGE_QUALITY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         neural: NEURAL.map(|(key, unit)| {
@@ -424,6 +450,37 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn generation_follows_the_last_valid_active_profile_choices() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; GENERATION.len()];
+        assert_eq!(profile_defaults(dir).generation, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (rate, extra) in [("off", 0), ("2x", 1), ("3x", 2), ("4x", 3), ("5x", 4), ("6X", 5)] {
+            for (provider, code) in [("auto", 0), ("dlss", 1), ("fsr", 2), ("XeSS", 3)] {
+                let text = format!("\u{feff}frame_generation = {rate} ; old\nframe_generator = {provider} # saved\n");
+                std::fs::write(&path, &text).unwrap();
+                assert_eq!(profile_defaults(dir).generation, [extra, code], "{text}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+        for (text, expected) in [
+            ("frame_generation = 5x\nframe_generation = 7x\nframe_generator = invalid", [4, UNSET]),
+            ("frame_generation = 2x\nframe_generation = 6x", [5, UNSET]),
+            ("frame_generation = 5x\nframe_generation = off", [0, UNSET]),
+            ("frame_generation = 4.0\nframe_generator = 3", [4, 3]),
+            ("frame_generation = 5\nframe_generator = 0", [5, 0]),
+            ("frame_generation = 6\nframe_generator = 5", empty),
+            ("frame_generation = 6x\nframe_generation = default\nframe_generator = fsr\nframe_generator = default", empty),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(profile_defaults(dir).generation, expected, "{text}");
+        }
     }
 
     #[test]

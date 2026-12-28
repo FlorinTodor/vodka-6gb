@@ -6,6 +6,7 @@
 - **Native, F10 as in the normal renderer:** the same seven tabs, key bindings, controller buttons and mouse control. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
 - **Native, settings that now work:** all Neural Rendering, HDR and DualSense options, Frame Warp and smooth lamp shadows without a restart, DLSS and Ray Reconstruction presets, first-person view in vehicles, and the choices you made in the launcher. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
 - **Native, frame generation and latency:** 5x and 6x where the graphics card reports them, generation pauses on pictures it cannot use, and several fixes for Reflex and XeLL. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
+- **Native, faster with DLSS:** it now picks the DLSS model that fits the quality mode, as the normal renderer does. In our 4K city flight with DLSS Quality on an RTX 4070 SUPER that gave 37 instead of 34 FPS and about 0.35 GB less video memory. That is as fast as the normal renderer there, with about 0.5 GB more video memory. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
 - **Native, raw reflections** for Ray Reconstruction, as an option. By **Ibn_razzi**, from **Beer** by **Foxhound** and the port by **tomk134** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
 - **The first start of native prepares its shaders again**, which takes several minutes.
 

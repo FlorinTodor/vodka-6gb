@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! The files of others that the port needs, fetched from those who make them (`MAKE.cmd`): Microsoft's Direct3D runtime,
 //! NVIDIA's DLSS and Streamline, AMD FSR and Intel XeSS. None of them comes with the port. Only the packages below are fetched, over https and from these
@@ -106,9 +107,9 @@ fn package(name: &str) -> Result<&'static Package> {
 
 fn sha256(data: &[u8]) -> String {
     let mut out = [0u8; 32];
-    // (Lengths of 32 bits: no file here is near that.)
+    let Ok(len) = u32::try_from(data.len()) else { return String::new() };
     // SAFETY: the input and the output are as long as said; the handle is one of Windows' own that needs no opening.
-    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
+    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), len, out.as_mut_ptr(), 32) };
     if status != 0 {
         return String::new();
     }
@@ -118,10 +119,54 @@ fn sha256(data: &[u8]) -> String {
 /// Whether all of package `name` is below `bin`. The Direct3D runtime has to be the very one: `larp.exe` says which it wants, and Windows
 /// starts no other. Require the reviewed versions for the optional runtime files too.
 pub fn there(bin: &Path, name: &str) -> Result<bool> {
-    Ok(package(name)?.files.iter().all(|w| match std::fs::read(bin.join(w.1)) {
-        Ok(data) => sha256(&data) == w.2,
-        Err(_) => w.is_text(),
+    // The optional helpers are installed by scripts/get-runtimes.ps1. Do
+    // not implicitly download, copy or load one just because it is present.
+    let files: &[Wanted] = match name {
+        "mfg" => &[
+            Wanted("", "mfg/MFGUnlocker.dll", "9e2173a119684b0352f3390cd762905239ffcc23ad52b1011949700c5d1e8fa7"),
+        ],
+        "dlss-int8" => &[
+            Wanted("", "dlss-int8/dlssg_sm86.dll", "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"),
+            Wanted("", "dlss-int8/dlssg_sm86/backend/sm86_backend.dll", "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"),
+            Wanted("", "dlss-int8/dlssg_sm86/kernels/fg_kernels.dll", "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"),
+            Wanted("", "dlss-int8/dlssg_sm86/runtime/nvngx_dlssg.dll", "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72"),
+            Wanted("", "dlss-int8/dlssg_sm86/sr/nvngx_dlss.dll", "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2"),
+            Wanted("", "dlss-int8/dlssg_sm86/sr/sr_kernels.dll", "da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c"),
+            Wanted("", "dlss-int8/dlssg_sm86/rr/nvngx_dlssd.dll", "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf"),
+            Wanted("", "dlss-int8/dlssg_sm86/rr/rr_kernels.dll", "66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a"),
+            Wanted("", "dlss-int8/THIRD_PARTY_NOTICES.txt", "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"),
+        ],
+        _ => package(name)?.files,
+    };
+    Ok(files.iter().all(|w| {
+        let Ok(file) = std::fs::File::open(bin.join(w.1)) else {
+            return name != "dlss-int8" && w.is_text();
+        };
+        verified(file, w.2)
     }))
+}
+
+// The largest pinned runtime file is under 80 MiB. Limit both the initial
+// allocation and the read in case an installed file grows during validation.
+const MAX_RUNTIME_BYTES: u64 = 128 << 20;
+
+fn verified(file: std::fs::File, expected: &str) -> bool {
+    use std::io::Read;
+    let Ok(info) = file.metadata() else { return false };
+    if !info.is_file() || !runtime_size(info.len()) {
+        return false;
+    }
+    let mut data = Vec::new();
+    if data.try_reserve_exact(info.len() as usize + 1).is_err() {
+        return false;
+    }
+    file.take(info.len() + 1).read_to_end(&mut data).is_ok()
+        && data.len() as u64 == info.len()
+        && sha256(&data) == expected
+}
+
+fn runtime_size(len: u64) -> bool {
+    (1..=MAX_RUNTIME_BYTES).contains(&len)
 }
 
 // Optional local installs only. The unsigned compatibility model must never
@@ -402,6 +447,16 @@ mod tests {
             assert_eq!(std::fs::read(bin.join(relative)).unwrap(), relative.as_bytes());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_files_are_bounded_before_reading_or_hashing() {
+        assert!(!runtime_size(0));
+        assert!(runtime_size(1));
+        assert!(runtime_size(MAX_RUNTIME_BYTES));
+        assert!(!runtime_size(MAX_RUNTIME_BYTES + 1));
+        assert!(!runtime_size(u64::from(u32::MAX) + 1));
+        assert!(!runtime_size(u64::MAX));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Verify explicit key binding selection.
 // VODKA Continued, 2026-12-27. Check log isolation when process IDs repeat.
@@ -701,6 +702,7 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
                 cmd
             },
             Some((name.clone(), log)),
+            || Ok(()),
         );
         assert_eq!(calls, actions.len());
         assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
@@ -895,4 +897,89 @@ fn optional_upscalers_are_enabled_only_for_staged_packages() {
             assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
         }
     }
+}
+
+#[test]
+fn explicitly_selected_helpers_do_not_mix_or_reach_preparation() {
+    let dir = Folder::new("generation-helper");
+    for bad in [
+        &["--mfg", "--dlss-int8", "m-int8"][..],
+        &["--mfg", "--dlss-int8-fg"], &["--no-nvidia", "--mfg"], &["--hosted", "--mfg"],
+        &["--dlss-int8-fg"], &["--dlss-int8", "bad"], &["--dlss-int8", "off"],
+        &["--dlss-int8", "auto-precision", "--hosted"], &["--mfg", "--mfg"],
+    ] {
+        assert!(dir.session("play", bad).is_err(), "{bad:?}");
+    }
+    assert!(dir.session("prepare", &["--mfg"]).is_err());
+    let has = |cmd: &Command, key: &str| cmd.get_envs().find(|(k, _)| k == &key).and_then(|(_, v)| v).map(OsStr::to_owned);
+    for action in ["plan", "play"] {
+        for mode in ["auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf"] {
+            for fg in [false, true] {
+                let mut args = vec!["--nvidia", "--dlss-int8", mode];
+                if fg { args.insert(0, "--dlss-int8-fg"); }
+                let session = dir.session(action, &args).unwrap();
+                let cmd = session.runtime(&dir.0, false);
+                assert_eq!(has(&cmd, "LARP_MFG_UNLOCKER"), None);
+                assert_eq!(has(&cmd, "LARP_DLSS_INT8"), Some(mode.into()));
+                assert_eq!(has(&cmd, "LARP_DLSS_INT8_DIR"), Some(session.sdk().join("dlss-int8").into_os_string()));
+                assert_eq!(has(&cmd, "LARP_DLSS_INT8_FG"), Some(if fg { "1" } else { "0" }.into()));
+                assert_eq!(has(&session.runtime(&dir.0, true), "LARP_DLSS_INT8"), None);
+            }
+        }
+        let mfg = dir.session(action, &["--nvidia", "--mfg"]).unwrap();
+        assert_eq!(has(&mfg.runtime(&dir.0, false), "LARP_MFG_UNLOCKER"), Some(mfg.sdk().join("mfg").join("MFGUnlocker.dll").into_os_string()));
+        assert_eq!(has(&mfg.runtime(&dir.0, false), "LARP_DLSS_INT8"), None);
+        assert_eq!(has(&mfg.runtime(&dir.0, true), "LARP_MFG_UNLOCKER"), None);
+    }
+}
+
+#[test]
+fn helper_plan_checks_the_nvidia_choice_without_fetching_or_preparing() {
+    let dir = Folder::new("helper-plan");
+    for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
+        fs::write(dir.0.join(file), []).unwrap();
+    }
+    for args in [vec!["--mfg"], vec!["--dlss-int8", "auto-precision", "--dlss-int8-fg"]] {
+        let plan = dir.session("plan", &args).unwrap();
+        let root = plan.root.clone();
+        assert!(plan.execute().unwrap_err().to_string().contains("--nvidia"));
+        let mut enabled = args;
+        enabled.push("--nvidia");
+        dir.session("plan", &enabled).unwrap().execute().unwrap();
+        assert!(!root.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn changed_helper_stops_a_supervised_replacement_before_spawn() {
+    let dir = Folder::new("helper-restart");
+    let package = dir.0.join("helper.dll");
+    fs::write(&package, b"verified").unwrap();
+    let (name, log) = play_log(&dir.0).unwrap();
+    let mut checks = 0;
+    let err = play(
+        |args| {
+            if args.is_some() {
+                fs::write(&package, b"replaced").unwrap();
+            }
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            cmd.args(["--exact", "tests::restart_child", "--nocapture"])
+                .env("TEST_RESTART_ACTION", if args.is_some() { "ok" } else { "again" });
+            cmd
+        },
+        Some((name.clone(), log)),
+        || {
+            checks += 1;
+            if fs::read(&package)? != b"verified" {
+                return Err(io::Error::other("changed helper"));
+            }
+            Ok(())
+        },
+    ).unwrap_err();
+    assert_eq!(checks, 2);
+    assert_eq!(err.to_string(), "changed helper");
+    let contents = fs::read_to_string(dir.0.join(name)).unwrap();
+    assert!(contents.contains("test game again"));
+    assert!(!contents.contains("test game ok"));
 }

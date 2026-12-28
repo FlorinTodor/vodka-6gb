@@ -353,7 +353,14 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
         .into_iter()
         .filter_map(|path| {
             let mut meta: Metadata = read_json(&path.join("vodka.json"))?;
-            let saved = report::<Report>(&path);
+            // VIrage replaces run.json while it flies, and Windows refuses that while the file is
+            // open here: the run would end with "Access is denied". Its results wait for its end.
+            let running = active && meta.status == "running";
+            let saved = if running {
+                None
+            } else {
+                report::<Report>(&path)
+            };
             if !active && meta.status == "running" {
                 meta.status = "interrupted".to_owned();
             }
@@ -377,7 +384,7 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
                 track_hash,
                 summary,
                 passes,
-                vram: vram(&path),
+                vram: if running { None } else { vram(&path) },
             })
         })
         .collect();
@@ -1088,6 +1095,56 @@ mod tests {
                 .contains("runner-errors.log")
         );
         assert!(report::<Outcome>(&base.path().join("benchmarks/run-0")).is_none());
+    }
+
+    #[test]
+    fn results_of_a_running_benchmark_are_not_read_until_it_ends() {
+        let base = tempfile::tempdir().unwrap();
+        let control = Control::default();
+        for (id, status) in [("run-1", "complete"), ("run-2", "running")] {
+            let dir = base.path().join("benchmarks").join(id);
+            fs::create_dir_all(dir.join("result")).unwrap();
+            let meta = Metadata {
+                batch: "test".into(),
+                variant: 0,
+                repeat: 1,
+                warmup: false,
+                warmed: false,
+                started: 1,
+                duration: None,
+                track: "jason-house".into(),
+                status: status.into(),
+                message: None,
+                settings: Values::new(),
+                vodka: "test".into(),
+                virage: VERSION.into(),
+                adapter: None,
+            };
+            write_metadata(&dir, &meta).unwrap();
+            fs::write(
+                dir.join("result/run.json"),
+                r#"{"track":{"sha256":"a"},"passes":[{"name":"p","summary":null}]}"#,
+            )
+            .unwrap();
+        }
+        let passes = |active: bool| -> Vec<_> {
+            control.active.store(active, Ordering::Release);
+            overview(base.path(), &control, base.path())
+                .runs
+                .into_iter()
+                .map(|run| (run.id, run.meta.status, run.passes.len()))
+                .collect()
+        };
+        let run = |id: &str, status: &str, passes| (id.to_owned(), status.to_owned(), passes);
+        // Finished runs keep their results on the page while another one flies.
+        assert_eq!(
+            passes(true),
+            [run("run-2", "running", 0), run("run-1", "complete", 1)]
+        );
+        assert_eq!(
+            passes(false),
+            [run("run-2", "interrupted", 1), run("run-1", "complete", 1)]
+        );
     }
 
     #[cfg(windows)]

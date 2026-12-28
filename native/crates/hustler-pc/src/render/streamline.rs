@@ -434,6 +434,17 @@ impl Given {
         self.resize == Resize::HoldOff
     }
 
+    fn release_token<T>(&self, number: u64, existing: Option<T>, get: impl FnOnce(u64) -> Option<T>) -> Option<T> {
+        if !self.tags || self.hold_off() {
+            return None;
+        }
+        if number == 0 {
+            get(super::reflex::cleanup_number())
+        } else {
+            existing
+        }
+    }
+
     fn finish_present(&mut self, succeeded: bool) {
         if succeeded && self.hold_off() {
             self.resize = Resize::Stable;
@@ -524,20 +535,25 @@ fn reported(code: i32, said: u32) -> u32 {
 /// chosen; before the host device is made. Fails soft: what is not there is
 /// logged and left off.
 pub(crate) fn init(card: LUID) {
-    // A XeSS startup needs native objects throughout, even with the NVIDIA package installed.
-    if super::framegen::intel_requested() {
+    let intel = super::framegen::intel_requested();
+    if intel {
         INTEL_AT_START.store(true, Relaxed);
-        let _ = MISSING.set("XeSS owns presentation".into());
-        return;
+        if !super::reflex::with_xefg() {
+            let _ = MISSING.set("XeSS owns presentation".into());
+            return;
+        }
+        // Keep the native queue and swap chain for XeSS. device_made
+        // already supports Reflex without DLSS-G or any proxy objects.
+        let _ = NO_FRAMES.set("XeSS owns presentation".into());
     }
     if !wanted() {
         let _ = MISSING.set("not asked for".into());
         return;
     }
-    if !helper() {
+    if !intel && !helper() {
         chosen_runtime();
     }
-    if let Err(why) = load_and_init(card) {
+    if let Err(why) = load_and_init(card, intel) {
         tracing::warn!(folder = %folder().display(), "Streamline: {why}; no frame generation and no Reflex");
         let _ = MISSING.set(why);
     }
@@ -671,7 +687,16 @@ fn library(path: &Path) -> bool {
     there
 }
 
-fn load_and_init(luid: LUID) -> Result<(), String> {
+fn requested_features(reflex_only: bool) -> (&'static [u32], u64) {
+    let flags = abi::DISABLE_CL_STATE_TRACKING | abi::DISABLE_DEBUG_TEXT | abi::USE_MANUAL_HOOKING;
+    if reflex_only {
+        (&[abi::FEATURE_REFLEX, abi::FEATURE_PCL], flags)
+    } else {
+        (&[abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL], flags | abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING)
+    }
+}
+
+fn load_and_init(luid: LUID, reflex_only: bool) -> Result<(), String> {
     let dir = folder();
     let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -692,7 +717,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
     let paths = [dir_wide.as_ptr(), dlss_wide.as_ptr()];
     let log_dir = std::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
     let log_wide = log_dir.as_deref().map(wide);
-    let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL];
+    let (features, flags) = requested_features(reflex_only);
     let preferences = abi::Preferences {
         base: abi::BaseStructure::new(abi::PREFERENCES, 1),
         show_console: false,
@@ -704,11 +729,7 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
         // No downloads: only what is in the folder runs.
-        flags: abi::DISABLE_CL_STATE_TRACKING
-            | abi::DISABLE_DEBUG_TEXT
-            | abi::USE_MANUAL_HOOKING
-            | abi::USE_DXGI_FACTORY_PROXY
-            | abi::USE_FRAME_BASED_RESOURCE_TAGGING,
+        flags,
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -747,7 +768,9 @@ fn load_and_init(luid: LUID) -> Result<(), String> {
         }
     };
     let reflex = supported(abi::FEATURE_REFLEX, "Reflex");
-    if let Some(why) = frames_refused(reflex, supported(abi::FEATURE_DLSS_G, "DLSS frame generation"))? {
+    if reflex_only {
+        reflex?;
+    } else if let Some(why) = frames_refused(reflex, supported(abi::FEATURE_DLSS_G, "DLSS frame generation"))? {
         tracing::warn!("Streamline: {why}; no frame generation, Reflex stays");
         let _ = NO_FRAMES.set(why);
     }
@@ -919,6 +942,9 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     };
     let loaded_features = [(abi::FEATURE_DLSS_G, "DLSS frame generation"), (abi::FEATURE_REFLEX, "Reflex")];
     for (feature, name) in loaded_features {
+        if feature == abi::FEATURE_DLSS_G && functions.dlssg.is_none() {
+            continue;
+        }
         let mut version = abi::FeatureVersion {
             base: abi::BaseStructure::new(abi::FEATURE_VERSION, 1),
             version_sl: abi::Version::default(),
@@ -1289,14 +1315,14 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         return false;
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.dlssg)) else { return false };
-    let token = (number != 0).then(|| token(number)).flatten();
+    let frame_token = (number != 0).then(|| token(number)).flatten();
     let mut given = given();
     if given.hold_off() {
         return false;
     }
     // A missing token prevents tagging. Off takes only the viewport and
     // must still be submitted, including retries after a refusal.
-    if token.is_none() {
+    if frame_token.is_none() && number != 0 {
         once!(warn, number, "Streamline: no frame token, requesting generation Off");
     }
     let viewport = abi::ViewportHandle::new(VIEWPORT);
@@ -1329,7 +1355,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
     }
     let mut said = 1;
     let mut low_memory = false;
-    let inputs = given.prepare(frame.zip(token), size, count, || {
+    let inputs = given.prepare(frame.zip(frame_token), size, count, || {
         let mut state = abi::DlssgState::default();
         // SAFETY: a structure to fill and complete options for this viewport.
         let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
@@ -1420,7 +1446,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         }
         None => false,
     };
-    if !tagged && given.tags && !size.contains(&0) && let Some(token) = token {
+    if !tagged && !size.contains(&0) && let Some(token) = given.release_token(number, frame_token, token) {
         // Release any previously tagged inputs, including a field whose submission failed.
         let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR, abi::BUFFER_BACKBUFFER, abi::BUFFER_DISTORTION]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::ONLY_VALID_NOW, abi::Extent::sized([0, 0])));
@@ -2076,6 +2102,17 @@ mod tests {
     }
 
     #[test]
+    fn xess_allows_only_reflex_and_markers_without_nvidia_proxies() {
+        let (features, flags) = requested_features(true);
+        assert_eq!(features, [abi::FEATURE_REFLEX, abi::FEATURE_PCL]);
+        assert_ne!(flags & abi::USE_MANUAL_HOOKING, 0);
+        assert_eq!(flags & (abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING), 0);
+        let (normal, normal_flags) = requested_features(false);
+        assert_eq!(normal, [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL]);
+        assert_eq!(normal_flags, flags | abi::USE_DXGI_FACTORY_PROXY | abi::USE_FRAME_BASED_RESOURCE_TAGGING);
+    }
+
+    #[test]
     fn reflex_outlives_a_refusal_of_frame_generation() {
         let refused = || Err("refused".to_owned());
         assert_eq!(frames_refused(Ok(()), refused()), Ok(Some("refused".to_owned())));
@@ -2171,6 +2208,26 @@ mod tests {
         g.finish_present(true);
         assert!(!g.hold_off());
         assert!(g.needs(2));
+    }
+
+    #[test]
+    fn pending_tags_can_be_cleared_after_resize_without_reactivating_reflex() {
+        let mut g = Given::OFF;
+        assert_eq!(g.release_token(0, None, Some), None);
+        assert!(g.accepted(1, 1, abi::RESULT_OK));
+        g.tags = true;
+        g.before_resize();
+        assert!(g.resized(abi::RESULT_OK));
+        assert_eq!(g.release_token(0, None, Some), None);
+        g.finish_present(true);
+        assert!(!g.on());
+        let first = g.release_token(0, None, Some).unwrap();
+        let retry = g.release_token(0, None, Some).unwrap();
+        assert!(retry > first && first != 0);
+        assert_eq!(g.release_token(4, Some(4), |_| panic!("replaced existing token")), Some(4));
+        assert_eq!(g.release_token(5, None, |_| panic!("retried a missing input token")), None::<u64>);
+        g.tags = false;
+        assert_eq!(g.release_token(0, None, Some), None);
     }
 
     #[test]

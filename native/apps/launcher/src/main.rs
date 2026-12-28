@@ -932,6 +932,9 @@ impl Session {
             // Hosted play already has the launcher's environment. For SR
             // "default" means Auto. Only RR uses that word to ask NVIDIA.
             if !self.hosted && !check && self.action != Action::Prepare {
+                if env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|value| value == "1") {
+                    cmd.env("LARP_REFLEX_WITH_XEFG", "1");
+                }
                 if let Some(preset @ ("J" | "K" | "L" | "M")) = self.dlss_preset.as_deref() {
                     cmd.env("LARP_DLSS_PRESET", preset);
                 }

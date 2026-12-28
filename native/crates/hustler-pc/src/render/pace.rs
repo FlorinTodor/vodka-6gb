@@ -128,7 +128,7 @@ impl Pace {
             }
             held = pacer.arrived(now, every.as_micros() as u32).unwrap_or_default();
         }
-        let slept = left.max(held).min(limit).saturating_sub(now.elapsed());
+        let slept = remaining(event, left.max(held).min(limit), || now.elapsed(), super::reflex::before_pace);
         sleep(slept);
         if let Some((_, pacer)) = even.as_deref_mut() {
             pacer.released(Instant::now());
@@ -164,6 +164,15 @@ impl Pace {
     }
 }
 
+fn remaining(event: u32, target: Duration, elapsed: impl Fn() -> Duration, before_pace: impl FnOnce()) -> Duration {
+    let left = target.saturating_sub(elapsed());
+    if event == FRAME || left.is_zero() {
+        return left;
+    }
+    before_pace();
+    target.saturating_sub(elapsed())
+}
+
 fn sleep(time: Duration) {
     if time.is_zero() {
         return;
@@ -182,6 +191,17 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_submission_marker_cannot_extend_the_picture_deadline() {
+        for delay in [MS, 2 * MS, 3 * MS] {
+            let elapsed = std::cell::Cell::new(MS);
+            let wait = remaining(PICTURE, 3 * MS, || elapsed.get(), || elapsed.set(MS + delay));
+            assert_eq!(wait, (2 * MS).saturating_sub(delay));
+        }
+        assert_eq!(remaining(FRAME, 3 * MS, || MS, || panic!("frame origin")), 2 * MS);
+        assert_eq!(remaining(PICTURE, MS, || MS, || panic!("already due")), Duration::ZERO);
+    }
 
     #[test]
     fn advisor_sees_the_effective_interval_even_at_default_and_during_films() {

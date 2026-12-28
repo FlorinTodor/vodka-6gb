@@ -303,7 +303,7 @@ impl State {
         }
         chain.white = chain.colour.update(&chain.swap, window, format)?;
         let panes = (self.over)(size);
-        let number = reflex::present();
+        let number = reflex::prepare_present();
         let dlss = match generator {
             Some(Generator::Dlss(count)) if streamline::ready() && window::drawable(window) => count,
             _ => 0,
@@ -434,7 +434,7 @@ impl State {
             self.sheets.iter_mut().filter(|s| s.until == u64::MAX).for_each(|s| s.until = self.air.n);
             if generated.is_some() {
                 let first = Instant::now();
-                chain.present()?;
+                chain.present(number)?;
                 // Queue the real draw before sleeping. No other frame can be submitted
                 // on this thread in between, and a blocking flip consumes the wait.
                 let ms = inputs.as_ref().unwrap().said.frame_ms.clamp(1.0, 100.0);
@@ -459,7 +459,7 @@ impl State {
             intel.before_present()?;
         }
         super::antilag::end_of_frame();
-        let done = chain.present();
+        let done = chain.present(number);
         // A tagged field can be consumed by the proxy during Present, after
         // the drawing list's signal. Retire that flight behind both uses.
         let retired = if self.air.all[n].warp.is_some() && framegen::on() {
@@ -482,7 +482,6 @@ impl State {
         if sample {
             streamline::presented(done.is_ok());
         }
-        reflex::presented(number);
         retired?;
         done?;
         self.covered += u64::from(over.is_some());
@@ -969,10 +968,10 @@ impl Chain {
         self.tears && !window::larger_than_screen(self.size)
     }
 
-    fn present(&self) -> Result<(), String> {
+    fn present(&self, number: u64) -> Result<(), String> {
         let (interval, how) = presented(super::frames::refreshes(), || self.past_refresh());
         // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
-        unsafe { self.swap.Present(interval, how) }.ok().map_err(err("a present"))
+        reflex::present_call(number, || unsafe { self.swap.Present(interval, how) }).ok().map_err(err("a present"))
     }
 }
 

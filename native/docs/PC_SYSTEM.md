@@ -82,7 +82,12 @@ In **F10 > Graphics > Smoothness and response**, you can save NVIDIA Reflex (Off
 (Off or On) even when the current GPU cannot run them. With **Play native**, Reset restores the choice from the desktop profile used at launch.
 A saved Native choice takes priority. With no saved choice, Reflex defaults to On and Anti-Lag 2 to Off.
 The notice reports missing support, pending changes and mode refusals. DLSS frame generation requires at least
-Reflex On. Native pauses Reflex while XeSS owns presentation. Anti-Lag 2 pauses during frame generation.
+Reflex On. Native pauses Reflex while XeSS owns presentation, even if generation is temporarily Off.
+To opt in to running both pacers, set `LARP_REFLEX_WITH_XEFG=1` before starting the desktop or standalone
+launcher with NVIDIA support. Only the exact value `1` enables this override. XeSS keeps its swap chain
+and XeLL pacing. Streamline can supply Reflex and its markers without DLSS frame generation. The saved
+Reflex mode still applies, including Off. Remove the override and restart to restore the default pause.
+Anti-Lag 2 pauses during frame generation.
 Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`
 can lock the respective controls without overwriting the file.
 

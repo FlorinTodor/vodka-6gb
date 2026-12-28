@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Reflex opt-in and frame activation tracking (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Reflex: the driver holds the engine's update at the beginning of a frame until the card can take what it makes, so that the player's input is
@@ -5,10 +6,10 @@
 //! generation needs the same. (The way of larp-dilih 1.2.2: GPL-3.0.)
 //!
 //! The number is given at the engine's tick ([`tick`]), waits for the render thread when the frame heaps turn ([`built`]), joins a row when that
-//! thread begins the frame ([`posted`]), and the thread that feeds the queues takes the oldest ([`submits`]) for its present ([`present`]).
+//! thread begins the frame ([`posted`]), and the thread that feeds the queues takes the oldest ([`submits`]) for its present ([`present_call`]).
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use windows::Win32::System::Threading::GetCurrentThread;
@@ -24,29 +25,86 @@ const PRESENT: [u32; 2] = [4, 5];
 const POSTED: usize = 4;
 
 static LAST: AtomicU64 = AtomicU64::new(0);
-static TICK: AtomicU64 = AtomicU64::new(0);
-static FLIPPED: AtomicU64 = AtomicU64::new(0);
-static BUILT: AtomicU64 = AtomicU64::new(0);
 
 /// Frames, and whether a tick gave their number.
 #[derive(Default)]
 struct Row {
+    active: bool,
+    activation: u64,
+    tick: Option<u64>,
+    built: Option<u64>,
     posted: VecDeque<(u64, bool)>,
     current: Option<(u64, bool)>,
+    submitting: Option<std::thread::ThreadId>,
+    presenting: Option<(u64, bool)>,
 }
-static ROW: Mutex<Option<Row>> = Mutex::new(None);
+static ROW: LazyLock<Mutex<Row>> = LazyLock::new(|| Mutex::new(Row::default()));
+
+impl Row {
+    fn apply(&mut self, given: &AtomicU64, mode: u32, paused: bool, tell: impl FnOnce(u32) -> i32) {
+        let mode = if paused { 0 } else { mode };
+        if given.load(Relaxed) as u32 == mode {
+            return;
+        }
+        let said = tell(mode);
+        let active = mode != 0 && said == 0;
+        if self.active != active {
+            *self = Self { active, activation: self.activation.wrapping_add(1), ..Self::default() };
+        }
+        given.store(attempt(mode, said), Relaxed);
+        tracing::info!("Reflex: {} (Streamline says {said})", ["off", "on", "on with boost"][mode.min(2) as usize]);
+    }
+
+    fn begin(&mut self, activation: u64, frame: u64) -> bool {
+        if !self.active || self.activation != activation {
+            return false;
+        }
+        self.tick = Some(frame);
+        true
+    }
+
+    fn post(&mut self, token: u64) {
+        let built = self.built.take();
+        if self.active && token == 0 {
+            self.posted.push_back(built.map_or_else(|| (number(), false), |frame| (frame, true)));
+            while self.posted.len() > POSTED {
+                self.posted.pop_front();
+            }
+        }
+    }
+
+    fn end_submission(&mut self, waiting: Option<std::thread::ThreadId>) -> Option<u64> {
+        if waiting.is_some() && waiting != self.submitting {
+            return None;
+        }
+        self.submitting.take()?;
+        self.current.map(|(frame, _)| frame)
+    }
+}
 
 /// Sleeps, microseconds slept; presents under a tick's number and under one of their own; refused.
 static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-fn row() -> MutexGuard<'static, Option<Row>> {
-    let mut row = ROW.lock().unwrap_or_else(PoisonError::into_inner);
-    row.get_or_insert_with(Row::default);
-    row
+fn row() -> MutexGuard<'static, Row> {
+    ROW.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn with_xefg() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
+}
+
+fn paused(intel: bool) -> bool {
+    intel && !with_xefg()
 }
 
 fn number() -> u64 {
     LAST.fetch_add(1, Relaxed) + 1
+}
+
+/// A null-tag submission may outlive the last frame that needed Reflex.
+pub(super) fn cleanup_number() -> u64 {
+    number()
 }
 
 /// How long the two threads that make a frame take for it, and how much of that they work: the game's tick on its update thread, and the render thread
@@ -117,7 +175,7 @@ fn attempt(mode: u32, code: i32) -> u64 {
 
 pub(crate) fn status() -> String {
     let (chosen, mode) = streamline::reflex_modes();
-    status_for(chosen, mode, super::xefg::presents(), streamline::reflex_ready(), GIVEN.load(Relaxed)).into()
+    status_for(chosen, mode, paused(super::xefg::presents()), streamline::reflex_ready(), GIVEN.load(Relaxed)).into()
 }
 
 fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> &'static str {
@@ -136,22 +194,14 @@ fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> 
     if chosen != mode { "DLSS frame generation requires Reflex On." } else { "" }
 }
 
-/// Whether Streamline is there; it hears the mode first.
-fn on() -> bool {
-    if super::xefg::presents() || !streamline::reflex_ready() {
-        return false;
+/// Serialize the mode change with markers. Sleep and the engine run outside this lock.
+fn active() -> Option<MutexGuard<'static, Row>> {
+    if !streamline::reflex_ready() {
+        return None;
     }
-    static TELLS: Mutex<()> = Mutex::new(());
-    if GIVEN.load(Relaxed) as u32 != streamline::low_latency() {
-        let _one = TELLS.lock().unwrap_or_else(PoisonError::into_inner);
-        let mode = streamline::low_latency();
-        if GIVEN.load(Relaxed) as u32 != mode {
-            let said = streamline::reflex_mode(mode);
-            GIVEN.store(attempt(mode, said), Relaxed);
-            tracing::info!("Reflex: {} (Streamline says {said})", ["off, only its markers are given", "on", "on with boost"][mode.min(2) as usize]);
-        }
-    }
-    true
+    let mut row = row();
+    row.apply(&GIVEN, streamline::low_latency(), paused(super::xefg::presents()), streamline::reflex_mode);
+    row.active.then_some(row)
 }
 
 fn mark(kind: u32, frame: u64) {
@@ -178,27 +228,35 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
         LATELY.set(Some(to));
         result
     };
-    if !on() {
+    let Some(activation) = active().map(|row| row.activation) else {
         return engine(state);
-    }
+    };
     let frame = number();
     let began = Instant::now();
     COUNTS[4].fetch_add((streamline::reflex_sleep(frame) != 0).into(), Relaxed);
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
-    TICK.store(frame, Relaxed);
-    mark(SIMULATION[0], frame);
+    if let Some(mut row) = active() && row.begin(activation, frame) {
+        mark(SIMULATION[0], frame);
+    }
     let result = engine(state);
-    TICK.store(0, Relaxed);
-    mark(SIMULATION[1], frame);
+    let mut row = row();
+    if row.tick == Some(frame) {
+        row.tick = None;
+        mark(SIMULATION[1], frame);
+    }
     result
 }
 
 /// The frame heaps turn: the tick has a frame for the render thread.
 pub(super) fn built() {
-    let frame = TICK.load(Relaxed);
-    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame {
-        BUILT.store(frame, Relaxed);
+    if !streamline::reflex_ready() {
+        return;
+    }
+    let mut row = row();
+    if let Some(frame) = row.tick.take() {
+        mark(SIMULATION[1], frame);
+        row.built = Some(frame);
     }
 }
 
@@ -211,50 +269,66 @@ pub(crate) extern "system" fn posted(token: u64) -> u64 {
     if let Some(last) = LATELY.replace(Some(now)) {
         DRAWN.add(last, now);
     }
-    let built = BUILT.swap(0, Relaxed);
-    if token == 0 && !super::xefg::presents() && streamline::reflex_ready() {
-        let frame = if built != 0 { (built, true) } else { (number(), false) };
-        if let Some(row) = row().as_mut() {
-            row.posted.push_back(frame);
-            while row.posted.len() > POSTED {
-                row.posted.pop_front();
-            }
-        }
+    if streamline::reflex_ready() && !paused(super::xefg::presents()) {
+        row().post(token);
     }
     engine(token)
 }
 
 /// The thread that feeds the queues begins a frame.
 pub(super) fn submits() {
-    if !on() {
-        return;
+    let Some(mut row) = active() else { return };
+    let frame = row.posted.pop_front().unwrap_or_else(|| (number(), false));
+    row.current = Some(frame);
+    row.submitting = Some(std::thread::current().id());
+    mark(SUBMISSION[0], frame.0);
+}
+
+pub(super) fn before_pace() {
+    if streamline::reflex_ready() && let Some(frame) = row().end_submission(Some(std::thread::current().id())) {
+        mark(SUBMISSION[1], frame);
     }
-    let frame = {
-        let mut row = row();
-        let Some(row) = row.as_mut() else { return };
-        let frame = row.posted.pop_front().unwrap_or_else(|| (number(), false));
-        row.current = Some(frame);
-        frame.0
+}
+
+/// The frame token is needed before drawing. A failed draw never calls Present.
+pub(super) fn prepare_present() -> u64 {
+    let Some(mut row) = active() else { return 0 };
+    if let Some(frame) = row.end_submission(None) {
+        mark(SUBMISSION[1], frame);
+    }
+    let current = row.current.take().unwrap_or_else(|| (number(), false));
+    row.presenting = Some(current);
+    current.0
+}
+
+/// Only the first DXGI call of a manual pair belongs to the title frame.
+pub(super) fn present_call<T>(frame: u64, call: impl FnOnce() -> T) -> T {
+    if frame == 0 {
+        return call();
+    }
+    bracket(&ROW, frame, mark, call)
+}
+
+fn bracket<T>(frames: &Mutex<Row>, frame: u64, mut emit: impl FnMut(u32, u64), call: impl FnOnce() -> T) -> T {
+    let activation = {
+        let mut row = frames.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((pending, ticked)) = row.presenting && pending == frame {
+            row.presenting = None;
+            COUNTS[if ticked { 2 } else { 3 }].fetch_add(1, Relaxed);
+            emit(PRESENT[0], frame);
+            Some(row.activation)
+        } else {
+            None
+        }
     };
-    mark(SUBMISSION[0], frame);
-}
-
-/// It is about to present one: its number (0: nobody wants to know).
-pub(super) fn present() -> u64 {
-    if !on() {
-        return 0;
+    let result = call();
+    if let Some(activation) = activation {
+        let row = frames.lock().unwrap_or_else(PoisonError::into_inner);
+        if row.activation == activation {
+            emit(PRESENT[1], frame);
+        }
     }
-    let (frame, ticked) = row().as_mut().and_then(|row| row.current.take()).unwrap_or_else(|| (number(), false));
-    COUNTS[if ticked { 2 } else { 3 }].fetch_add(1, Relaxed);
-    mark(SUBMISSION[1], frame);
-    mark(PRESENT[0], frame);
-    frame
-}
-
-pub(super) fn presented(frame: u64) {
-    if frame != 0 {
-        mark(PRESENT[1], frame);
-    }
+    result
 }
 
 /// What the log says of it now and then.
@@ -278,6 +352,120 @@ pub(super) fn line() -> Option<String> {
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_xess_override_keeps_reflex_available_on_the_intel_chain() {
+        const KEY: &str = "LARP_REFLEX_WITH_XEFG";
+        const CHILD: &str = "VODKA_TEST_REFLEX_PROXY";
+        if let Ok(value) = std::env::var(CHILD) {
+            let pause = value != "1";
+            assert!(!paused(false));
+            assert_eq!(paused(true), pause);
+            assert_eq!(status_for(1, 1, paused(true), true, attempt(1, 0)).contains("XeSS"), pause);
+            assert_eq!(status_for(2, 2, paused(true), false, u64::MAX).contains("Streamline"), !pause);
+            for mode in 0..=2 {
+                let mut row = Row::default();
+                let given = AtomicU64::new(u64::MAX);
+                row.apply(&given, mode, paused(true), |_| 0);
+                assert_eq!(given.load(Relaxed), attempt(if pause { 0 } else { mode }, 0));
+                assert_eq!(row.active, !pause && mode != 0);
+                row.apply(&given, mode, paused(false), |_| 0);
+                assert_eq!(row.active, mode != 0);
+            }
+            return;
+        }
+        for value in [None, Some(""), Some("1"), Some("0"), Some("true"), Some("1 ")] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.arg("--exact").arg("render::reflex::feedback_tests::only_the_exact_xess_override_keeps_reflex_available_on_the_intel_chain")
+                .env(CHILD, value.unwrap_or("missing")).env_remove(KEY);
+            if let Some(value) = value { cmd.env(KEY, value); }
+            let output = cmd.output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{value:?}: {log}");
+        }
+    }
+
+    #[test]
+    fn pausing_discards_frames_in_flight_and_reactivation_skips_a_stale_sleep() {
+        let mut row = Row::default();
+        let given = AtomicU64::new(u64::MAX);
+        row.apply(&given, 1, false, |_| 0);
+        let before = row.activation;
+        row.built = Some(8);
+        row.post(0);
+        row.current = Some((7, true));
+        row.presenting = Some((6, true));
+        row.built = Some(9);
+        assert!(row.begin(before, 10));
+        row.apply(&given, 2, false, |_| 0);
+        assert_eq!(row.posted.front(), Some(&(8, true)));
+        row.apply(&given, 2, true, |mode| { assert_eq!(mode, 0); 0 });
+        row.apply(&given, 1, true, |_| panic!("repeated Off"));
+        row.post(0);
+        assert!(row.posted.is_empty() && row.current.is_none() && row.presenting.is_none());
+        assert!(row.tick.is_none() && row.built.is_none() && !row.active);
+        row.apply(&given, 1, false, |_| -1);
+        assert!(!row.active);
+        row.apply(&given, 1, false, |_| panic!("repeated refusal"));
+        row.apply(&given, 2, false, |_| 0);
+        assert!(!row.begin(before, 11));
+        assert!(row.begin(row.activation, 12));
+        row.built = row.tick.take();
+        row.post(1);
+        assert!(row.posted.is_empty() && row.built.is_none());
+        for frame in 13..=17 {
+            row.built = Some(frame);
+            row.post(0);
+        }
+        assert_eq!(row.posted.len(), POSTED);
+        assert_eq!(row.posted.front(), Some(&(14, true)));
+    }
+
+    #[test]
+    fn only_the_submitting_threads_first_wait_closes_submission_and_keeps_the_frame() {
+        let mut row = Row::default();
+        let here = std::thread::current().id();
+        let other = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
+        let given = AtomicU64::new(u64::MAX);
+        row.apply(&given, 1, false, |_| 0);
+        for wait in [true, false] {
+            row.current = Some((31, true));
+            row.submitting = Some(here);
+            assert_eq!(row.end_submission(Some(other)), None);
+            if wait {
+                assert_eq!(row.end_submission(Some(here)), Some(31));
+                assert_eq!(row.end_submission(Some(here)), None);
+            }
+            assert_eq!(row.end_submission(None), (!wait).then_some(31));
+            assert_eq!(row.current, Some((31, true)));
+        }
+        row.submitting = Some(here);
+        row.apply(&given, 0, false, |_| 0);
+        assert_eq!(row.end_submission(Some(here)), None);
+        assert_eq!(row.current, None);
+    }
+
+    #[test]
+    fn present_markers_follow_only_the_first_actual_call_even_when_it_fails() {
+        let frames = Mutex::new(Row::default());
+        let log = std::cell::RefCell::new(Vec::new());
+        let emit = |kind, frame| log.borrow_mut().push((kind, frame));
+        for result in [Ok(()), Err("failed")] {
+            frames.lock().unwrap().presenting = Some((30, true));
+            // A cancelled frame is superseded without issuing either marker.
+            frames.lock().unwrap().presenting = Some((31, true));
+            bracket(&frames, 30, emit, || ());
+            assert!(log.borrow().is_empty());
+            let returned = bracket(&frames, 31, emit, || {
+                assert!(frames.try_lock().is_ok());
+                assert_eq!(*log.borrow(), [(PRESENT[0], 31)]);
+                result
+            });
+            assert_eq!(returned, result);
+            bracket(&frames, 31, emit, || ());
+            assert_eq!(log.take(), [(PRESENT[0], 31), (PRESENT[1], 31)]);
+        }
+    }
 
     #[test]
     fn feedback_tracks_the_last_attempt_including_refused_off_and_forced_on() {

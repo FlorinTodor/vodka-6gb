@@ -625,6 +625,33 @@ fn plan_finds_preset_overrides_with_inherited_windows_key_casing() {
 }
 
 #[test]
+fn reflex_with_xess_reaches_both_launch_paths_only_by_explicit_request() {
+    const KEY: &str = "LARP_REFLEX_WITH_XEFG";
+    const CHILD: &str = "VODKA_TEST_REFLEX_WITH_XEFG";
+    if env::var_os(CHILD).is_none() {
+        for value in ["1", "0", "on", " 1", ""] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::reflex_with_xess_reaches_both_launch_paths_only_by_explicit_request"])
+                .env(CHILD, "1").env(KEY, value).output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{value:?}: {log}");
+        }
+        return;
+    }
+    let dir = Folder::new("reflex with xess");
+    let requested = env::var_os(KEY).unwrap();
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", args).unwrap();
+        let cmd = session.runtime(&dir.0, false);
+        let actual = cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case(KEY))
+            .map_or(Some(requested.as_os_str()), |(_, value)| value);
+        assert_eq!(actual.is_some_and(|v| v == "1"), requested == "1", "{args:?}");
+    }
+    let plain = dir.session("play", &[]).unwrap().runtime(&dir.0, false);
+    assert!(plain.get_envs().any(|(key, value)| key == KEY && value.is_none()));
+}
+
+#[test]
 fn dlss_presets_only_reach_nvidia_play_from_the_selected_profile() {
     const SR: &str = "LARP_DLSS_PRESET";
     const RR: &str = "LARP_RR_PRESET";

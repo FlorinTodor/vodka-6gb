@@ -48,7 +48,7 @@ Each line says where the change comes from. **This fork** marks our own work. A 
 
 ### New in 1.1.4 (Beta 1 to 3)
 
-- **Multiplayer with FasterMP**, an optional download on the **Mods** page. It is a mod by other authors.
+- **A Multiplayer page** for FasterMP, a mod by other authors: install it, choose your name and a server, and press **Play online**.
 - **Mouse cursor on the weapon wheel**, as on the map and the menus. Idea from PengVIn by `@joshdude`.
 - **Native is the new default renderer** in this beta, and **Normal** is now called **Legacy**. New installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work in Native now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; Legacy had 37 with Reflex on. Native needs about 0.4 GB more video memory, so Legacy can be better with 8 GB.
 - **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the Legacy renderer. By `@noasden`.
@@ -112,7 +112,7 @@ The [changelog](CHANGELOG.md) names every change and its author.
 - Links to the original's website, chat and donation page are gone. **GTA Hub** at the top right opens this project. (this fork)
 - The panels in the game match the launcher: the performance panel (**F9**), the settings (**F10**) and the messages at the top of the picture. (this fork)
 - **Settings → Game → Quit Game in the pause menu** adds that entry to the game's own menu. It is off by default. When you turn it on, the launcher asks and then downloads two add-ons by other authors from their own pages: [NativeQuit](https://github.com/0xAuro/NativeQuit) 0.4.4 by 0xAuro and the mod loader [VISE](https://github.com/letilav0/VISE) 0.9.10 by letilav0. They are not part of this package. VISE is set up so that frame generation keeps working. Windows only. (this fork)
-- **Mods → Multiplayer (FasterMP)** adds [FasterMP](https://git.gtahub.st/FasterMP/FasterMP) (GPL-3.0). It is off by default. When you turn it on, the launcher asks and then downloads its two files from [fastermp.app](https://fastermp.app). It installs them only if FasterMP's authors signed them. Press **F8** in the game to choose a server. Servers see your internet address, as in any online game. FasterMP's usage counts stay off in games you start from this launcher. For help with servers or the mod itself, ask its authors.
+- **The Multiplayer page** sets up [FasterMP](https://git.gtahub.st/FasterMP/FasterMP) (GPL-3.0), a multiplayer mod by other authors. It is off by default. When you install it, the launcher asks and then downloads its two files from [fastermp.app](https://fastermp.app). It installs them only if FasterMP's authors signed them. Choose your name and a server there, then press **Play online**. In the game, **F8** opens FasterMP's own window. Servers see your internet address, as in any online game. FasterMP's usage counts stay off in games you start from this launcher. For help with servers or the mod itself, ask its authors. Windows only.
 - **System → Benchmark** works again. It uses the official release of [VIrage](https://github.com/VIrage-bench/VIrage), because the copy that the original offered is gone. (this fork)
 
 ### Video memory and PC memory

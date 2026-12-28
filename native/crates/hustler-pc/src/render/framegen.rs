@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Finish the resize pause when switching Off.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
@@ -60,7 +61,7 @@ fn select(choice: u32, count: u32, active: bool, dlss: bool, fsr: bool, intel: b
     match choice {
         0 | 1 if dlss => Some(Generator::Dlss(count)),
         0 | 2 if fsr => Some(Generator::Fsr),
-        0 | 3 if intel => Some(Generator::Xess(count)),
+        0 | 3 if intel => Some(Generator::Xess(count.min(3))),
         _ => None,
     }
 }
@@ -633,13 +634,13 @@ mod tests {
     #[test]
     fn only_one_generator_for_each_upscaler_and_explicit_choices_never_fall_through() {
         use Generator::*;
-        for n in 1..=3 {
+        for n in 1..=5 {
             assert_eq!(select(0, n, true, true, true, true), Some(Dlss(n)));
             assert_eq!(select(0, n, true, false, true, true), Some(Fsr));
-            assert_eq!(select(0, n, true, false, false, true), Some(Xess(n)));
+            assert_eq!(select(0, n, true, false, false, true), Some(Xess(n.min(3))));
             assert_eq!(select(1, n, true, false, true, true), None);
             assert_eq!(select(2, n, true, true, true, true), Some(Fsr));
-            assert_eq!(select(3, n, true, true, true, true), Some(Xess(n)));
+            assert_eq!(select(3, n, true, true, true, true), Some(Xess(n.min(3))));
             for choice in 0..=3 {
                 assert_eq!(select(choice, n, false, true, true, true), None);
                 assert_eq!(select(choice, 0, true, true, true, true), None);

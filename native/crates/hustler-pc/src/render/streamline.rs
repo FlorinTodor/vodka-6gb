@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-26. Revisit a low startup count after actual generation.
 // VODKA Continued, 2026-12-26. Distinguish reported, accepted and shown frame counts for F10.
 // VODKA Continued, 2026-12-26. Retry rejected higher multipliers on later presents.
@@ -56,7 +57,7 @@ pub(super) fn requested() -> u32 {
 
 /// The option `frame_generation`; from the next frame on.
 pub(crate) fn generate(count: Option<f64>) {
-    COUNT.store(count.map_or(0, |n| n.clamp(0.0, 3.0) as u32), Relaxed);
+    COUNT.store(requested_extras(count), Relaxed);
 }
 
 /// Reflex's mode: 0 off, 1 on, 2 with boost. While frames are generated it is never off: NVIDIA's frame generation does not run without.
@@ -184,8 +185,8 @@ static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 static MOST: AtomicU32 = AtomicU32::new(0);
 
 // Streamline can report one extra before the first generated frame even
-// on a card that supports 4x. A report covering every menu choice needs
-// no warm-up. Only the presentation path updates this cache.
+// on a card that supports higher rates. A 4x or higher report needs no
+// warm-up. Only the presentation path updates this cache.
 fn record_limit(cache: &AtomicU32, reported: u32, shown: u32) {
     if (reported >= 3 || shown >= 2) && reported > cache.load(Relaxed) {
         cache.store(reported, Relaxed);
@@ -194,7 +195,16 @@ fn record_limit(cache: &AtomicU32, reported: u32, shown: u32) {
 /// The MFG Unlocker is loaded: it raises the count inside DLSS-G while the
 /// driver still says the card's own most, which then does not hold.
 static UNLOCKED: AtomicBool = AtomicBool::new(false);
-/// The most frames generated to each that the option offers (4x).
+// Streamline 2.14.16 sl_dlss_g.h counts interpolated frames, not total frames.
+// https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_dlss_g.h#L157-L163
+const MAX_EXTRAS: u32 = 5;
+static CUSTOM_HELPER: AtomicBool = AtomicBool::new(false);
+
+fn requested_extras(count: Option<f64>) -> u32 {
+    count.map_or(0, |n| n.clamp(0.0, f64::from(MAX_EXTRAS)) as u32)
+}
+
+/// Third-party generation paths retain the previous ceiling (4x).
 const UNLOCKED_MOST: u32 = 3;
 
 /// A frame generation that is not the card's own is loaded: the MFG
@@ -214,7 +224,15 @@ fn sleeps(said: &str, stood_in: bool, generating: bool) -> bool {
 
 /// The most that may be asked for, where the driver says `said`.
 fn most_of(said: u32) -> u32 {
-    if UNLOCKED.load(Relaxed) { UNLOCKED_MOST } else { said }
+    limit_for(said, UNLOCKED.load(Relaxed), STOOD_IN.load(Relaxed) || CUSTOM_HELPER.load(Relaxed))
+}
+
+fn limit_for(reported: u32, unlocked: bool, substitute: bool) -> u32 {
+    if unlocked {
+        UNLOCKED_MOST
+    } else {
+        reported.min(if substitute { UNLOCKED_MOST } else { MAX_EXTRAS })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,9 +303,14 @@ impl Given {
         }
     }
 
-    fn observe(&mut self, most: u32) {
-        if self.raise == Raise::Watch && self.resize == Resize::Stable && most > self.applied {
-            self.raise = Raise::Try(self.proposal(self.requested, most));
+    fn observe(&mut self, most: u32, code: i32, shown: u32) {
+        if code == abi::RESULT_WARN_OUT_OF_VRAM {
+            self.raise = Raise::None;
+        } else if self.raise == Raise::Watch && self.resize == Resize::Stable && code == abi::RESULT_OK && shown >= 2 {
+            let next = self.proposal(self.requested, most);
+            if next > self.applied {
+                self.raise = Raise::Try(next);
+            }
         }
     }
 
@@ -318,7 +341,9 @@ impl Given {
                 self.raise = Raise::None;
                 if refused && applied > self.applied + 1 {
                     self.retry = Some((requested, applied - 1));
-                    self.raise = Raise::Try(applied - 1);
+                    // The failed submission can change the next reported
+                    // limit. Require a fresh sample before retrying.
+                    self.raise = Raise::Watch;
                 }
             } else if applied > 1 && refused {
                 self.retry = Some((requested, applied - 1));
@@ -346,8 +371,14 @@ fn given() -> std::sync::MutexGuard<'static, Given> {
 /// (the title's and the generated), and its status.
 static SHOWN: AtomicU32 = AtomicU32::new(0);
 static STATUS: AtomicU32 = AtomicU32::new(0);
-/// Presents with frame generation on, since the start.
+/// Successful presents with a valid nonzero frame generation sample.
 static PRESENTS_ON: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn sampled_presents() -> u64 {
+    PRESENTS_ON.load(Relaxed)
+}
+
 /// And all the frames the window showed for them.
 static SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
 
@@ -400,7 +431,7 @@ pub(super) fn helper_loaded() -> bool {
 /// generate more than one frame. True if one was named.
 fn helper() -> bool {
     let Some(path) = std::env::var_os("LARP_PC_FG_HELPER").filter(|p| !p.is_empty()) else { return false };
-    library(Path::new(&path));
+    CUSTOM_HELPER.store(library(Path::new(&path)), Relaxed);
     true
 }
 
@@ -1204,6 +1235,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         options.on_error_callback = Some(present_error);
         options.num_frames_to_generate = 1;
         let mut said = 1;
+        let mut low_memory = false;
         if !change && let Raise::Try(next) = given.raise {
             options.num_frames_to_generate = next;
         } else if on {
@@ -1212,6 +1244,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             // SAFETY: a structure to fill, with the options it reads.
             let code = unsafe { (functions.get_state)(&viewport, &mut state, &options) };
             let most = if fine(code) { state.num_frames_to_generate_max } else { 0 };
+            low_memory = code == abi::RESULT_WARN_OUT_OF_VRAM;
             said = reported(code, most);
             record_limit(&MOST, most_of(most), 0);
             // One extra is the conservative trial when the probe could not tell us.
@@ -1223,7 +1256,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         if on && UNLOCKED.load(Relaxed) && code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM && options.num_frames_to_generate > said {
             tracing::warn!(asked = options.num_frames_to_generate, said, "Streamline frame generation: the unlocked count was refused");
             UNLOCKED.store(false, Relaxed);
-            MOST.store(said, Relaxed);
+            MOST.store(most_of(said), Relaxed);
             options.num_frames_to_generate = said;
             // SAFETY: as above.
             code = unsafe { (functions.set_options)(&viewport, &options) };
@@ -1237,12 +1270,12 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             result = abi::result_name(code),
             "Streamline frame generation options submitted"
         );
-        if given.accepted(wanted, applied, code) && !on {
+        // Keep the actual set_options result in the log. An earlier
+        // warning on the probe still rules out speculative increases.
+        let outcome = if low_memory && code == abi::RESULT_OK { abi::RESULT_WARN_OUT_OF_VRAM } else { code };
+        if given.accepted(wanted, applied, outcome) && !on {
             SHOWN.store(0, Relaxed);
         }
-    }
-    if given.on() {
-        PRESENTS_ON.fetch_add(1, Relaxed);
     }
     given.on()
 }
@@ -1251,6 +1284,10 @@ unsafe extern "C" fn present_error(error: *const i32) {
     // SAFETY: the error for the call.
     let code = unsafe { error.as_ref() }.copied().unwrap_or(0);
     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline frame generation: a present failed");
+}
+
+fn displayed(succeeded: bool, code: i32, status: u32, reported: u32) -> u32 {
+    if succeeded && fine(code) && status == 0 { reported } else { 0 }
 }
 
 /// After the host's present through Streamline's swap chain: what the
@@ -1264,26 +1301,30 @@ pub(crate) fn presented(succeeded: bool) {
         if !given.on() {
             return;
         }
-        (given.raise == Raise::Watch).then_some(given.applied)
+        given.raise == Raise::Watch
     };
     let Some(functions) = FUNCTIONS.get().and_then(|f| f.dlssg) else { return };
     let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { (functions.get_state)(&viewport, &mut state, std::ptr::null()) };
+    // A failed present or an invalid sample cannot inherit the previous
+    // multiplier, even when the last options are still accepted.
+    let shown = displayed(succeeded, code, state.status, state.num_frames_actually_presented);
+    SHOWN.store(shown, Relaxed);
     if !fine(code) {
         return;
     }
     if code == abi::RESULT_WARN_OUT_OF_VRAM {
         once!(info, "Streamline: it says that the card's memory is full; frame generation goes on");
     }
-    SHOWN.store(state.num_frames_actually_presented, Relaxed);
-    SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
-    record_limit(&MOST, most_of(state.num_frames_to_generate_max), state.num_frames_actually_presented);
-    if succeeded && state.status == 0 && state.num_frames_actually_presented >= 2
-        && watching.is_some_and(|n| state.num_frames_to_generate_max > n)
-    {
-        given().observe(state.num_frames_to_generate_max);
+    if shown > 0 {
+        PRESENTS_ON.fetch_add(1, Relaxed);
+        SHOWN_ALL.fetch_add(u64::from(shown), Relaxed);
+    }
+    record_limit(&MOST, most_of(state.num_frames_to_generate_max), shown);
+    if watching {
+        given().observe(most_of(state.num_frames_to_generate_max), code, shown);
     }
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
@@ -1576,23 +1617,100 @@ mod tests {
     }
 
     #[test]
+    fn five_and_six_require_the_corresponding_driver_capacity() {
+        assert_eq!(requested_extras(None), 0);
+        assert_eq!(requested_extras(Some(6.0)), 5);
+        for requested in 0..=5 {
+            assert_eq!(requested_extras(Some(f64::from(requested))), requested);
+            for driver in 0..=7 {
+                for (unlock, helper) in [(false, false), (true, true), (false, true)] {
+                    let limit = limit_for(driver, unlock, helper);
+                    let next = Given::OFF.proposal(requested, limit);
+                    let expected = if unlock { 3 } else if helper { driver.min(3) } else { driver.min(5) };
+                    assert_eq!(next, requested.min(expected));
+                }
+            }
+        }
+        assert_eq!(limit_for(u32::MAX, false, false), 5);
+        assert_eq!(Generation::of(5, 5, 6), Generation { limit: 6, accepted: 6, shown: 6 });
+        assert_eq!(Generation::of(5, 4, 1), Generation { limit: 6, accepted: 5, shown: 1 });
+    }
+
+    #[test]
+    fn six_can_ramp_after_a_probe_and_back_off_without_retrying_a_refusal() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.observe(limit_for(5, false, false), abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(5));
+        assert!(!g.accepted(5, 5, abi::RESULT_FEATURE_NOT_SUPPORTED));
+        assert!(g.raise == Raise::Watch);
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(4));
+        assert_eq!(g.applied, 1);
+        assert!(g.accepted(5, 4, abi::RESULT_OK));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::None);
+        assert_eq!(g.applied, 4);
+        assert!(g.needs(0));
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        assert!(!g.on());
+        assert!(g.accepted(5, 3, abi::RESULT_WARN_OUT_OF_VRAM));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::None);
+    }
+
+    #[test]
+    fn rejected_increase_waits_for_a_new_limit_and_never_repeats_the_refusal() {
+        let mut g = Given::OFF;
+        assert!(g.accepted(5, 1, abi::RESULT_OK));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(!g.accepted(5, 5, abi::RESULT_INVALID_PARAMETER));
+        assert!(g.raise == Raise::Watch);
+        for (most, code, shown) in [(5, -1, 6), (5, abi::RESULT_OK, 0), (5, abi::RESULT_OK, 1), (1, abi::RESULT_OK, 2)] {
+            g.observe(most, code, shown);
+            assert!(g.raise == Raise::Watch);
+        }
+        g.observe(3, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(3));
+        assert!(!g.accepted(5, 3, abi::RESULT_FEATURE_NOT_SUPPORTED));
+        g.observe(5, abi::RESULT_OK, 2);
+        assert!(g.raise == Raise::Try(2));
+    }
+
+    #[test]
+    fn a_memory_warning_stops_both_new_and_retried_increases() {
+        for retry in [false, true] {
+            let mut g = Given::OFF;
+            assert!(g.accepted(5, 1, abi::RESULT_OK));
+            if retry {
+                g.observe(5, abi::RESULT_OK, 2);
+                assert!(!g.accepted(5, 5, abi::RESULT_INVALID_PARAMETER));
+            }
+            g.observe(5, abi::RESULT_WARN_OUT_OF_VRAM, 2);
+            g.observe(5, abi::RESULT_OK, 2);
+            assert!(g.raise == Raise::None);
+            assert_eq!(g.applied, 1);
+        }
+    }
+
+    #[test]
     fn resuming_a_limited_request_requires_a_new_sample() {
         let mut g = Given::OFF;
         assert!(g.accepted(3, 1, abi::RESULT_OK));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.needs(0));
         assert!(!g.accepted(0, 0, -1));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(!g.needs(3));
         assert!(g.raise == Raise::Watch);
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(3));
         g.pause_raise();
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(!g.needs(3));
-        g.observe(1);
+        g.observe(1, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Watch);
-        g.observe(2);
+        g.observe(2, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(2));
     }
 
@@ -1600,21 +1718,23 @@ mod tests {
     fn only_a_probe_limited_setting_can_follow_a_higher_live_limit() {
         let mut g = Given::OFF;
         assert!(g.accepted(3, 1, abi::RESULT_OK));
-        g.observe(1);
+        g.observe(1, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Watch);
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(3));
         assert!(!g.accepted(3, 3, abi::RESULT_INVALID_PARAMETER));
         assert_eq!(g.applied, 1);
+        assert!(g.raise == Raise::Watch);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::Try(2));
         assert!(g.accepted(3, 2, abi::RESULT_OK));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::None);
         assert_eq!(g.applied, 2);
 
         assert!(g.accepted(0, 0, abi::RESULT_OK));
         assert!(g.accepted(3, 1, abi::RESULT_WARN_OUT_OF_VRAM));
-        g.observe(3);
+        g.observe(3, abi::RESULT_OK, 2);
         assert!(g.raise == Raise::None);
     }
 
@@ -1722,6 +1842,18 @@ mod tests {
         assert_eq!(frames_refused(Ok(()), refused()), Ok(Some("refused".to_owned())));
         assert_eq!(frames_refused(Ok(()), Ok(())), Ok(None));
         assert_eq!(frames_refused(refused(), Ok(())), Err("refused".to_owned()));
+    }
+
+    #[test]
+    fn only_a_valid_present_can_publish_generated_output() {
+        for code in [abi::RESULT_OK, abi::RESULT_WARN_OUT_OF_VRAM] {
+            for n in 1..=6 {
+                assert_eq!(displayed(true, code, 0, n), n);
+                assert_eq!(displayed(false, code, 0, n), 0);
+                assert_eq!(displayed(true, code, 1, n), 0);
+                assert_eq!(displayed(true, abi::RESULT_INVALID_PARAMETER, 0, n), 0);
+            }
+        }
     }
 
     #[test]

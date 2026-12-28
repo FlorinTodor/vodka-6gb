@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -855,9 +856,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Show extra pictures between frames. DLSS needs DLSS upscaling. FSR and XeSS work with any of the three upscalers.",
+        about: "Show extra pictures between frames. DLSS needs DLSS upscaling. FSR and XeSS work with any of the three upscalers. DLSS 5x and 6x require a compatible RTX 50 runtime. Other providers keep their own limits.",
         target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
+        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATION"),
     },

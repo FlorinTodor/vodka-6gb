@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -1473,6 +1474,20 @@ mod tests {
     }
 
     #[test]
+    fn higher_dlss_requests_round_trip_and_turn_off_without_changing_provider() {
+        let mut saved = file::File::parse("[picture]\nframe_generator = dlss\nframe_generation = off\n");
+        for (text, count) in [("5x", 4.0), ("6x", 5.0), ("off", 0.0)] {
+            saved.set("frame_generation", text, setting("frame_generation").page);
+            let mut all = opts(&saved.text());
+            assert_eq!(opt(&mut all, "frame_generator").value(), Some(1.0));
+            let setting = opt(&mut all, "frame_generation");
+            assert_eq!(setting.value(), Some(count));
+            assert_eq!(setting.text(count), text);
+            assert_eq!(setting.pick, choice(setting.def, text).unwrap());
+        }
+    }
+
+    #[test]
     fn the_last_good_value_counts_and_the_environment_before_it() {
         let mut all = opts("[picture]\nframe_rate = 30\nframe_rate = 40\nframe_rate = 45\nvignette = OFF\nvignette = typo\nheat_haze = off\nheat_haze = default\nwho = 1\nstray\n");
         assert_eq!(opt(&mut all, "frame_rate").value(), Some(40.0));
@@ -1571,6 +1586,9 @@ mod tests {
             ("frame_generator", "xess", Some(3.0)),
             ("frame_generator", "fsr", Some(2.0)),
             ("frame_generation", "4x", Some(3.0)),
+            ("frame_generation", "5x", Some(4.0)),
+            ("frame_generation", "6x", Some(5.0)),
+            ("frame_generation", "7x", None),
             ("upscaler", "auto", Some(4.0)),
             ("upscaler_sharpening", "0.4", Some(0.4)),
             ("upscaler_sharpening", "40%", Some(0.4)),

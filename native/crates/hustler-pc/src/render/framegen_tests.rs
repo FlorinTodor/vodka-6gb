@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Check frame generation in a focused test window.
 // VODKA Continued, 2026-12-26. Apply frame generation Off at present.
@@ -90,6 +91,8 @@ fn matches_output(requested: u32, accepted: u32, shown: u32) -> bool {
 
 #[test]
 fn generation_requires_the_accepted_extra_frames() {
+    assert!(matches_output(5, 5, 6));
+    assert!(!matches_output(5, 4, 6));
     assert!(matches_output(2, 2, 3));
     assert!(matches_output(2, 1, 2));
     assert!(!matches_output(2, 0, 1));
@@ -127,9 +130,19 @@ extern "system" fn begins(token: u64) -> u64 {
 #[test]
 #[ignore = "keep the test window focused, requires LARP_PC_STREAMLINE=1 and NVIDIA's files"]
 fn the_window_shows_more_frames_than_there_are() {
+    check_generated_output(2, false);
+}
+
+#[test]
+#[ignore = "run separately on a focused RTX 50 display with the 6x Streamline runtime"]
+fn the_window_sustains_six_on_a_capable_runtime() {
+    check_generated_output(5, true);
+}
+
+fn check_generated_output(extra: u32, require_six: bool) {
     let _card_test = crate::d3d::tests::one_at_a_time();
     crate::render::dlss::tests::simulate_dlss(true);
-    streamline::generate(Some(2.0));
+    streamline::generate(Some(f64::from(extra)));
     card::make().unwrap();
     assert!(framegen::on(), "{:?}", streamline::offered());
     let c = card::get().unwrap();
@@ -149,6 +162,7 @@ fn the_window_shows_more_frames_than_there_are() {
     reflex::POSTS.store(begins as *const () as usize, Release);
     let began = Instant::now();
     let mut n = 0;
+    let mut stable = 0u64;
     while began.elapsed() < Duration::from_secs(6) {
         assert!(popup.focused(), "frame generation test window lost focus");
         n += 1;
@@ -179,8 +193,19 @@ fn the_window_shows_more_frames_than_there_are() {
         };
         framegen::went(*framegen::recorded(copies.unwrap(), said));
         let planes = [plane(&scene, 0), plane(&over, 0)];
+        let before = streamline::sampled_presents();
         // SAFETY: pictures of the test's, there for the call.
         unsafe { screen.show(2, planes.as_ptr()) };
+        if require_six && began.elapsed() >= Duration::from_secs(3) {
+            assert_eq!(streamline::sampled_presents(), before + 1, "missing fresh present sample");
+            assert_eq!(streamline::generating(), 5);
+            assert_eq!(streamline::shown_each(), 6);
+            stable += 1;
+        }
+    }
+    if require_six {
+        assert!(stable >= 30, "too few consecutive 6x presents: {stable}");
+        println!("{stable} base frames and {} reported presents after warm-up", stable * 6);
     }
     println!("{n} frames in {:.1} s\n{}\n{}\n{}", began.elapsed().as_secs_f64(), framegen::line().unwrap(), reflex::line().unwrap(), screen.line());
     // SAFETY: a plain query.

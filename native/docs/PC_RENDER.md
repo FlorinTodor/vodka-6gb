@@ -705,9 +705,14 @@ from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBU
 
 ## Frame generation
 
-`frame_generation` in F10 or `settings.ini` asks for `off` (the default), `2x`, `3x` or `4x`. The default `frame_generator` tries
+`frame_generation` in F10 or `settings.ini` asks for `off` (the default), `2x`, `3x`, `4x`, `5x` or `6x`. The default `frame_generator` tries
 `dlss` with active DLSS and Streamline, then `fsr`, then `xess`. `LARP_FRAME_GENERATION` and `LARP_FRAME_GENERATOR` override the file.
 FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
+
+DLSS 5x and 6x need [a compatible RTX 50 driver and runtime](https://www.nvidia.com/en-us/geforce/news/dlss-4-5-dynamic-multi-frame-generation-6x-mode-released/).
+Streamline reports the number of frames it can add to each rendered frame. A 6x request needs five extra frames.
+A saved choice can exceed that limit. Check the accepted setting and actual output in F10. The MFG Unlocker,
+DLSS INT8 generation and custom helpers retain their previous 4x ceiling. XeSS stays at up to 4x and FSR at 2x.
 
 FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
 both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers

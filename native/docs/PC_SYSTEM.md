@@ -149,23 +149,24 @@ frame's, which one was the last, and the longest ones.
 With the longest job first it is the lighting's job alone that says when a frame is recorded: in a drive through the city it was the last one done in 97 of
 100 frames, 10.7 of 11.0 ms, and the next longest takes 6.3. So two threads record it (`engine/halves.rs`).
 
-The engine queues the job once; in place of that call ours queues it twice, and each record says which half it is. Both threads go through the engine's own
-function. The first leaves it about half way, at the cut. The second goes all the way, but leaves out the 82 steps in front of the cut that give the card
-work: they are in the first one's list. What the function says in front of the cut on top of them (states of textures, targets, what the shared tables
-show) both do, for it counts for the list it is said in. The card runs the lists in the frame's order, whoever recorded them, so what one step has it write
-the next still has it read.
+With the split enabled the engine queues two consecutive jobs. Both threads set up their own contexts. The first records ten steps and leaves
+at the start of pass 0x45 (+0x15B4DC1). The second skips those steps and records the rest. The card runs their lists in job order.
+The scheduler treats the two parts as separate kinds and takes the first out of the ring before the second.
 
-In the processor's memory a step in front of the cut counts lights that one behind it asks for, and three numbers go from behind the cut to the next frame's
-front. The second half waits at the step that asks until the first is past the one that counts, and all of them are right. It gets there some
-milliseconds later, so that is rare; the log says how often it waited, and how long.
+Pass 0x45 can change a flag at +0x9DD8F64 through the call at +0x15B4E8A. Building table 4 at +0x15B5787 can read that flag. The two
+operations now run on the same thread in their original order. The numbers passed to +0x369A50 identify passes. The table bind here goes through +0x52D22E0.
 
-The two are kinds of their own for the order above ("lighting" and "lighting, second half"), and no thread takes the second as long as the first is in the
-ring.
+The previous cut at +0x15B62DC repeated more than context setup. On the branch at +0x15B54CC both threads could reach +0x15B5532. Its helper
+at +0xFFD5A0 advances the same counter (+0x766B550) and writes the old value at offset 0x20 in a mapped buffer. The new cut puts that branch
+entirely on the second thread. It also keeps the light count and context bindings at +0x15B57E3 together with the later dispatches. The wait at
++0x15B64FF only ordered CPU accesses. It could not carry bindings from one context to the other and is no longer needed.
 
-**The job is whole unless asked for** (24 Dec): in halves the shadows are far too dark, and why is not known (27 to 30 of 100 pixels of a view of the city at noon
-under a tenth of white, 9 to 11 with the job whole). `LARP_PC_JOB_HALVES=1` has it in halves, `turns` whole and in halves by turns of ten seconds (the switch is there to
-find the fault, until 31 January 2027). After a start with one of the two, a scene's `halves on|off` does the same in a world
-that stands still, where the pictures of both can be compared.
+**The job stays whole by default.** With the previous cut, 27 to 30 of 100 pixels of a city view at noon were under a tenth of white, compared
+with 9 to 11 in the whole job. The cause of the pixel difference remains unconfirmed. The earlier cut needs the same comparison
+and new timings because it moves work to the second thread.
+
+`LARP_PC_JOB_HALVES=0` keeps the job whole, `1` splits it and `turns` alternates every ten seconds. After a start with `1` or `turns`, use
+`halves on|off` in a still scene to compare the pictures. The diagnostic switch is due for review by 31 January 2027.
 
 ### Dispatches beside the drawing
 

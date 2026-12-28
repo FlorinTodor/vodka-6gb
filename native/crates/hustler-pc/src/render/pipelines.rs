@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Sample successful cache loads and new builds for skuzadev's progress card (9ae1b881).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
@@ -379,6 +380,44 @@ pub struct Pipelines {
     most: usize,
 }
 
+/// Work seen since the panel worker last sampled the live queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShaderWork {
+    pub loading: bool,
+    pub building: bool,
+}
+
+#[derive(Default)]
+struct Activity(AtomicU8);
+
+impl Activity {
+    const LOAD: u8 = 1;
+    const BUILD: u8 = 2;
+
+    fn record(&self, from_disk: bool) {
+        let bit = if from_disk { Self::LOAD } else { Self::BUILD };
+        if self.0.load(Ordering::Relaxed) & bit == 0 {
+            self.0.fetch_or(bit, Ordering::Release);
+        }
+    }
+
+    fn take(&self) -> ShaderWork {
+        let bits = self.0.swap(0, Ordering::Acquire);
+        ShaderWork { loading: bits & Self::LOAD != 0, building: bits & Self::BUILD != 0 }
+    }
+
+    fn sample(&self, mut progress: impl FnMut() -> (u64, u64)) -> (u64, u64, ShaderWork) {
+        let mut counts = progress();
+        let work = self.take();
+        // A new batch can start after the empty read. Check again before
+        // treating its first successful load as part of the drained batch.
+        if counts.1 == 0 && work != ShaderWork::default() {
+            counts = progress();
+        }
+        (counts.0, counts.1, work)
+    }
+}
+
 struct Shared {
     device: ID3D12Device2,
     pack: Arc<Pack>,
@@ -410,6 +449,7 @@ struct Shared {
     longest_micros: AtomicU64,
     from_disk: AtomicU64,
     from_disk_micros: AtomicU64,
+    activity: Activity,
     /// The log has the first pipeline that cannot be kept.
     said: AtomicBool,
     /// Those a draw waited [`LONG`] for.
@@ -473,6 +513,7 @@ impl Pipelines {
             longest_micros: AtomicU64::new(0),
             from_disk: AtomicU64::new(0),
             from_disk_micros: AtomicU64::new(0),
+            activity: Activity::default(),
             said: AtomicBool::new(false),
             long: AtomicU64::new(0),
             turn: AtomicU32::new(1),
@@ -527,6 +568,12 @@ impl Pipelines {
         let [made, failed, asked] = [&s.made, &s.failed, &s.asked].map(|n| n.load(Ordering::Acquire));
         let finished = made + failed;
         (finished, asked.saturating_sub(finished))
+    }
+
+    /// Only the progress card consumes the activity window. F9 and the
+    /// advisor read progress independently without clearing it.
+    pub(super) fn shader_progress(&self) -> (u64, u64, ShaderWork) {
+        self.shared.activity.sample(|| self.progress())
     }
 
     pub fn stats(&self) -> Stats {
@@ -860,7 +907,10 @@ impl Shared {
             if recipe.programs.smooth && let Some(state) = self.smooth.as_ref().and_then(|slot| lock(slot).take()) {
                 return Ok(state);
             }
+            // A prevalidated smooth state above was made before this batch.
+            // A rejected cache blob that had to be rebuilt counts as a build.
             recipe.make(&self.device, &self.pack, self.compiled.as_ref())
+                .inspect(|(_, from_disk)| self.activity.record(*from_disk))
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| Err("its making panicked".to_owned()));
         let micros = began.elapsed().as_micros() as u64;
@@ -1380,6 +1430,42 @@ pub(super) fn key(p: &Pipeline, quad: bool) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn progress_samples_a_new_batch_that_started_after_the_empty_read() {
+        let activity = super::Activity::default();
+        let mut reads = 0;
+        let first = activity.sample(|| {
+            reads += 1;
+            if reads == 1 {
+                activity.record(true);
+                (40, 0)
+            } else {
+                (41, 9)
+            }
+        });
+        assert_eq!(first, (41, 9, super::ShaderWork { loading: true, building: false }));
+        assert_eq!(reads, 2);
+        let idle = activity.sample(|| { reads += 1; (50, 0) });
+        assert_eq!(idle, (50, 0, super::ShaderWork::default()));
+        assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn progress_samples_each_kind_of_pipeline_work_only_once() {
+        let activity = super::Activity::default();
+        let idle = super::ShaderWork::default();
+        assert_eq!(activity.take(), idle);
+        activity.record(true);
+        activity.record(true);
+        assert_eq!(activity.take(), super::ShaderWork { loading: true, building: false });
+        activity.record(false);
+        activity.record(true);
+        assert_eq!(activity.take(), super::ShaderWork { loading: true, building: true });
+        assert_eq!(activity.take(), idle);
+        activity.record(false);
+        assert_eq!(activity.take(), super::ShaderWork { loading: false, building: true });
+    }
+
     /// Without a card: an error like "there is no memory" is not the pipeline's fault, a wrong description is.
     #[test]
     fn what_passes_and_what_is_wrong_for_good() {

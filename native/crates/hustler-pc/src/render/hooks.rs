@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Give the shader card its own cache activity sample.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! The engine's graphics functions, replaced (`docs/PC_RENDER.md`, "The engine's functions").
@@ -105,6 +106,10 @@ pub(super) fn base() -> Option<usize> {
 
 pub(crate) fn frame_cap() -> Option<u32> {
     STATE.get()?.device.frame_cap()
+}
+
+pub(crate) fn shader_progress() -> (u64, u64, super::pipelines::ShaderWork) {
+    STATE.get().map(|s| s.r.programs.pipelines.shader_progress()).unwrap_or_default()
 }
 
 pub(super) fn pipeline_progress() -> (u64, u64) {

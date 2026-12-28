@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report live cache activity on the shared shader card.
 // VODKA Continued, 2026-12-28. Use ClemEsBot1's shared progress and alert layout (6ada08ad).
 // VODKA Continued, 2026-12-28. Show Normal's Render scale when Native falls back to TAAU (ce75e9b6).
 // VODKA Continued, 2026-12-28. Explain when the game uses Sync interval (ce75e9b6).
@@ -670,7 +671,7 @@ impl Panels {
             &std::env::var("LARP_HIDE_PIPELINE_BANNER").unwrap_or_default(),
             &std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default(),
         );
-        self.progress.start(hidden, render::pipeline_progress);
+        self.progress.start(hidden, render::shader_progress);
         loop {
             let event = if self.menu.is_some() {
                 heard.recv_timeout(Self::PADS)
@@ -837,7 +838,7 @@ impl Panels {
             self.progress.next = None;
             false
         } else {
-            self.progress.tick(now, render::pipeline_progress)
+            self.progress.tick(now, render::shader_progress)
         };
         let notice_changed = another || opacity_changed || menu != had_menu || before.position != self.style.position
             || old.banner_changed(self.view) || (!menu && progress_changed);
@@ -1056,7 +1057,7 @@ mod tests {
         let opaque = panels.hud(&view).unwrap();
         assert!(opaque.texels != shared.texels);
         assert_eq!(menu(&panels), lighter);
-        assert!(panels.progress.tick(Instant::now(), || (0, 20)));
+        assert!(panels.progress.tick(Instant::now(), || (0, 20, Default::default())));
         panels.notices(panels.room());
         let notice = panels.painted[3].as_ref().unwrap();
         let [w, h] = notice.size;
@@ -1074,7 +1075,7 @@ mod tests {
         let style = settings::Appearance { position: 4, opacity: 0.6, ..Default::default() };
         let mut panels = Panels { picture: [1920, 1080], style, ..Default::default() };
         let start = Instant::now();
-        assert!(panels.progress.tick(start, || (0, 25)));
+        assert!(panels.progress.tick(start, || (0, 25, Default::default())));
         for i in 0..=8 {
             let now = start + Duration::from_secs(i);
             panels.advisor.update(now, advisor::Mode::Auto, false, i * 30, |fps, _| advisor::Sample {

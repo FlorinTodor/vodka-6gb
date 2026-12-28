@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Separate cache activity from the F9 queue counts.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
@@ -61,7 +62,7 @@ pub mod frames;
 pub(crate) mod hdr;
 pub(crate) mod handles;
 mod hooks;
-pub(crate) use hooks::frame_cap;
+pub(crate) use hooks::{frame_cap, shader_progress};
 pub(crate) mod kept;
 pub(crate) mod labels;
 mod layouts;

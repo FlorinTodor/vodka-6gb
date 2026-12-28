@@ -140,7 +140,8 @@ For one launch, pass `--shader-progress hidden` or `--shader-progress shown` to 
 
 To use the active desktop profile from the command line, save it first. Add `--launcher-config "D:\My launcher\launcher-config.json"` to either `plan` or `play`, using the file saved by the desktop launcher. Check beside the launcher for a portable install, or in `%APPDATA%\app.skuza.vodka` for a normal Windows install. Older setups may use a different folder. The native launcher reads the file again each time and never writes to it. Omit the flag to return to the native defaults.
 
-- With `--launcher-config` only the resolution, VRAM and streaming budgets, texture cache limit, shader progress choice and manually enabled GPU crash details carry over. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
+- With `--launcher-config`, Native reads resolution, ultrawide, VRAM and streaming budgets, texture cache limit, shader progress and manually enabled GPU crash details. Explicit flags win in either order. Use `--dred off` to skip full diagnostics for a run.
+- The same flag reads four DualSense launch preferences from the active profile. These control adaptive triggers, trigger strength, haptics and the light bar. Enabled leaves device detection on Auto. To inherit the 19 controller choices from the desktop `settings.ini`, use **Play native** in the launcher. The command line reads only the launch preferences from the JSON file.
 - Native stays on Series X. The default resolution uses native `auto`. For a size outside the native list, add `--resolution auto` or choose a listed size. Preview the result with `plan`.
 - Other desktop settings, custom variables, paths, automatic crash tracking and inactive profiles stay separate. Preparation, the saved NVIDIA choice and driver permissions are unchanged.
 

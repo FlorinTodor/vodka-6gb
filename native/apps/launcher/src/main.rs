@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
@@ -39,7 +40,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress, manual GPU diagnostics and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -107,6 +108,7 @@ struct Session {
     desktop_stop: Option<String>,
     bindings: Option<PathBuf>,
     controller_only: Option<&'static str>,
+    pad_output: PadOutput,
     dred: Option<&'static str>,
     hide_pipeline_banner: bool,
     card_budget: Option<u64>,
@@ -133,6 +135,8 @@ struct Launch {
     dstorage_cache_gb: Option<u64>,
     gpu_crash_diagnostics: bool,
     hide_pipeline_banner: bool,
+    #[serde(flatten)]
+    pad_output: PadOutput,
 }
 
 impl Default for Launch {
@@ -144,7 +148,46 @@ impl Default for Launch {
             stream_budget: None,
             dstorage_cache_gb: None,
             gpu_crash_diagnostics: false,
+            pad_output: PadOutput::default(),
             hide_pipeline_banner: false,
+        }
+    }
+}
+
+// Direct --launcher-config accepts these four saved fields. The separate
+// desktop button supplies the same values to this helper for this play only.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PadOutput {
+    ds_triggers: Option<bool>,
+    ds_haptics: Option<bool>,
+    ds_trigger_strength: Option<String>,
+    ds_lightbar: Option<String>,
+}
+
+impl PadOutput {
+    fn from_desktop(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            ds_triggers: (get("LARP_DS_TRIGGERS").as_deref() == Some("0")).then_some(false),
+            ds_haptics: (get("LARP_DS_HAPTICS").as_deref() == Some("0")).then_some(false),
+            ds_trigger_strength: get("LARP_DS_TRIGGER_STRENGTH"),
+            ds_lightbar: get("LARP_DS_LIGHTBAR"),
+        }
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        // As in Normal, enabled means Auto. Force-on would affect Xbox pads.
+        if self.ds_triggers == Some(false) {
+            cmd.env("LARP_DS_TRIGGERS", "0");
+        }
+        if self.ds_haptics == Some(false) {
+            cmd.env("LARP_DS_HAPTICS", "0");
+        }
+        if let Some(strength @ ("strong" | "medium" | "weak" | "off")) = self.ds_trigger_strength.as_deref() {
+            cmd.env("LARP_DS_TRIGGER_STRENGTH", strength);
+        }
+        if let Some(color @ ("off" | "blue" | "red" | "amber" | "magenta" | "white")) = self.ds_lightbar.as_deref() {
+            cmd.env("LARP_DS_LIGHTBAR", color);
         }
     }
 }
@@ -630,9 +673,14 @@ impl Session {
             warmup,
             mods,
             mods_dir,
-            desktop_stop,
             bindings,
             controller_only,
+            pad_output: if desktop_stop.is_some() && config.is_none() {
+                PadOutput::from_desktop(|name| env::var(name).ok())
+            } else {
+                saved.pad_output
+            },
+            desktop_stop,
             dred,
             hide_pipeline_banner: hide_pipeline_banner.unwrap_or(saved.hide_pipeline_banner),
             card_budget,
@@ -789,6 +837,9 @@ impl Session {
             cmd.env("VODKA_NATIVE_WARMUP_LEARNED", "1");
         }
         if !check {
+            if !self.hosted && self.action != Action::Prepare {
+                self.pad_output.apply(&mut cmd);
+            }
             if let Some(icons) = self.controller_only {
                 cmd.env("VODKA_NATIVE_CONTROLLER_ONLY", "1")
                     .env("LARP_MNK", "0");

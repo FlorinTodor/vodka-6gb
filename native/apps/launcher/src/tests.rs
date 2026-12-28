@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
@@ -527,6 +528,36 @@ fn texture_cache_limit_only_applies_to_play() {
             assert_eq!(default.packages(), session.packages());
         }
     }
+}
+
+#[test]
+fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
+    let dir = Folder::new("controller profile");
+    let path = dir.0.join("launcher-config.json");
+    fs::write(&path, r#"{"launch":{"dsTriggers":false,"dsHaptics":false,"dsTriggerStrength":"weak","dsLightbar":"amber"}}"#).unwrap();
+    let read = |session: &Session, check| {
+        session.runtime(&dir.0, check).get_envs().filter_map(|(key, value)| {
+            let key = key.to_str()?;
+            key.starts_with("LARP_DS_").then_some((key.to_owned(), value?.to_str()?.to_owned()))
+        }).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let expected = std::collections::BTreeMap::from([
+        ("LARP_DS_TRIGGERS".to_owned(), "0".to_owned()),
+        ("LARP_DS_HAPTICS".to_owned(), "0".to_owned()),
+        ("LARP_DS_TRIGGER_STRENGTH".to_owned(), "weak".to_owned()),
+        ("LARP_DS_LIGHTBAR".to_owned(), "amber".to_owned()),
+    ]);
+    let mut session = dir.session("play", &config).unwrap();
+    assert_eq!(read(&session, false), expected);
+    assert!(read(&session, true).is_empty());
+    assert!(read(&dir.session("play", &[]).unwrap(), false).is_empty());
+    session.pad_output = PadOutput::from_desktop(|key| expected.get(key).cloned());
+    assert_eq!(read(&session, false), expected);
+    session.pad_output = PadOutput::from_desktop(|_| Some("1".to_owned()));
+    assert!(read(&session, false).is_empty());
+    fs::write(&path, r#"{"launch":{"dsTriggers":true,"dsHaptics":true,"dsTriggerStrength":"bad","dsLightbar":"dynamic"}}"#).unwrap();
+    assert!(read(&dir.session("plan", &config).unwrap(), false).is_empty());
 }
 
 #[test]

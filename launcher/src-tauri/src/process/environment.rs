@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 use super::*;
 
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
@@ -200,6 +201,26 @@ pub(super) fn build(
             },
         },
     )
+}
+
+pub(super) fn dualsense_output(child: &mut Command, launch: &config::LaunchOptions) {
+    // DualSense: left unset when on, so they turn on only while a PlayStation
+    // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
+    if !launch.ds_triggers {
+        child.env("LARP_DS_TRIGGERS", "0");
+    }
+    if !launch.ds_haptics {
+        child.env("LARP_DS_HAPTICS", "0");
+    }
+    if matches!(
+        launch.ds_trigger_strength.as_str(),
+        "strong" | "medium" | "weak" | "off"
+    ) {
+        child.env("LARP_DS_TRIGGER_STRENGTH", &launch.ds_trigger_strength);
+    }
+    if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
+        child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
+    }
 }
 
 fn set_custom_env(child: &mut Command, launch: &config::LaunchOptions) -> Result<()> {
@@ -561,23 +582,7 @@ fn build_for_adapter(
     } else {
         child.env_remove("LARP_RAIN_FIX");
     }
-    // DualSense: left unset when on, so they turn on only while a PlayStation
-    // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
-    if !launch.ds_triggers {
-        child.env("LARP_DS_TRIGGERS", "0");
-    }
-    if !launch.ds_haptics {
-        child.env("LARP_DS_HAPTICS", "0");
-    }
-    if matches!(
-        launch.ds_trigger_strength.as_str(),
-        "strong" | "medium" | "weak" | "off"
-    ) {
-        child.env("LARP_DS_TRIGGER_STRENGTH", &launch.ds_trigger_strength);
-    }
-    if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
-        child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
-    }
+    dualsense_output(&mut child, launch);
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
     }

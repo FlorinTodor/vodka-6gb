@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-28. Carry the active mod profile into the separate play button.
 // VODKA Continued, 2026-12-28. Carry Auto with Ultrawide through the standalone shortcut.
@@ -73,6 +74,12 @@ fn play_command(
             }
         }
     }
+    // Match the profile used for hosted play without inheriting forced
+    // effects from a parent process. Enabled still means Auto.
+    for key in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_LIGHTBAR"] {
+        cmd.env_remove(key);
+    }
+    crate::process::environment::dualsense_output(&mut cmd, launch);
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
     } else if launch.ultrawide {
@@ -525,6 +532,39 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn native_play_passes_only_the_profiles_controller_output_choices() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut c = Config::default();
+        c.paths.game_dir = base.join("game");
+        c.paths.data_dir = base.join("data");
+        std::fs::create_dir(&c.paths.game_dir).unwrap();
+        std::fs::create_dir(&c.paths.data_dir).unwrap();
+        let make = |c: &Config| play_command(Path::new("helper"), c, "id", base, None).unwrap();
+        let ordinary = make(&c);
+        let env = ordinary.get_envs().collect::<std::collections::HashMap<_, _>>();
+        for name in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_LIGHTBAR"] {
+            assert_eq!(env.get(OsStr::new(name)), Some(&None));
+        }
+        assert_eq!(env[OsStr::new("LARP_DS_TRIGGER_STRENGTH")], Some(OsStr::new("strong")));
+        c.launch.ds_triggers = false;
+        c.launch.ds_haptics = false;
+        c.launch.ds_trigger_strength = "weak".into();
+        c.launch.ds_lightbar = "amber".into();
+        let custom = make(&c);
+        let env = custom.get_envs().collect::<std::collections::HashMap<_, _>>();
+        for (key, value) in [
+            ("LARP_DS_HAPTICS", "0"),
+            ("LARP_DS_TRIGGERS", "0"),
+            ("LARP_DS_TRIGGER_STRENGTH", "weak"),
+            ("LARP_DS_LIGHTBAR", "amber"),
+        ] {
+            assert_eq!(env[OsStr::new(key)], Some(OsStr::new(value)));
+        }
     }
 
     #[test]

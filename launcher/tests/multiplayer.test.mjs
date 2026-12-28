@@ -7,8 +7,9 @@ import { launcherScript, modules } from './launcher-source.mjs'
 const file = modules.find(module => module.fileName === 'pages/multiplayer.ts')
 const source = file.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText().replace(/^export /, '')).join('\n')
 const list = [
-  { name: 'Vice <b>RP</b>', description: 'Serious', tags: ['build-any', 'roleplay'], players: 40, maxPlayers: 64, join: '1.2.3.4:30120', fingerprint: 'ab'.repeat(32) },
-  { name: 'Cruise', description: 'Cars and races', tags: ['freeroam'], players: 3, maxPlayers: 32, join: 'cars.example:30120', fingerprint: 'cd'.repeat(32) },
+  { name: 'Vice <b>RP</b>', description: 'Serious', tags: ['build-any', 'roleplay'], players: 40, maxPlayers: 64, join: '1.2.3.4:30120', fingerprint: 'ab'.repeat(32), mode: 'any' },
+  { name: 'Cruise', description: 'Cars and races', tags: ['freeroam'], players: 3, maxPlayers: 32, join: 'cars.example:30120', fingerprint: 'cd'.repeat(32), mode: 'free' },
+  { name: 'Cruise story', description: '', tags: [], players: 1, maxPlayers: 32, join: 'cars.example:30120', fingerprint: 'cd'.repeat(32), mode: 'story' },
 ]
 
 function fixture(fasterMp, more = {}) {
@@ -56,7 +57,7 @@ test('the page shows the name, the servers and escapes what strangers wrote', as
 test('Play online saves the name and hands the chosen server to this start only', async () => {
   const s = fixture(on)
   await s.openMultiplayer()
-  s.nodes['mp-servers'] = { querySelector: () => ({ value: 'cars.example:30120' }) }
+  s.nodes['mp-servers'] = { querySelector: () => ({ value: 'story cars.example:30120' }) }
   s.wire()
   s.nodes['mp-servers'].onchange()
   s.calls.length = 0
@@ -64,7 +65,7 @@ test('Play online saves the name and hands the chosen server to this start only'
   await s.handOverServer()
   assert.deepEqual(plain(s.calls), [
     ['set_multiplayer_name', { name: 'Alex' }],
-    ['join_at_start', { server: { join: 'cars.example:30120', fingerprint: 'cd'.repeat(32) } }],
+    ['join_at_start', { server: { join: 'cars.example:30120', fingerprint: 'cd'.repeat(32), mode: 'story' } }],
     ['join_at_start', { server: null }],
   ])
   const without = fixture({ installed: false, enabled: false })

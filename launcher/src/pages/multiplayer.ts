@@ -14,8 +14,11 @@ import './multiplayer.css'
 
 export type Server = {
   name: string; description: string; tags: string[]; players: number; maxPlayers: number
-  join: string; fingerprint: string
+  join: string; fingerprint: string; mode: 'free' | 'story' | 'any'
 }
+
+/** One server can be listed once for each mode. */
+const idOf = (server: Server) => `${server.mode} ${server.join}`
 
 /** More rows than anyone reads. The search finds the others. */
 const MOST_ROWS = 60
@@ -24,7 +27,7 @@ let servers: Server[] | undefined
 let loading = false
 let failed = false
 let query = ''
-/** The chosen server's address, or '' to choose in the game. */
+/** The chosen entry's id, or '' to choose in the game. */
 let chosen = ''
 let name = ''
 let nameRead = false
@@ -45,10 +48,10 @@ export function foundServers(list: Server[], text: string): Server[] {
 }
 
 function serverRow(server: Server | undefined): string {
-  const join = server?.join ?? ''
+  const id = server ? idOf(server) : ''
   const tags = server?.tags.filter(tag => !tag.startsWith('build-')) ?? []
   return `<label class="mp-server"${server ? ` title="${esc(server.description)}"` : ''}>
-    <input type="radio" name="mp-server" value="${esc(join)}"${join === chosen ? ' checked' : ''}>
+    <input type="radio" name="mp-server" value="${esc(id)}"${id === chosen ? ' checked' : ''}>
     <span class="mp-server-name"><bdi>${server ? esc(server.name) : tx('Choose in the game with F8')}</bdi>
       ${tags.length ? `<small><bdi>${esc(tags.join(' · '))}</bdi></small>` : ''}</span>
     ${server ? `<span class="mp-players" title="${tx('Players')}">${server.players}/${server.maxPlayers}</span>` : ''}
@@ -60,7 +63,7 @@ function rows(): string {
   if (failed) return `<p class="mp-note" role="alert">${tx('The server list could not be loaded.')}</p>`
   const found = foundServers(servers ?? [], query)
   // The chosen one stays in sight while the player searches.
-  const own = servers?.find(server => server.join === chosen)
+  const own = servers?.find(server => idOf(server) === chosen)
   const shown = [...(own ? [own] : []), ...found.filter(server => server !== own).slice(0, MOST_ROWS)]
   return serverRow(undefined) + shown.map(serverRow).join('') + (found.length ? '' : `<p class="mp-note">${tx('No server matches.')}</p>`)
 }
@@ -122,7 +125,7 @@ async function refreshServers(): Promise<void> {
   views.renderPane('Multiplayer')
   try {
     servers = await invoke<Server[]>('multiplayer_servers')
-    if (!servers.some(server => server.join === chosen)) chosen = ''
+    if (!servers.some(server => idOf(server) === chosen)) chosen = ''
   } catch {
     failed = true
   } finally {
@@ -146,7 +149,7 @@ export async function openMultiplayer(): Promise<void> {
 export async function handOverServer(): Promise<void> {
   const server = joining
   joining = undefined
-  if (server) await invoke('join_at_start', { server: { join: server.join, fingerprint: server.fingerprint } })
+  if (server) await invoke('join_at_start', { server: { join: server.join, fingerprint: server.fingerprint, mode: server.mode } })
   // Not worth a refused start: the mod drops an old choice by itself after 15 minutes.
   else if (state.mods?.fasterMp?.installed) await invoke('join_at_start', { server: null }).catch(() => undefined)
 }
@@ -158,7 +161,7 @@ export async function playOnline(play: () => Promise<void>): Promise<void> {
   } catch (error) {
     return setNotice(error, true)
   }
-  joining = servers?.find(server => server.join === chosen)
+  joining = servers?.find(server => idOf(server) === chosen)
   try { await play() } finally { joining = undefined }
 }
 

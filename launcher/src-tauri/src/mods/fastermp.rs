@@ -118,6 +118,28 @@ pub struct Server {
     max_players: u32,
     join: String,
     fingerprint: String,
+    mode: Mode,
+}
+
+/// What a server's entry is for. One server can have an entry for each.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Free,
+    Story,
+    Any,
+}
+
+impl Mode {
+    /// As `mode` in the mod's `ui/list.rs`: it joins only an entry whose name says
+    /// the same as the choice.
+    fn of(name: &str) -> Self {
+        match name.rsplit_once(" (") {
+            Some((_, end)) if end.eq_ignore_ascii_case("story mode)") => Self::Story,
+            Some((_, end)) if end.eq_ignore_ascii_case("free roam)") => Self::Free,
+            _ => Self::Any,
+        }
+    }
 }
 
 /// The server to join once the world is there.
@@ -125,6 +147,7 @@ pub struct Server {
 pub struct Choice {
     join: String,
     fingerprint: String,
+    mode: Mode,
 }
 
 fn address_fits(join: &str) -> bool {
@@ -171,6 +194,7 @@ fn parse_servers(body: &[u8]) -> Result<Vec<Server>> {
         .filter_map(|row| serde_json::from_value::<Row>(row).ok())
         .filter(|row| address_fits(&row.join) && fingerprint_fits(&row.fingerprint))
         .map(|row| Server {
+            mode: Mode::of(&row.name),
             name: tidy(&row.name, 80),
             description: tidy(&row.description, 200),
             tags: row.tags.iter().map(|tag| tidy(tag, 24)).filter(|tag| !tag.is_empty() && tag != "first-join-v1").take(6).collect(),
@@ -205,7 +229,12 @@ fn save_choice(dir: &Path, choice: Option<&Choice>) -> Result<()> {
     };
     ensure!(address_fits(&choice.join) && fingerprint_fits(&choice.fingerprint), "This server cannot be joined from here.");
     fs::create_dir_all(dir)?;
-    quit_game::write(&file, format!("{} {} any", choice.join, choice.fingerprint.to_ascii_lowercase()).as_bytes())
+    let mode = match choice.mode {
+        Mode::Free => "free",
+        Mode::Story => "story",
+        Mode::Any => "any",
+    };
+    quit_game::write(&file, format!("{} {} {mode}", choice.join, choice.fingerprint.to_ascii_lowercase()).as_bytes())
 }
 
 pub fn set(config: &Config, enabled: bool) -> Result<()> {
@@ -438,10 +467,12 @@ mod tests {
     #[test]
     fn a_chosen_server_is_handed_over_once_and_taken_back() {
         let dir = tempfile::tempdir().unwrap();
-        let choice = |join: &str, fingerprint: String| Choice { join: join.into(), fingerprint };
+        let choice = |join: &str, fingerprint: String| Choice { join: join.into(), fingerprint, mode: Mode::Any };
         save_choice(dir.path(), Some(&choice("play.example.com:30120", "AB".repeat(32)))).unwrap();
         // `<address> <fingerprint> any`, as `parse` in the mod's launch.rs takes it.
         assert_eq!(fs::read_to_string(dir.path().join(JOIN_FILE)).unwrap(), format!("play.example.com:30120 {} any", "ab".repeat(32)));
+        save_choice(dir.path(), Some(&Choice { mode: Mode::Story, ..choice("[::1]:1", "ab".repeat(32)) })).unwrap();
+        assert!(fs::read_to_string(dir.path().join(JOIN_FILE)).unwrap().ends_with(" story"));
         for bad in [choice("a b:1", "ab".repeat(32)), choice("host", "ab".repeat(32)), choice("host:0", "ab".repeat(32)), choice("host:1", "ab".into())] {
             assert!(save_choice(dir.path(), Some(&bad)).is_err());
         }
@@ -463,6 +494,12 @@ mod tests {
         let shown: Vec<_> = servers.iter().map(|s| (s.name.as_str(), s.players, s.tags.len())).collect();
         assert_eq!(shown, [("Full", 16, 0), ("One two", 1, 1)]);
         assert!(parse_servers(b"<html>").is_err());
+        // The mode is read from the whole name, also where the shown one is cut.
+        let long = format!("{} (free roam)", "x".repeat(100));
+        for (name, mode) in [("A (Free Roam)", Mode::Free), ("A (story mode)", Mode::Story), ("A (Free Roam) EU", Mode::Any), ("A", Mode::Any), (long.as_str(), Mode::Free)] {
+            let body = format!(r#"{{"servers":[{{"name":"{name}","join":"1.2.3.4:1","fingerprint":"{print}"}}]}}"#);
+            assert_eq!(parse_servers(body.as_bytes()).unwrap()[0].mode, mode, "{name}");
+        }
     }
 
     #[test]

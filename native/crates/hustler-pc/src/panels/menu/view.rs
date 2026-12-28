@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -587,6 +588,45 @@ mod tests {
         assert!(!visual.neural_changed(|| "Updating".into()));
         assert!(visual.neural_changed(|| "Active".into()));
         assert!(visual.neural_changed(String::new));
+    }
+
+    #[test]
+    fn image_quality_uses_normal_controls_and_explains_native_filter_support() {
+        let normal = |key: &str| larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+        for provider in 0..4 {
+            for strength in 0..=10 {
+                for filter in 0..3 {
+                    let options = vec![
+                        option("upscaler", Some(provider)),
+                        option("upscaler_mode", Some(2)),
+                        option("upscaler_sharpening", Some(strength)),
+                        option("upscaler_sharpener", Some(filter)),
+                        option("ray_reconstruction", Some(0)),
+                    ];
+                    let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+                    let items = &menu.leaves[0].items;
+                    let locate = |key| items.iter().position(|item| item.key == key);
+                    assert_eq!(locate("upscaler_mode").is_some(), provider > 0);
+                    assert_eq!(locate("upscaler_sharpening").is_some(), provider > 0);
+                    assert!(locate("ray_reconstruction").is_some());
+                    let key = "upscaler_sharpener";
+                    let selected = locate(key);
+                    assert_eq!(selected.is_some(), provider > 0 && strength > 0);
+                    let Some(index) = selected else { continue };
+                    let def = normal(key);
+                    let order = catalog::order(def);
+                    let at = order.iter().position(|&i| i == filter).unwrap();
+                    menu.places[0] = index;
+                    let panel = menu.build(None);
+                    let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                    let Control::Stepper { value, index, count } = &row.control else { panic!() };
+                    assert_eq!((*index, *count), (at, order.len()));
+                    assert_eq!(row.label, catalog::words(key).label);
+                    assert_eq!(*value, catalog::choice(key, def.choices[filter].text));
+                    assert!(panel.info.about.contains("RCAS, CAS and NIS work with DLSS, FSR and XeSS"));
+                }
+            }
+        }
     }
 
     #[test]

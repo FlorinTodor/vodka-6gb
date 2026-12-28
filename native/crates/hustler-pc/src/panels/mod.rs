@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -476,7 +477,9 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                         row.label = words.label;
                         if !matches!(row.is, Is::Unavailable(_)) && !key.starts_with("controller_touchpad")
                             && !matches!(key, "anti_lag" | "frame_generator") {
-                            row.about = if key == "frame_warp" {
+                            row.about = if key == "upscaler_sharpener" {
+                                "RCAS, CAS and NIS work with DLSS, FSR and XeSS. Set Sharpness to Off to disable the filter."
+                            } else if key == "frame_warp" {
                                 "Experimental. Shifts each frame to your latest aim. Needs an RTX GPU. Works with upscaling off, too. Use DLSS frame generation or turn frame generation off."
                             } else {
                                 words.about

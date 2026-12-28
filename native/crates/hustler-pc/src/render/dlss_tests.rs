@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 //! DLSS on the card, through the recorder: a picture of one colour comes out as that colour, at the output's size.
@@ -132,6 +133,17 @@ fn vendor_readback(sequence: &[bool]) {
         assert!(rec.aside(&textures, |list| textures.iter().zip(&these).for_each(|(t, (_, value))| fill(&d, list, t, *value))));
     }
     d.quiet();
+    // These preferences are global. The device guard also serializes the
+    // other settings tests that write them. Restore even on a failed readback.
+    struct Restore(f32, sharpen::Mode);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            sharpen::ask(f64::from(self.0));
+            sharpen::ask_mode(self.1 as u32);
+            sharpen::trim_disabled();
+        }
+    }
+    let _restore = Restore(sharpen::strength(), sharpen::mode());
     let mut vendor = dlss::tests::Vendor::new(&d.gpu.device, render, output);
     let missing = d.m.take(0x100);
     for (turn, &amd) in sequence.iter().enumerate() {
@@ -142,7 +154,36 @@ fn vendor_readback(sequence: &[bool]) {
         }
         d.quiet();
         vendor.switch(amd, turn as u64);
-        for i in 0..4 {
+        // Settle without a filter, switch each one on in turn, then
+        // switch back off without rebuilding the upscaling context.
+        for i in 0..8 {
+            let mode = match i {
+                4 => Some(sharpen::Mode::Rcas),
+                5 => Some(sharpen::Mode::Cas),
+                6 => Some(sharpen::Mode::Nis),
+                _ => None,
+            };
+            // A missed vendor write must fail even when the filter reuses
+            // its scratch texture. Give every filter distinct input pixels.
+            let expected = match mode {
+                Some(sharpen::Mode::Rcas) => [0.125, 0.5, 0.25, 1.0],
+                Some(sharpen::Mode::Cas) => [0.25, 0.125, 0.5, 1.0],
+                Some(sharpen::Mode::Nis) => [0.5, 0.125, 0.25, 1.0],
+                None => want,
+            };
+            if i >= 4 {
+                // SAFETY: the preceding readback waited for these textures.
+                unsafe {
+                    assert!(rec.aside(&textures[..4], |list| {
+                        fill(&d, list, &textures[0], expected);
+                        fill(&d, list, &textures[3], [0.0; 4]);
+                    }));
+                }
+                d.quiet();
+            }
+            sharpen::ask_mode(mode.unwrap_or(sharpen::Mode::Rcas) as u32);
+            sharpen::ask(if mode.is_some() { 0.5 } else { 0.0 });
+            sharpen::trim_disabled();
             // A nonresident optional texture is treated as absent.
             let masks = if amd && i >= 2 { [base + 0x40, base + 0x50] } else { [0; 2] };
             let exposure = if i == 1 { missing } else { 0 };
@@ -150,14 +191,27 @@ fn vendor_readback(sequence: &[bool]) {
             // SAFETY: recorder and textures remain live through execution.
             unsafe {
                 rec.upscale([base, base + 0x10, base + 0x20, exposure, masks[0], masks[1], base + 0x30], None, |list, given| {
+                    // Vendor::new uses FFX_HDR. Follow the production
+                    // dispatch through the scratch target and Recorder.
+                    given.prepare(output, true);
+                    assert_eq!(given.sharpen.is_some(), mode.is_some(), "{name} {mode:?}");
+                    if let Some(expected) = mode {
+                        assert_eq!(sharpen::mode(), expected);
+                        assert_ne!(given.target(), given.output);
+                    } else {
+                        assert_eq!(given.target(), given.output);
+                    }
                     result = vendor.picture(list, given, i);
                 }).unwrap();
             }
             result.unwrap();
+            if i >= 3 {
+                let got = middle(&d, &textures[3].resource, output);
+                println!("{name} {render:?} to {output:?} filter {mode:?}: {got:?}");
+                assert!(got.iter().zip(&expected).take(3).all(|(g, w)| (g - w).abs() < 0.05),
+                    "{name} {mode:?}: {got:?}, expected {expected:?}");
+            }
         }
-        let got = middle(&d, &textures[3].resource, output);
-        println!("{name} {render:?} to {output:?}: {got:?}");
-        assert!(got.iter().zip(&want).take(3).all(|(g, w)| (g - w).abs() < 0.05), "{got:?}");
         let complaints = d.gpu.complaints();
         assert!(complaints.is_empty(), "{}", complaints.join(" | "));
     }

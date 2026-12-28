@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
@@ -231,10 +232,10 @@ impl Menu {
     }
 
     pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
-        self.build_with_lamp_notice(limiter, crate::render::pipelines::shadow_warning())
+        self.build_with_notices(limiter, crate::render::pipelines::shadow_warning(), crate::render::streamline::package_notice())
     }
 
-    fn build_with_lamp_notice(&mut self, limiter: Option<Limiter>, lamp: Option<&str>) -> SettingsView {
+    fn build_with_notices(&mut self, limiter: Option<Limiter>, lamp: Option<&str>, package: Option<&str>) -> SettingsView {
         let page = &self.leaves[self.leaf];
         let snapshot = self.generation.clone().or_else(|| {
             page.items.iter().any(|item| matches!(item.key, GENERATOR | MULTIPLIER))
@@ -299,15 +300,25 @@ impl Menu {
                         problem: false,
                     });
                 }
-                if status.is_none() && report.blocked && snapshot.live.running.is_none() {
-                    status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
-                }
                 if matches!(item.key, "frame_warp" | "frame_warp_reach")
                     && status.as_ref().is_none_or(|s| !s.problem)
                     && let Some(text) = self.warp {
                     status = Some(Status { text: text.into(), problem: false });
                 }
+                let stopped = report.blocked && snapshot.live.running.is_none();
                 info = item.info(&snapshot, changed, report);
+                if matches!(item.key, MULTIPLIER | GENERATOR) && let Some(why) = package {
+                    // Keep the current generator's limit or restart instructions on the card.
+                    // A startup failure can outlive several provider changes.
+                    if info.notice.is_none() {
+                        info.notice = Some(why.into());
+                    } else if status.is_none() {
+                        status = Some(Status { text: why.into(), problem: true });
+                    }
+                }
+                if status.is_none() && stopped {
+                    status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
+                }
                 if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction")
                     && !matches!(item.is, Is::Unavailable(_)) && !confirm
                     && !matches!(self.said, Some((_, Notice::Failed(_)))) {
@@ -840,7 +851,7 @@ mod tests {
         assert!(matches!(row.control, Control::Switch(false)));
         assert_eq!(row.tag, Some("Next start".into()));
         assert_eq!(panel.status.unwrap().text, "This run: On");
-        let fallback = menu.build_with_lamp_notice(None, Some("Filter refused"));
+        let fallback = menu.build_with_notices(None, Some("Filter refused"), None);
         assert_eq!(fallback.info.notice.as_deref(), Some("Filter refused"));
         assert!(fallback.status.is_none());
         assert_eq!(menu.settle(), Some(Act::Set { key, to: 1 }));
@@ -982,6 +993,43 @@ mod tests {
         m.act(Do::Down, now);
         assert_eq!(m.act(Do::Enter, now), []);
         assert_eq!(m.act(Do::Enter, now), [Act::Told("reset_pad")]);
+    }
+
+    #[test]
+    fn package_errors_preserve_current_generation_advice() {
+        use generation::{Blocked, Cap};
+        let inherited = |key: &str, usual: &str| {
+            let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            item(&settings::Shown { def, usual: usual.into(), pick: None, started: None, custom: None, fixed: None })
+        };
+        let items = vec![inherited(MULTIPLIER, "4x"), inherited(GENERATOR, "fsr")];
+        let mut menu = Menu::new(vec![Leaf { name: "Graphics", items }]);
+        let mut state = MenuState::default();
+        state.live.upscaling = true;
+        state.live.generators = [Err(Blocked::NeedsUnlock), Ok(Cap { most: 2, known: true }), Err(Blocked::Startup)];
+        let why = "DLSS INT8 could not load.";
+        for index in [0, 1] {
+            menu.places[0] = index;
+            for (running, prefix) in [(None, "Limited to"), (Some((Backend::Fsr, 2)), "Active at")] {
+                state.live.running = running;
+                menu.generation = Some(state.clone());
+                let panel = menu.build_with_notices(None, None, Some(why));
+                assert_eq!(panel.info.notice.unwrap(), format!("{prefix} 2x. FSR supports up to 2x."));
+                let status = panel.status.unwrap();
+                assert!(status.problem && status.text == why);
+            }
+        }
+        state.live.running = None;
+        state.live.generators[1] = Err(Blocked::NotInstalled);
+        menu.generation = Some(state);
+        let missing = menu.build_with_notices(None, None, Some(why));
+        assert!(missing.info.notice.unwrap().contains("Install it under System"));
+        assert_eq!(missing.status.unwrap().text, why);
+        menu.leaves[0].items[1] = inherited(GENERATOR, "xess");
+        let switched = menu.build_with_notices(None, None, Some(why));
+        assert!(switched.info.notice.unwrap().contains("Restart the game to use it"));
+        assert_eq!(switched.status.unwrap().text, why);
+        assert_eq!(menu.build_with_notices(None, None, None).status.unwrap().text, "Frame generation is not running.");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
@@ -556,21 +557,63 @@ fn helper() -> bool {
     true
 }
 
+#[path = "../../../../mfg_menu.rs"]
+mod mfg_menu;
+
+static PACKAGE_NOTICE: OnceLock<&'static str> = OnceLock::new();
+
+pub(crate) fn package_notice() -> Option<&'static str> {
+    PACKAGE_NOTICE.get().copied()
+}
+
+fn package_problem(message: &'static str) {
+    tracing::warn!("{message}");
+    let _ = PACKAGE_NOTICE.set(message);
+}
+
+// The desktop only knows the card. Wait until after the Native file and
+// launch defaults have resolved. XeSS already returned before Streamline.
+fn desktop_mfg(minimum: Option<&str>, dlss: bool, extras: u32) -> bool {
+    dlss && match minimum {
+        Some("2") => extras >= 1,
+        Some("3") => extras >= 2,
+        _ => false,
+    }
+}
+
 /// What the launcher chose for this card's frame generation, loaded before Streamline and NGX as the normal renderer does: the MFG Unlocker, the
 /// DLSS INT8 package, or neither.
 fn chosen_runtime() {
-    let unlocker = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty());
+    let minimum = std::env::var("VODKA_NATIVE_MFG_FROM").ok();
+    let desktop = desktop_mfg(minimum.as_deref(), super::framegen::allows_dlss(), requested());
+    let unlocker = if desktop {
+        let file = std::env::var_os("VODKA_NATIVE_MFG_FILE").filter(|p| !p.is_empty());
+        if file.is_none() {
+            package_problem("MFG is missing or unverified. Check the launcher package or custom DLL and restart.");
+        }
+        file
+    } else {
+        std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty())
+    };
     let [its_turn, package] = providers(unlocker.is_some(), dlss_int8_wanted(), dlss_int8_fg());
+    if !its_turn && std::env::var_os("VODKA_NATIVE_INT8_MISSING").is_some() {
+        package_problem("DLSS INT8 is missing or unverified. Check the launcher package and restart.");
+    }
     if let Some(path) = unlocker.filter(|_| its_turn) {
         let as_streamline_says = std::env::var("LARP_MFG_STREAMLINE_MOST").is_ok_and(|v| v.trim() == "1");
+        if desktop && let Ok(root) = std::env::current_dir() {
+            mfg_menu::mark_mfg_menu_seen(&root);
+        }
         if std::path::absolute(&path).is_ok_and(|path| library(&path)) {
             STOOD_IN.store(true, Relaxed);
             UNLOCKED.store(!as_streamline_says, Relaxed);
+        } else {
+            package_problem("MFG could not load. Check the package and restart.");
         }
     }
     if package {
         int8();
-    } else if dlss_int8_wanted() {
+    } else if dlss_int8_wanted() && !desktop {
         tracing::warn!("frame generation: DLSS INT8 is not loaded, its upscaling either: the MFG Unlocker is, and the two cannot share a process (LARP_DLSS_INT8_FG)");
     }
 }
@@ -583,20 +626,34 @@ fn int8() {
         Some(dir) => std::path::absolute(dir),
         None => std::env::current_exe().map(|exe| exe.with_file_name("dlss-int8")),
     };
-    let Ok(dir) = dir else { return };
-    if let Some(missing) = [dir.join("dlssg_sm86.dll"), dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll")].iter().find(|p| !p.is_file()) {
-        tracing::warn!("frame generation: DLSS INT8 is asked for and {} is not there", missing.display());
-        return;
-    }
-    let ini = dir.join("dlssg_sm86.ini");
-    if let Err(error) = std::fs::write(&ini, dlss_int8_ini(sr, rr, dlss_int8_fg())) {
-        tracing::warn!("frame generation: {} could not be written ({error})", ini.display());
-        return;
-    }
-    if library(&dir.join("dlssg_sm86.dll")) && dlss_int8_fg() {
+    let Ok(dir) = dir else {
+        return package_problem("DLSS INT8 folder could not be resolved. Check the package and restart.");
+    };
+    let generation = dlss_int8_fg();
+    if let Err(why) = load_int8(&dir, sr, rr, generation, library) {
+        package_problem(why);
+    } else if generation {
         INT8_GENERATION.store(true, Relaxed);
         STOOD_IN.store(true, Relaxed);
     }
+}
+
+fn load_int8(dir: &Path, sr: &str, rr: &str, generation: bool, load: impl FnOnce(&Path) -> bool) -> Result<(), &'static str> {
+    let dll = dir.join("dlssg_sm86.dll");
+    let backend = dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll");
+    if let Some(missing) = [&dll, &backend].into_iter().find(|p| !p.is_file()) {
+        tracing::warn!("frame generation: DLSS INT8 is asked for and {} is not there", missing.display());
+        return Err("DLSS INT8 files are missing. Check the package and restart.");
+    }
+    let ini = dir.join("dlssg_sm86.ini");
+    if let Err(error) = std::fs::write(&ini, dlss_int8_ini(sr, rr, generation)) {
+        tracing::warn!("frame generation: {} could not be written ({error})", ini.display());
+        return Err("Cannot write DLSS INT8 settings. Check folder permissions and restart.");
+    }
+    if !load(&dll) {
+        return Err("DLSS INT8 could not load. Check the package and restart.");
+    }
+    Ok(())
 }
 
 /// Loads a library that has to be there before Streamline, for the run. True if it is there.
@@ -1717,6 +1774,51 @@ pub(crate) fn line() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn int8_reports_startup_failures_and_accepts_upscaling_alone() {
+        use std::fs;
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("native-int8-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dll = root.join("dlssg_sm86.dll");
+        let ini = root.join("dlssg_sm86.ini");
+        let backend = root.join("dlssg_sm86/backend/sm86_backend.dll");
+        fs::write(&dll, b"fixture").unwrap();
+        let rejected = || load_int8(&root, "M-INT8", "Mixed", true, |_| panic!("not ready")).unwrap_err();
+        assert!(rejected().contains("missing"));
+        fs::create_dir_all(backend.parent().unwrap()).unwrap();
+        fs::write(backend, b"fixture").unwrap();
+        fs::create_dir(&ini).unwrap();
+        assert!(rejected().contains("write"));
+        fs::remove_dir(&ini).unwrap();
+        for generation in [false, true] {
+            let start = |ok| load_int8(&root, "M-INT8", "Mixed", generation, |path| {
+                assert_eq!(path, dll);
+                ok
+            });
+            assert!(start(false).unwrap_err().contains("load"));
+            assert!(start(true).is_ok());
+            assert_eq!(fs::read_to_string(&ini).unwrap(), dlss_int8_ini("M-INT8", "Mixed", generation));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_hook_uses_the_effective_native_rate_and_provider() {
+        for minimum in [None, Some("2"), Some("3"), Some("4")] {
+            for extras in 0..=5 {
+                for dlss in [false, true] {
+                    let active = desktop_mfg(minimum, dlss, extras);
+                    let rate = extras + 1;
+                    assert_eq!(active, dlss && ((minimum == Some("2") && rate >= 2) || (minimum == Some("3") && rate >= 3)));
+                    // Ada can also have INT8 upscaling selected. Only one
+                    // package can load, and 2x does not need an unlocker.
+                    assert_eq!(providers(active, true, false), [active, !active]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn frame_generation_reports_the_support_check_result() {

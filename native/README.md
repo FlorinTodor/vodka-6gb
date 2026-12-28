@@ -176,6 +176,17 @@ For standalone play with an optional NVIDIA package, install its verified files 
 
 The same options work with plan. Play checks the files before starting. Neither package is fetched by prepare. The desktop launcher manages its own selection. The adapter, driver and installed runtime determine which modes can run.
 
+**Play native** uses the desktop's NVIDIA package choices with the settings active at Native startup.
+On RTX 20 and 30, DLSS INT8 takes priority when selected. Otherwise, Unlock frame generation applies to
+DLSS requests starting at 2x on RTX 20 and 30 and 3x on RTX 40. Auto also qualifies. FSR and Off skip
+the unlocker. XeSS reserves presentation at startup and skips both packages. Changing packages requires a restart.
+
+Managed files are checked on each start, including replacements. Play native checks the standalone SDK first,
+then the desktop installation. The installation's INT8 files are staged in the Native cache so the mode file
+stays outside the installation. A custom MFG DLL selected in the desktop launcher overrides the managed copy.
+Only choose a custom DLL you trust and use its full path. An invalid path leaves the unlocker unavailable
+without blocking play. Check the two frame generation rows in F10 for package errors.
+
 Use plan to preview the requested features. The game checks the device and driver at startup. In **F10 > Graphics**, choose DLSS, FSR or XeSS upscaling before enabling frame generation. Generation defaults to Off. Auto tries DLSS-G through Streamline, then FSR, then XeSS. FSR generates at 2x. If Streamline owns the window, save XeSS and a multiplier and restart to switch to XeSS generation. See [Frame generation](docs/PC_RENDER.md#frame-generation) for provider requirements and Frame Warp.
 
 **Play native** follows your active desktop profile’s saved choices for **Depth of field**, **Vignette**, **Aim and speed vignette**, **Dark screen edges** and **Heat haze**. Override them in **F10 > Graphics**. Reset follows the launch profile again. Restart after changing or resetting **Aim and speed vignette**. The other four take effect immediately. Without a saved choice, depth of field starts Off because it can flicker around bright lights with shaders built from source. The other four effects start On.

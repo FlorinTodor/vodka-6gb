@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
@@ -86,6 +87,50 @@ impl Helper {
     }
 }
 
+// Play native can offer two candidates on Ada. Only the renderer
+// knows whether the player's Native INI overrides the desktop profile.
+#[derive(Default)]
+struct DesktopPackages {
+    mfg_from: Option<u8>,
+    custom: Option<PathBuf>,
+    int8: Option<(String, bool)>,
+}
+
+impl DesktopPackages {
+    fn requested(&self) -> bool {
+        self.mfg_from.is_some() || self.int8.is_some() || self.custom.is_some()
+    }
+
+    fn valid(&self) -> bool {
+        (self.custom.is_none() || self.mfg_from.is_some())
+            && !(self.mfg_from.is_some() && self.int8.as_ref().is_some_and(|(_, fg)| *fg))
+    }
+
+    fn configure(&self, cmd: &mut Command, mut verified: impl FnMut(&str) -> Option<PathBuf>) {
+        if let Some(minimum) = self.mfg_from {
+            cmd.env("VODKA_NATIVE_MFG_FROM", minimum.to_string());
+            // An explicit custom file is the player's choice, never a
+            // reason to substitute the bundled version if it disappears.
+            let path = match &self.custom {
+                Some(path) => (path.is_absolute()
+                    && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                    && path.is_file()).then(|| path.clone()),
+                None => verified("mfg").map(|root| root.join("mfg/MFGUnlocker.dll")),
+            };
+            if let Some(path) = path {
+                cmd.env("VODKA_NATIVE_MFG_FILE", path);
+            }
+        }
+        if let Some((mode, generation)) = &self.int8 {
+            if let Some(root) = verified("dlss-int8") {
+                Helper::Int8 { mode: mode.clone(), generation: *generation }.configure(cmd, &root);
+            } else {
+                cmd.env("VODKA_NATIVE_INT8_MISSING", "1");
+            }
+        }
+    }
+}
+
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 struct Session {
     action: Action,
@@ -99,6 +144,7 @@ struct Session {
     nvidia: bool,
     skip_nvidia: bool,
     helper: Option<Helper>,
+    desktop_packages: DesktopPackages,
     optional: Vec<&'static str>,
     fetch: bool,
     profile: bool,
@@ -507,6 +553,7 @@ impl Session {
         let mut profile = false;
         let mut skip_nvidia = false;
         let mut helper = None;
+        let mut desktop_packages = DesktopPackages::default();
         let mut int8_fg = false;
         let mut warmup = false;
         let mut mods = false;
@@ -596,6 +643,25 @@ impl Session {
                         _ => return Err(USAGE.into()),
                     });
                 }
+                "--desktop-mfg-from" if desktop_packages.mfg_from.is_none() => {
+                    desktop_packages.mfg_from = Some(match args.next() {
+                        Some("2") => 2,
+                        Some("3") => 3,
+                        _ => return Err(USAGE.into()),
+                    });
+                }
+                "--desktop-mfg-file" if desktop_packages.custom.is_none() => {
+                    // Keep even an invalid legacy path as an explicit choice. Only
+                    // the game knows whether the saved Native settings need it.
+                    desktop_packages.custom = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                "--desktop-int8" | "--desktop-int8-fg" if desktop_packages.int8.is_none() => {
+                    let mode = args.next().ok_or(USAGE)?;
+                    if !matches!(int8::dlss_int8_modes(mode), Ok(Some(_))) {
+                        return Err(USAGE.into());
+                    }
+                    desktop_packages.int8 = Some((mode.to_owned(), arg == "--desktop-int8-fg"));
+                }
                 "--mfg" if helper.is_none() => helper = Some(Helper::Mfg),
                 "--dlss-int8" if helper.is_none() => {
                     let mode = args.next().ok_or(USAGE)?;
@@ -625,6 +691,8 @@ impl Session {
             *generation = true;
         }
         if (helper.is_some() && (hosted || skip_nvidia || action == Action::Prepare))
+            || (desktop_packages.requested() && (desktop_stop.is_none() || helper.is_some()
+                || config.is_some() || hosted || skip_nvidia || !desktop_packages.valid()))
             || (profile && !nvidia)
             || (hosted && (fetch || mods))
             || (mods_dir.is_some() && !mods)
@@ -688,6 +756,7 @@ impl Session {
             nvidia,
             skip_nvidia,
             helper,
+            desktop_packages,
             optional: Vec::new(),
             profile,
             warmup,
@@ -756,6 +825,30 @@ impl Session {
             .arg(package)
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    // Recheck each candidate on every start, including supervised restarts.
+    // The INT8 package writes its own INI. Keep that write out of the install.
+    fn desktop_package(&self, name: &str) -> Option<PathBuf> {
+        let sdk = self.sdk();
+        if self.has(&sdk, name) {
+            return Some(sdk);
+        }
+        let install = self.bin.parent()?;
+        if !self.has(install, name) {
+            return None;
+        }
+        if name == "mfg" {
+            return Some(install.to_owned());
+        }
+        let cache = self.root.join("cache/desktop-packages");
+        if !self.has(&cache, name) {
+            run(self.tool("shadermaker.exe").arg("stage").arg(install).arg(&cache).arg(name)).ok()?;
+            if !self.has(&cache, name) {
+                return None;
+            }
+        }
+        Some(cache)
     }
 
     fn ray_reconstruction_stage(&self, dir: &Path) -> Option<Command> {
@@ -1153,6 +1246,9 @@ impl Session {
                         cmd
                     }
                 };
+                if self.nvidia && !self.skip_nvidia && !self.hosted && self.desktop_stop.is_some() {
+                    self.desktop_packages.configure(&mut cmd, |name| self.desktop_package(name));
+                }
                 cmd.env("VODKA_NATIVE_ADAPTER", &adapter);
                 cmd
             },

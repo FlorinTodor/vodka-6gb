@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
@@ -48,6 +49,22 @@ pub(super) fn signal(event: &OwnedHandle) -> Result<()> {
     // SAFETY: the runner keeps this handle open for the whole call.
     unsafe { SetEvent(HANDLE(event.as_raw_handle()))? };
     Ok(())
+}
+
+// Send only explicit desktop choices. Native will read the player's own
+// overrides before deciding which of these packages, if any, to load.
+fn desktop_packages(cmd: &mut Command, launch: &config::LaunchOptions, arch: &str) {
+    let hook = nvidia_hook(launch, Some(arch));
+    if matches!(hook, NvidiaHook::MfgFrom2x | NvidiaHook::MfgFrom3x) {
+        cmd.args(["--desktop-mfg-from", if hook == NvidiaHook::MfgFrom2x { "2" } else { "3" }]);
+        if !launch.mfg_unlocker.as_os_str().is_empty() {
+            cmd.arg("--desktop-mfg-file").arg(&launch.mfg_unlocker);
+        }
+    }
+    if launch.dlss_int8 != "off" {
+        cmd.arg(if hook == NvidiaHook::Int8 { "--desktop-int8-fg" } else { "--desktop-int8" })
+            .arg(&launch.dlss_int8);
+    }
 }
 
 // Freeze the active profile at launch. The desktop may save other edits
@@ -315,6 +332,7 @@ impl Runner {
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
+        desktop_packages(&mut cmd, &saved.launch, &hardware.arch);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -450,6 +468,53 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn separate_native_uses_the_desktop_hook_policy_and_preserves_the_profile() {
+        let options = |config: &Config, vendor, arch| {
+            let mut saved = config.clone();
+            configure_for_vendor(&mut saved, Kind::Play, vendor).unwrap();
+            let mut cmd = Command::new("unused");
+            desktop_packages(&mut cmd, &saved.launch, arch);
+            cmd.get_args().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let mut config = Config::default();
+        let rtx = Some(0x10de);
+        for arch in ["turing", "ampere", "ada", "blackwell", "unknown"] {
+            let minimum = match arch {
+                "turing" | "ampere" => Some("2"),
+                "ada" => Some("3"),
+                _ => None,
+            };
+            for enabled in [false, true] {
+                config.launch.use_mfg_unlocker = enabled;
+                for &mode in config::DLSS_INT8_MODES {
+                    config.launch.dlss_int8 = mode.into();
+                    let fg = minimum == Some("2") && mode != "off";
+                    let mut want = Vec::new();
+                    if let Some(rate) = minimum.filter(|_| enabled && !fg) {
+                        want.extend(["--desktop-mfg-from", rate]);
+                    }
+                    if mode != "off" {
+                        want.extend([if fg { "--desktop-int8-fg" } else { "--desktop-int8" }, mode]);
+                    }
+                    assert_eq!(options(&config, rtx, arch), want, "{arch} {enabled} {mode}");
+                    for vendor in [Some(0x1002), Some(0x8086), None] {
+                        assert!(options(&config, vendor, arch).is_empty());
+                    }
+                    assert_eq!(config.launch.dlss_int8, mode);
+                    assert_eq!(config.launch.use_mfg_unlocker, enabled);
+                }
+            }
+        }
+        let custom = tempfile::tempdir().unwrap();
+        config.launch.mfg_unlocker = custom.path().join("custom path.dll");
+        config.launch.dlss_int8 = "off".into();
+        assert_eq!(options(&config, rtx, "ada"), [
+            "--desktop-mfg-from", "3", "--desktop-mfg-file", config.launch.mfg_unlocker.to_str().unwrap(),
+        ]);
+        assert!(options(&config, rtx, "blackwell").is_empty());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
@@ -47,6 +48,83 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn desktop_package_options_require_separate_play_and_valid_combinations() {
+    let dir = Folder::new("desktop packages");
+    let id = "0123456789abcdef0123456789abcdef";
+    for action in ["plan", "prepare", "play"] {
+        assert!(dir.session(action, &["--desktop-mfg-from", "2"]).is_err());
+        assert!(dir.session(action, &["--desktop-int8", "auto-precision"]).is_err());
+    }
+    for opts in [
+        &["--desktop-mfg-from", "4"][..],
+        &["--desktop-mfg-from", "3", "--desktop-mfg-from", "2"],
+        &["--desktop-mfg-from", "3", "--desktop-int8-fg", "m-perf"],
+        &["--desktop-mfg-from", "2", "--desktop-mfg-file"],
+        &["--desktop-mfg-file", "local.dll"],
+        &["--desktop-int8", "off"], &["--desktop-int8", "unknown"],
+        &["--desktop-int8", "m-int8", "--mfg"],
+        &["--desktop-int8", "l-int8", "--dlss-int8", "auto-performance"],
+        &["--desktop-int8", "m-perf", "--desktop-int8-fg", "m-perf"],
+        &["--hosted", "--desktop-mfg-from", "3"],
+        &["--no-nvidia", "--desktop-int8-fg", "m-int8"],
+    ] {
+        let mut args = vec!["--desktop-stop", id];
+        args.extend_from_slice(opts);
+        assert!(dir.session("play", &args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn desktop_packages_are_verified_per_start_and_custom_paths_do_not_fall_back() {
+    let dir = Folder::new("desktop packages");
+    let id = "0123456789abcdef0123456789abcdef";
+    let get = |cmd: &Command, key: &str| cmd.get_envs()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key)).and_then(|(_, value)| value.map(OsStr::to_owned));
+    let mut requests = vec![];
+    for (flag, fg) in [("--desktop-int8", "0"), ("--desktop-int8-fg", "1")] {
+        for mode in ["auto-precision", "auto-performance", "m-perf", "l-perf", "m-int8", "l-int8"] {
+            let mut opts = vec!["--desktop-stop", id, flag, mode];
+            if fg == "0" { opts.extend(["--desktop-mfg-from", "3"]); }
+            let session = dir.session("play", &opts).unwrap();
+            for ok in [true, false, true] {
+                let mut cmd = Command::new("unused");
+                session.desktop_packages.configure(&mut cmd, |name| {
+                    requests.push(name.to_string());
+                    ok.then(|| dir.0.clone())
+                });
+                assert_eq!(get(&cmd, "LARP_DLSS_INT8"), ok.then(|| mode.into()));
+                assert_eq!(get(&cmd, "LARP_DLSS_INT8_FG"), ok.then(|| fg.into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_INT8_MISSING"), (!ok).then(|| "1".into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FROM"), (fg == "0").then(|| "3".into()));
+                assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FILE"), (ok && fg == "0").then(|| dir.0.join("mfg/MFGUnlocker.dll").into_os_string()));
+                assert!(get(&cmd, "LARP_MFG_UNLOCKER").is_none());
+            }
+        }
+    }
+    assert_eq!(requests.iter().filter(|k| k.as_str() == "mfg").count(), 18);
+    assert_eq!(requests.iter().filter(|k| k.as_str() == "dlss-int8").count(), 36);
+    let invalid = dir.0.join("old.txt");
+    fs::write(&invalid, b"fixture only").unwrap();
+    for path in ["local.dll", invalid.to_str().unwrap()] {
+        let session = dir.session("play", &["--desktop-stop", id, "--desktop-mfg-from", "2",
+            "--desktop-mfg-file", path]).unwrap();
+        let mut cmd = Command::new("unused");
+        session.desktop_packages.configure(&mut cmd, |_| panic!("unexpected fallback"));
+        assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FROM"), Some("2".into()));
+        assert!(get(&cmd, "VODKA_NATIVE_MFG_FILE").is_none());
+    }
+    let path = dir.0.join("custom MFG.dll");
+    let session = dir.session("play", &["--desktop-stop", id, "--desktop-mfg-from", "2",
+        "--desktop-mfg-file", path.to_str().unwrap()]).unwrap();
+    for exists in [false, true] {
+        if exists { fs::write(&path, b"fixture only").unwrap(); }
+        let mut cmd = Command::new("unused");
+        session.desktop_packages.configure(&mut cmd, |_| panic!("unexpected fallback"));
+        assert_eq!(get(&cmd, "VODKA_NATIVE_MFG_FILE"), exists.then(|| path.clone().into_os_string()));
     }
 }
 

@@ -561,6 +561,10 @@ impl WarmPool {
 /// return buddy-owned blocks if the same arena generation is still open. Keeping `_guard` alive
 /// until all `VirtualFree` calls finish blocks `clear_arena`/`open` from reusing the range.
 fn finish_decommits(batch: Option<PendingBatch>) {
+    finish_decommits_with(batch, State::give);
+}
+
+fn finish_decommits_with(batch: Option<PendingBatch>, release_prefix: fn(&mut State, u32, usize, u32)) {
     let Some(mut batch) = batch else {
         return;
     };
@@ -590,7 +594,7 @@ fn finish_decommits(batch: Option<PendingBatch>) {
         } else if let Some((page, order, prefix)) = st.trimming.remove(&item.page).flatten() {
             // The prefix was freed during an off-lock retry. Reunite it
             // with any tail still committed before making it reusable.
-            st.give(page, order, prefix + item.committed);
+            release_prefix(st, page, order, prefix + item.committed);
             // The freeing thread already enforced its cap without this
             // block. Use the current cap and leave eviction I/O off-lock.
             st.enforce_cap(st.warm_cap);
@@ -1477,12 +1481,11 @@ struct State {
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle_for_take`] or [`State::reclaim_resting`]).
     resting: Vec<(u32, usize, u32)>,
-    /// Where the next low-RAM sweep resumes. A long read must not hide
-    /// completed blocks behind it.
-    resting_cursor: usize,
     /// Pages inherited from earlier reservations. Drain through decommit
     /// before reuse, since a fresh reservation can have the same address.
     inherited: Vec<u32>,
+    /// Pressure sweeps visit inherited pages then resting blocks as one list.
+    reclaim_cursor: usize,
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
@@ -1612,7 +1615,7 @@ fn sweep_kept(caps: Caps) -> Option<u64> {
     })
 }
 
-/// Brings what is kept under the cap `cap` says, in at most 16 decommits.
+/// Brings what is kept under the cap `cap` says, in at most 16 probes and 16 decommits.
 /// Skips a busy pager.
 fn sweep_to(cap: impl FnOnce(&mut State) -> u64) -> Option<u64> {
     const LIMIT: usize = 16;
@@ -1620,18 +1623,24 @@ fn sweep_to(cap: impl FnOnce(&mut State) -> u64) -> Option<u64> {
         let mut guard = STATE.try_lock().ok()?;
         let Some(st) = guard.as_mut() else { return Some(0) };
         let cap = cap(st);
-        st.settle_inherited(LIMIT);
         if let Some(&may_write) = RECLAIM_PROBE.get() {
             st.reclaim_resting(LIMIT, may_write);
         }
         st.enforce_cap_within(cap, LIMIT);
         st.take_pending_up_to(LIMIT)
     };
-    finish_decommits(pending);
+    finish_sweep(pending)
+}
+
+fn finish_sweep(pending: Option<PendingBatch>) -> Option<u64> {
+    // A prefix freed during its trim needs a storage check too. Leave it
+    // for the next sweep's probe budget or a synchronous allocation.
+    finish_decommits_with(pending, State::rest);
     let guard = STATE.try_lock().ok()?;
     let Some(st) = guard.as_ref() else { return Some(0) };
     let held = st.held_for_cap();
-    let retry = !st.pending_decommits.is_empty() || (!st.resting.is_empty() && RECLAIM_PROBE.get().is_some());
+    let retry = !st.pending_decommits.is_empty()
+        || (RECLAIM_PROBE.get().is_some() && (!st.inherited.is_empty() || !st.resting.is_empty()));
     if held == 0 && retry { None } else { Some(held) }
 }
 
@@ -1688,8 +1697,8 @@ impl State {
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
             resting_small: Vec::new(),
             resting: Vec::new(),
-            resting_cursor: 0,
             inherited,
+            reclaim_cursor: 0,
             counted: 0,
             arena_gen: ARENA_GEN.fetch_add(1, Ordering::AcqRel),
             warm: WarmPool::default(),
@@ -1784,6 +1793,11 @@ impl State {
         written
     }
 
+    fn rest(&mut self, page: u32, order: usize, committed: u32) {
+        self.resting.push((page, order, committed));
+        add(RESTED, 1);
+    }
+
     /// Never cache, decommit or recycle a destination while storage writes it.
     fn give(&mut self, page: u32, order: usize, committed: u32) {
         // A failed trim can be retried while the map's owner is freeing it.
@@ -1794,8 +1808,7 @@ impl State {
         }
         let committed = self.absorb_pending_tail(page, order, committed);
         if self.written(page, order) {
-            self.resting.push((page, order, committed));
-            add(RESTED, 1);
+            self.rest(page, order, committed);
         } else if self.admission().refuses(self.warm.bytes, committed) {
             self.pending_decommits.push(PendingDecommit { page, order: Some(order), committed });
         } else {
@@ -1902,37 +1915,44 @@ impl State {
         true
     }
 
-    fn settle_inherited(&mut self, limit: usize) {
+    /// Count every probe, including an inconclusive one. Resume at the
+    /// swapped-in entry after removal, or advance past a possible writer.
+    fn reclaim_resting(&mut self, limit: usize, may_write: fn(usize, usize) -> bool) {
+        let probes = limit.saturating_sub(self.pending_decommits.len());
+        let total = self.inherited.len() + self.resting.len();
+        if total <= probes || self.reclaim_cursor >= total {
+            self.reclaim_cursor = 0;
+        }
+        for _ in 0..probes {
+            let i = self.reclaim_cursor;
+            let (page, order, committed) = if let Some(&page) = self.inherited.get(i) {
+                (page, 0, 1)
+            } else if let Some(&block) = self.resting.get(i - self.inherited.len()) {
+                block
+            } else {
+                break;
+            };
+            if Self::probe(may_write, self.address(page), PAGE << order) {
+                self.reclaim_cursor += 1;
+                continue;
+            }
+            if i < self.inherited.len() {
+                self.inherited.swap_remove(i);
+            } else {
+                self.resting.swap_remove(i - self.inherited.len());
+            }
+            self.pending_decommits.push(PendingDecommit { page, order: Some(order), committed });
+        }
+    }
+
+    fn settle_for_take(&mut self) {
         self.inherited.retain(|&page| {
-            if self.pending_decommits.len() >= limit || Self::written_at(self.base, page, 0) {
+            if Self::written_at(self.base, page, 0) {
                 return true;
             }
             self.pending_decommits.push(PendingDecommit { page, order: Some(0), committed: 1 });
             false
         });
-    }
-
-    /// The last read can finish without a subsequent allocation. Bound
-    /// both probes and decommits per sweep. Shared pages with
-    /// live slots never enter this list.
-    fn reclaim_resting(&mut self, limit: usize, may_write: fn(usize, usize) -> bool) {
-        let probes = limit.saturating_sub(self.pending_decommits.len());
-        if self.resting.len() <= probes || self.resting_cursor >= self.resting.len() {
-            self.resting_cursor = 0;
-        }
-        for _ in 0..probes {
-            let Some(&(page, order, committed)) = self.resting.get(self.resting_cursor) else { break };
-            if Self::probe(may_write, self.address(page), PAGE << order) {
-                self.resting_cursor += 1;
-            } else {
-                self.resting.swap_remove(self.resting_cursor);
-                self.pending_decommits.push(PendingDecommit { page, order: Some(order), committed });
-            }
-        }
-    }
-
-    fn settle_for_take(&mut self) {
-        self.settle_inherited(usize::MAX);
         let (base, admission) = (self.base, self.admission());
         settle_resting(
             &mut self.resting,
@@ -4014,6 +4034,7 @@ mod tests {
     }
     static TEST_TITLE_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TEST_WRITING: AtomicUsize = AtomicUsize::new(0);
+    static BLOCKING_PROBES: AtomicUsize = AtomicUsize::new(0);
     /// Pending reads by destination and length, each ending on its own.
     static TEST_READS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
     pub(super) static FAIL_DECOMMIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4037,6 +4058,11 @@ mod tests {
 
     fn test_reads() -> std::sync::MutexGuard<'static, Vec<(usize, usize)>> {
         TEST_READS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn test_writing(at: usize, len: usize, reads: &[(usize, usize)]) -> bool {
+        (at..at + len).contains(&TEST_WRITING.load(Relaxed))
+            || reads.iter().any(|&(a, n)| a < at + len && at < a + n)
     }
 
     /// Ends one read, as the storage queue does whether it succeeded, failed
@@ -4078,12 +4104,15 @@ mod tests {
                     categories: TEST_CATEGORIES[0].as_ptr() as usize,
                 },
                 |at, len| {
-                    (at..at + len).contains(&TEST_WRITING.load(Relaxed))
-                        || test_reads().iter().any(|&(a, n)| a < at + len && at < a + n)
+                    BLOCKING_PROBES.fetch_add(1, Relaxed);
+                    test_writing(at, len, &test_reads())
                 },
                 None,
             );
-            install_reclaim_probe(*IN_FLIGHT.get().unwrap());
+            install_reclaim_probe(|at, len| {
+                let Ok(reads) = TEST_READS.try_lock() else { return true };
+                test_writing(at, len, &reads)
+            });
             let len = pages * PAGE;
             let ptr = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS) };
             assert!(!ptr.is_null(), "VirtualAlloc reserve failed");
@@ -4876,8 +4905,12 @@ mod tests {
                 free_map(three.as_mut_ptr());
                 assert!(!alloc_map(four.as_mut_ptr()), "the tail is still being given back");
                 FAIL_DECOMMIT.store(fail, Relaxed);
-                finish_decommits(batch);
+                let blocking = BLOCKING_PROBES.load(Relaxed);
+                assert_eq!(finish_sweep(batch), None);
+                assert_eq!(BLOCKING_PROBES.load(Relaxed), blocking);
                 assert_eq!(COMMITTED.load(Relaxed), committed0 + if fail { 4 } else { 3 } * PAGE as u64);
+                assert_eq!(bounded_sweep(), (Some(0), 1));
+                assert_eq!(COMMITTED.load(Relaxed), committed0);
                 assert!(alloc_map(four.as_mut_ptr()));
                 assert_eq!(map_dest(&four), arena.base);
                 free_map(four.as_mut_ptr());
@@ -5215,6 +5248,52 @@ mod tests {
     }
 
     #[test]
+    fn pressure_rotates_over_inherited_pages_and_retries_before_buddy_reuse() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE};
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let arena = TestArena::open(64, 64 * PAGE as u64);
+        let mut block = single_virtual_map(64 * PAGE as u64);
+        assert!(unsafe { alloc_map(block.as_mut_ptr()) });
+        let busy = (arena.base, 63 * PAGE);
+        let last = (arena.base + 63 * PAGE, PAGE);
+        test_reads().extend([busy, last]);
+        unsafe { free_map(block.as_mut_ptr()) };
+        open(arena.base, 64 * PAGE);
+        assert_eq!(state().as_ref().unwrap().inherited.len(), 64);
+
+        for _ in 0..3 {
+            assert_eq!(bounded_sweep(), (None, 16));
+        }
+        end_read(last);
+        // The last page is done, but storage cannot confirm it this turn.
+        let reads = test_reads();
+        let uncertain = bounded_sweep();
+        drop(reads);
+        assert_eq!(uncertain, (None, 16));
+        assert_eq!(state().as_ref().unwrap().inherited.len(), 64);
+        assert_eq!(query_page_state(last.0), MEM_COMMIT);
+
+        for _ in 0..3 {
+            assert_eq!(bounded_sweep(), (None, 16));
+        }
+        FAIL_DECOMMIT.store(true, Relaxed);
+        assert_eq!(bounded_sweep(), (None, 16));
+        assert!(!FAIL_DECOMMIT.load(Relaxed));
+        assert_eq!(query_page_state(last.0), MEM_COMMIT);
+        assert!(state().as_ref().unwrap().buddy.free.iter().all(BTreeSet::is_empty));
+        assert_eq!(bounded_sweep().0, None);
+        assert_eq!(query_page_state(last.0), MEM_RESERVE);
+        assert!(state().as_ref().unwrap().buddy.free[0].contains(&63));
+
+        end_read(busy);
+        for _ in 0..3 {
+            assert_eq!(bounded_sweep().0, None);
+        }
+        assert_eq!(bounded_sweep().0, Some(0));
+        assert!(state().as_ref().unwrap().buddy.free[6].contains(&0));
+    }
+
+    #[test]
     fn shifted_reopen_after_clear_keeps_only_overlapping_storage_pages() {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let arena = TestArena::open(4, 4 * PAGE as u64);
@@ -5434,6 +5513,43 @@ mod tests {
             free_map(req.as_mut_ptr().cast());
             free_map(p1.as_mut_ptr().cast());
         }
+    }
+
+    fn bounded_sweep() -> (Option<u64>, u64) {
+        let blocking = BLOCKING_PROBES.load(Relaxed);
+        let before = FRAME[IN_FLIGHT_ASKS].load(Relaxed);
+        let result = sweep_kept(cached_caps());
+        let probes = FRAME[IN_FLIGHT_ASKS].load(Relaxed) - before;
+        assert_eq!(BLOCKING_PROBES.load(Relaxed) - blocking, 0);
+        assert!(probes <= 16, "{probes} pressure probes");
+        (result, probes)
+    }
+
+    #[test]
+    fn pressure_shares_one_probe_budget_across_inherited_and_resting_pages() {
+        use windows_sys::Win32::System::Memory::MEM_RESERVE;
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let arena = TestArena::open(17, 17 * PAGE as u64);
+        let mut block = single_virtual_map(16 * PAGE as u64);
+        assert!(unsafe { alloc_map(block.as_mut_ptr()) });
+        let busy = (arena.base, 16 * PAGE);
+        test_reads().push(busy);
+        unsafe { free_map(block.as_mut_ptr()) };
+        open(arena.base, 17 * PAGE);
+
+        let mut one = single_virtual_map(PAGE as u64);
+        let before = BLOCKING_PROBES.load(Relaxed);
+        assert!(unsafe { alloc_map(one.as_mut_ptr()) });
+        assert_eq!(BLOCKING_PROBES.load(Relaxed) - before, 16);
+        let last = (map_dest(&one), PAGE);
+        test_reads().push(last);
+        unsafe { free_map(one.as_mut_ptr()) };
+        end_read(last);
+        assert_eq!(bounded_sweep(), (None, 16));
+        assert_eq!(bounded_sweep().0, None);
+        assert_eq!(query_page_state(last.0), MEM_RESERVE);
+        end_read(busy);
+        assert_eq!(bounded_sweep(), (Some(0), 16));
     }
 
     #[test]

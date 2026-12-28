@@ -1,6 +1,8 @@
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
-//! Manual FSR frame interpolation, following larp-gpu's fsrfg.rs (GPL-3.0).
-//! No replacement swap chain. The present thread owns all SDK calls.
+//! Manual FSR frame interpolation, following larp-gpu's fsrfg.rs (GPL-3.0). It holds the present thread for half a frame, so it is only what is
+//! left where AMD's own swap chain ([`swap`]) cannot have the window. The present thread owns all SDK calls.
+pub(super) mod swap;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,6 +40,7 @@ const HEADERS_VERSION: u32 = (4 << 22) | 2;
 
 /// `FfxApiBackbufferTransferFunction`.
 const TRANSFER_SRGB: u32 = 0;
+const TRANSFER_PQ: u32 = 1;
 const TRANSFER_SCRGB: u32 = 2;
 
 /// `ffxCreateContextDescFrameGeneration`.
@@ -166,6 +169,55 @@ struct Key {
     format: DXGI_FORMAT,
     render: [u32; 2],
     flags: u32,
+    /// The window shows HDR10, so the pictures are in its colours.
+    pq: bool,
+}
+
+/// How the pictures' numbers are to be read, and the darkest and the brightest of them in nits (as `larp-gpu`'s `fsrfg.rs` has it).
+fn transfer_and_luminance(format: DXGI_FORMAT, pq: bool) -> (u32, [f32; 2]) {
+    match format {
+        DXGI_FORMAT_R16G16B16A16_FLOAT => (TRANSFER_SCRGB, [0.0, 80.0]),
+        DXGI_FORMAT_R10G10B10A2_UNORM if pq => (TRANSFER_PQ, [0.0, 10000.0]),
+        _ => (TRANSFER_SRGB, [0.0; 2]),
+    }
+}
+
+/// What the runtime prepares a frame from.
+fn prepared(list: &ID3D12GraphicsCommandList7, input: &Inputs, view: framegen::View, frame: u64, flags: u32, reset: bool) -> Prepare {
+    let [right, up, forward, position] = view.axes();
+    let s = input.said;
+    Prepare {
+        header: Header::new(DISPATCH_FRAMEGENERATION_PREPARE_V2),
+        frame,
+        flags,
+        list: list.as_raw(),
+        render: s.render,
+        jitter: s.jitter,
+        vectors_scale: s.motion_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
+        frame_ms: s.frame_ms,
+        reset,
+        near: s.planes[0],
+        far: s.planes[1],
+        fov: s.fov,
+        // As AMD's sample: the runtime's own unit.
+        meters: 0.0,
+        depth: fsr::resource(&input.copies.depth, STATE_COMPUTE_READ),
+        vectors: fsr::resource(&input.copies.motion, STATE_COMPUTE_READ),
+        position,
+        up,
+        right,
+        forward,
+    }
+}
+
+/// The creation's flags for frames like this one.
+fn flags(input: &Inputs, format: DXGI_FORMAT, pq: bool) -> u32 {
+    let s = input.said;
+    let bright = format == DXGI_FORMAT_R16G16B16A16_FLOAT || (pq && format == DXGI_FORMAT_R10G10B10A2_UNORM);
+    (u32::from(s.depth_inverted) * DEPTH_INVERTED)
+        | (u32::from(s.motion_jittered) * MOTION_VECTORS_JITTERED)
+        | (u32::from(s.motion_size != s.render) * MOTION_VECTORS_AT_OUTPUT)
+        | (u32::from(bright) * HIGH_DYNAMIC_RANGE)
 }
 
 pub(super) struct Context {
@@ -197,7 +249,7 @@ impl Context {
 
     fn new(device: &ID3D12Device, key: Key) -> Result<Self, String> {
         let api = API.get_or_init(load).as_ref().map_err(Clone::clone)?;
-        let Key { size, format, render, flags } = key;
+        let Key { size, format, render, flags, .. } = key;
         let surface = fsr::surface_format(format);
         if surface == 0 || render.contains(&0) || (0..2).any(|i| render[i] > size[i]) {
             return Err("unsupported FSR frame dimensions or format".into());
@@ -263,8 +315,6 @@ impl Context {
         self.next += 1;
         let output = &self.outputs[index];
         let rect = [0, 0, size[0] as i32, size[1] as i32];
-        let [right, up, forward, position] = view.axes();
-        let s = input.said;
         let mut handle = self.handle;
         let configure = Configure {
             header: Header::new(CONFIGURE_FRAMEGENERATION),
@@ -287,28 +337,7 @@ impl Context {
         if result != 0 {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
-        let prepare = Prepare {
-            header: Header::new(DISPATCH_FRAMEGENERATION_PREPARE_V2),
-            frame,
-            flags: NO_SWAP_CHAIN,
-            list: list.as_raw(),
-            render: s.render,
-            jitter: s.jitter,
-            vectors_scale: s.motion_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
-            frame_ms: s.frame_ms,
-            reset,
-            near: s.planes[0],
-            far: s.planes[1],
-            fov: s.fov,
-            // As AMD's sample: the runtime's own unit.
-            meters: 0.0,
-            depth: fsr::resource(&input.copies.depth, STATE_COMPUTE_READ),
-            vectors: fsr::resource(&input.copies.motion, STATE_COMPUTE_READ),
-            position,
-            up,
-            right,
-            forward,
-        };
+        let prepare = prepared(list, input, view, frame, NO_SWAP_CHAIN, reset);
         // SAFETY: as above; an open list of ours and live textures.
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
         if result != 0 {
@@ -316,7 +345,7 @@ impl Context {
         }
         let mut outputs = [Resource::NONE; 4];
         outputs[0] = fsr::resource(output, STATE_UNORDERED_ACCESS);
-        let (transfer, luminance) = if format == DXGI_FORMAT_R16G16B16A16_FLOAT { (TRANSFER_SCRGB, [0.0, 80.0]) } else { (TRANSFER_SRGB, [0.0; 2]) };
+        let (transfer, luminance) = transfer_and_luminance(format, self.key.pq);
         let generate = Generate {
             header: Header::new(DISPATCH_FRAMEGENERATION),
             list: list.as_raw(),
@@ -361,15 +390,12 @@ impl Generator {
         picture: &ID3D12Resource,
         size: [u32; 2],
         format: DXGI_FORMAT,
+        pq: bool,
     ) -> Option<ID3D12Resource> {
         let primed = std::mem::take(&mut self.primed);
         let view = input.view()?;
         let s = input.said;
-        let flags = (u32::from(s.depth_inverted) * DEPTH_INVERTED)
-            | (u32::from(s.motion_jittered) * MOTION_VECTORS_JITTERED)
-            | (u32::from(s.motion_size != s.render) * MOTION_VECTORS_AT_OUTPUT)
-            | (u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT) * HIGH_DYNAMIC_RANGE);
-        let key = Key { size, format, render: s.render, flags };
+        let key = Key { size, format, render: s.render, flags: flags(input, format, pq), pq };
         let new = self.context.as_ref().is_none_or(|c| super::submit::lock(c).key != key);
         let reset = new || !primed || s.reset;
         let mut run = || {
@@ -399,4 +425,13 @@ impl Generator {
             }
         }
     }
+}
+
+#[test]
+fn only_a_window_in_hdr_has_its_numbers_read_as_pq() {
+    let (ten, eight) = (DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM);
+    assert_eq!(transfer_and_luminance(ten, true), (TRANSFER_PQ, [0.0, 10000.0]));
+    assert_eq!(transfer_and_luminance(ten, false), (TRANSFER_SRGB, [0.0; 2]));
+    assert_eq!(transfer_and_luminance(eight, true), (TRANSFER_SRGB, [0.0; 2]));
+    assert_eq!(transfer_and_luminance(DXGI_FORMAT_R16G16B16A16_FLOAT, false), (TRANSFER_SCRGB, [0.0, 80.0]));
 }

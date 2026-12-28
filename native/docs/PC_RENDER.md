@@ -724,8 +724,15 @@ from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBU
 `dlss` with active DLSS and Streamline, then `fsr`, then `xess`. `LARP_FRAME_GENERATION` and `LARP_FRAME_GENERATOR` override the file.
 FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
 
-FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
-both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
+FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). AMD's own swap chain shows both on a thread of its own, so
+the next frame does not wait for them. It gets the window when FSR frame generation is first switched on and keeps it for the run, unless XeSS is
+chosen. Where Streamline has the window, AMD's cannot be made or `LARP_FSR_SWAP_CHAIN=0` is set, the renderer shows them itself: it then waits for
+half a frame in each present, which can cost real frames. Captures are taken from the real picture.
+
+On Radeon RX 9000 with a full-screen picture the driver spaces the two pictures. They are then handed over together, so a tool that times the calls
+of `Present` sees pairs. What the screen shows is even (`GetFrameStatistics` tells).
+
+XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
 (2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.
 
 Choose `xess` before starting to keep Streamline off the device and window. A native swap chain can change to or from XeSS in play.

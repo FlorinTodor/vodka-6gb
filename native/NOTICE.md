@@ -8,6 +8,7 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 
 ## VODKA Continued changes on 2026-12-28
 
+* In hustler-pc's render/fsrfg/swap.rs, AMD's own swap chain shows the pictures of FSR frame generation, after larp-gpu's fsrfg.rs (GPL-3.0). Sinkleberg's [#440](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/440) brought the generator, whose way of showing them remains as the fallback.
 * In hustler-pc's panels/figures.rs, the F9 panel is the normal renderer's own (`crates/larp-overlay`, by skuzadev and contributors) with this renderer's numbers and the word Native. panels/load.rs counts the busiest thread as `crates/larp-gpu` does. The panel starts in the same corner and at the same opacity as there.
 * In hustler-input's script.rs, a menu step can come again and again until the world is drawn, and a scene without a script of inputs goes into the world by itself.
 * Sinkleberg's [#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442) at [10467411](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/104674117e5b15f31b9d5e598d5de17836010d6e) checks the five program files, guards prerelease repair, enables learned warmup for full preparation and directs incorrect tool launches to the right executable. The integration retains #340's diagnostic, controller and budget arguments.

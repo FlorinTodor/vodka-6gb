@@ -28,7 +28,7 @@ use windows::core::{BOOL, Interface};
 use super::slow::{self, On};
 use super::submit::lock;
 use super::textures::{Tex, Textures};
-use super::framegen::Generator;
+use super::framegen::{Generator, Owner};
 use super::{framegen, frames, framewarp, nr, fsrfg, hdr, pictures, reflex, streamline, xefg};
 use crate::d3d::err;
 use crate::panels::Pane;
@@ -217,11 +217,11 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
         super::sharpen::trim_disabled();
-        let (generator, intel) = framegen::plan();
-        self.show_with(planes, generator, framegen::take(), intel)
+        let (generator, owner) = framegen::plan();
+        self.show_with(planes, generator, framegen::take(), owner)
     }
 
-    fn show_with(&mut self, planes: &[Plane], generator: Option<Generator>, inputs: Option<framegen::Inputs>, intel: bool) -> Result<(), String> {
+    fn show_with(&mut self, planes: &[Plane], generator: Option<Generator>, inputs: Option<framegen::Inputs>, owner: Owner) -> Result<(), String> {
         let inputs = framegen::checked(inputs, generator);
         let frame = frames::so_far() + 1;
         // The picture is the one for a bright screen, if there is one (it comes second then); else the first.
@@ -244,12 +244,12 @@ impl State {
         let size = [picture.title.width as u32, picture.title.height];
         // A Streamline proxy owns its factory and queue for the run. Never put a
         // second proxy on it. Native chains may change owner after the queue drains.
-        debug_assert!(!intel || !streamline::ready());
+        debug_assert!(owner == Owner::Plain || !streamline::ready());
         let window = match &self.chain {
             Some(chain) => chain.window,
             None => (self.window)(size).ok_or("there is no window")?,
         };
-        if self.chain.as_ref().is_some_and(|c| c.asked_intel != intel) {
+        if self.chain.as_ref().is_some_and(|c| c.asked != owner) {
             self.air.settle(&self.queue)?;
             if let Some(x) = self.chain.as_mut().and_then(|c| c.intel.as_mut()) {
                 x.disable()?;
@@ -258,7 +258,7 @@ impl State {
             self.fsr.reset();
         }
         if self.chain.is_none() {
-            self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format, intel)?);
+            self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format, owner)?);
         }
         if !window::lives(window) {
             self.lost = true;
@@ -285,13 +285,15 @@ impl State {
         // Shut down the previous generator before even the first of a manual pair.
         let mut sample = dlss == 0 && framegen::present(number, 0, None, None, None, size, BUFFERS);
         let fsr = generator == Some(Generator::Fsr) && streamline::generating() == 0;
+        // (By hand where AMD's swap chain does not have the window.)
+        let by_hand = fsr && chain.amd.is_none();
         let wants_bare = fsr || (chain.intel.is_some() && generator.is_some()) || (dlss != 0 && over.is_some());
         let bare = if wants_bare && inputs.is_some() {
             framegen::Bare::next(&mut self.bare, &self.device, size, format).map_err(|why| note(&mut self.whys, why)).ok()
         } else {
             None
         };
-        if !fsr {
+        if !by_hand {
             // In-flight lists still hold their own context, including all UAVs.
             self.fsr = fsrfg::Generator::default();
         } else if bare.is_none() {
@@ -337,8 +339,8 @@ impl State {
                     self.pass.draw(&self.device, &list, 2 * n as u32, *rtv, size, format, &scene)?;
                     framegen::Bare::ends(&list, target);
                 }
-                if fsr {
-                    generated = self.fsr.record(&self.device, &list, &chain.swap, input, target, size, format);
+                if by_hand {
+                    generated = self.fsr.record(&self.device, &list, &chain.swap, input, target, size, format, chain.white > 0.0);
                     // A failed dispatch can already have recorded work.
                     flight.fsr = self.fsr.context.clone();
                 }
@@ -380,6 +382,13 @@ impl State {
                 barrier(&list, buffer, now, Use::Shown);
                 read
             };
+            if let Some(amd) = &mut chain.amd {
+                let given = match (&inputs, &bare) {
+                    (Some(i), Some((t, _))) if fsr => Some((i, t)),
+                    _ => None,
+                };
+                amd.record(&self.device, &list, given, size, format, chain.white > 0.0);
+            }
             if let Some(intel) = &mut chain.intel {
                 let tags = match (generator, &inputs, &bare) {
                     (Some(Generator::Xess(n)), Some(i), Some((t, _))) => Some((i, t, n)),
@@ -421,8 +430,14 @@ impl State {
             intel.warn(why);
             intel.disable()?;
         }
+        if let Some(amd) = &chain.amd {
+            amd.before_present();
+        }
         super::antilag::end_of_frame();
         let done = chain.present();
+        if let Some(amd) = &mut chain.amd {
+            shown = amd.after_present();
+        }
         // A tagged field can be consumed by the proxy during Present, after
         // the drawing list's signal. Retire that flight behind both uses.
         if self.air.all[n].warp.is_some() && framegen::on() {
@@ -776,15 +791,24 @@ struct Chain {
     targets: Vec<(ID3D12Resource, D3D12_CPU_DESCRIPTOR_HANDLE)>,
     /// As [`Laid::white`].
     white: f32,
-    asked_intel: bool,
-    // Drop order: back buffers, proxy, XeFG, XeLL.
+    asked: Owner,
+    // Drop order: back buffers, proxy, then what made it (AMD; XeFG, XeLL).
     swap: IDXGISwapChain3,
+    amd: Option<fsrfg::swap::Running>,
     intel: Option<xefg::Running>,
     colour: hdr::Colour,
 }
 
+impl Drop for Chain {
+    fn drop(&mut self) {
+        if let Some(amd) = &mut self.amd {
+            amd.quiet();
+        }
+    }
+}
+
 impl Chain {
-    fn new(device: &ID3D12Device, queue: &ID3D12CommandQueue, window: usize, size: [u32; 2], format: DXGI_FORMAT, asked_intel: bool) -> Result<Chain, String> {
+    fn new(device: &ID3D12Device, queue: &ID3D12CommandQueue, window: usize, size: [u32; 2], format: DXGI_FORMAT, owner: Owner) -> Result<Chain, String> {
         let hwnd = HWND(window as *mut _);
         // SAFETY: plain creations for a window of this process.
         let mut chain = unsafe {
@@ -805,8 +829,19 @@ impl Chain {
                 Flags: flags(tears).0 as u32,
                 ..Default::default()
             };
-            let mut intel = None;
-            let through = if asked_intel {
+            let (mut amd, mut intel) = (None, None);
+            let through = if owner == Owner::Amd {
+                match fsrfg::swap::swap_chain(&factory, queue, hwnd, &desc) {
+                    Ok((proxy, running)) => {
+                        amd = Some(running);
+                        Some(proxy)
+                    }
+                    Err(why) => {
+                        tracing::warn!(why, "FSR frame generation: plain DXGI instead of AMD's swap chain");
+                        None
+                    }
+                }
+            } else if owner == Owner::Intel {
                 match xefg::swap_chain(&factory, device, queue, hwnd, &desc) {
                     Ok((proxy, running)) => {
                         intel = Some(running);
@@ -834,7 +869,7 @@ impl Chain {
             }
             let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: BUFFERS, ..Default::default() };
             let views = device.CreateDescriptorHeap(&desc).map_err(err("views of a window's buffers"))?;
-            Chain { swap, intel, asked_intel, window, size, format, tears, views, targets: Vec::new(), white: 0.0, colour: hdr::Colour::default() }
+            Chain { swap, amd, intel, asked: owner, window, size, format, tears, views, targets: Vec::new(), white: 0.0, colour: hdr::Colour::default() }
         };
         chain.take(device)?;
         window::shows(window, size);
@@ -868,6 +903,7 @@ impl Chain {
     /// The engine's picture has another size or format. (The card is through with every present.)
     fn change(&mut self, device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<(), String> {
         if let Some(intel) = &mut self.intel { intel.disable()?; }
+        if let Some(amd) = &mut self.amd { amd.quiet(); }
         streamline::resizing();
         self.targets.clear();
         // (It has no size before it has all its buffers: if one cannot be had, the next present asks again.)

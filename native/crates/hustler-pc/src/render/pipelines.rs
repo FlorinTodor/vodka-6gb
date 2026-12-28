@@ -44,6 +44,12 @@ use windows::core::{Interface, PCSTR};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
+mod rr_raw;
+pub(super) use rr_raw::RawReflections;
+pub(crate) use rr_raw::validate_raw;
+#[cfg(test)]
+pub(super) use rr_raw::check_states;
+
 // VODKA Continued, 2026-12-27. Use the lamp filter only with its own validated plan.
 #[path = "pack/smooth.rs"]
 mod smooth;
@@ -376,6 +382,9 @@ pub struct Pipelines {
 struct Shared {
     device: ID3D12Device2,
     pack: Arc<Pack>,
+    // These five are prepared together only on request. Keep them separate
+    // from stock lookups and alive until the renderer releases its device.
+    raw_reflections: OnceLock<Result<RawReflections, String>>,
     // Present only after the driver accepted the replacement. Hand off the first
     // PSO once. Subsequent requests, including eviction, use the usual cache.
     smooth: Option<Mutex<Option<(ID3D12PipelineState, bool)>>>,
@@ -446,6 +455,7 @@ impl Pipelines {
         let mut shared = Shared {
             device: device.cast().map_err(|e| format!("a device without pipeline streams: {e}"))?,
             pack,
+            raw_reflections: OnceLock::new(),
             smooth: None,
             compiled,
             finished: OnceLock::new(),

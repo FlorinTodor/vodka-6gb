@@ -17,10 +17,14 @@ use larp_shader::emit::{HostShader, Strips, USER_ZERO};
 use crate::native_pack::{Form, Pack, check_of};
 use crate::shader_replace::{fingerprint, stage_name};
 
+mod raw_format;
+mod rr_raw;
+
 /// Places of the stages in the pack.
 const PLACES: [&str; 5] = ["quad", "vertex", "pixel", "compute", "mesh"];
 const QUAD: u8 = 0;
 const PIXEL: u8 = 2;
+const COMPUTE: u8 = 3;
 const MESH: u8 = 4;
 
 type Result<T> = std::result::Result<T, String>;
@@ -49,7 +53,8 @@ pub fn settings() -> Result<String> {
     if std::env::var("VODKA_NATIVE_ADAPTER").is_ok_and(|wanted| wanted != adapter) {
         return Err("The graphics adapter changed during preparation. Retry prepare.".into());
     }
-    Ok(format!("{adapter} {}", crate::shader_cache::settings()))
+    let raw = format!("rr-raw-v{}-{:03x}", raw_format::VERSION, raw_format::KEEP);
+    Ok(format!("{adapter} {} {raw}", crate::shader_cache::settings()))
 }
 
 fn plain() -> Form {
@@ -134,7 +139,22 @@ pub fn programs(game: &[(u64, &[u8])], threads: usize, done: &(dyn Fn() + Sync))
             };
             let stage = if quad { QUAD } else { stage as u8 };
             count(PLACES[usize::from(stage)]);
-            made.push(Made { hash, stage, form: plain().number(), mark: mark_of(&host), bindings, code: host.dxil });
+            let mark = mark_of(&host);
+            // Pack these beside their originals so changing the start-only
+            // option never needs a new pack. A refusal leaves stock intact.
+            if stage == COMPUTE && larp_shader::emit::host_nvidia() && raw_format::PROGRAMS.contains(&hash) {
+                match caught(|| rr_raw::make(hash, container, &host, mark, &bindings)) {
+                    Ok(raw) => {
+                        made.push(raw);
+                        count("raw reflections");
+                    }
+                    Err(why) => {
+                        count("raw reflections unavailable");
+                        eprintln!("{hash:016x}: raw reflections unavailable, keeping the original: {why}");
+                    }
+                }
+            }
+            made.push(Made { hash, stage, form: plain().number(), mark, bindings, code: host.dxil });
             if stage != PIXEL {
                 break;
             }

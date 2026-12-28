@@ -189,6 +189,7 @@ fn set_up() -> Result<Option<usize>, String> {
         for (hash, stage) in pack.programs() {
             pack.program(hash, stage)?;
         }
+        render::pipelines::validate_raw(pack);
         return Ok(None);
     }
     settings::start_shadows(&at.data.join("settings.ini"));

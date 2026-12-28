@@ -9,10 +9,11 @@
 //! It is mapped, not read: 800 MB of which a place of the game needs a few dozen, and the driver takes the code from where it lies.
 //! A program's binding data is read when it is first asked for and kept.
 //!
-//! Of the forms two are of use here. [`USUAL`] is the program as it is. [`JOINED`] is one half of a pair of a mesh and a pixel program
+//! [`USUAL`] is the program as it is. [`JOINED`] is one half of a pair of a mesh and a pixel program
 //! whose values between them would not fit a mesh program's output if the mesh program handed on all it can: there the usual mesh program
 //! hands on its positions alone (what the depth passes want), and the joined one the values the pixel program reads. A joined program
 //! reads the same bindings as its usual form, so the file has none beside it. [`super::joined`] says which are whose.
+//! The optional [`rr_raw`] compute programs share the usual bindings and carry a check of the pair in their place.
 use std::fs::File;
 use std::ops::Deref;
 use std::os::windows::io::AsRawHandle;
@@ -30,6 +31,7 @@ use super::bindings::Bindings;
 use super::desc::Stage;
 
 mod index;
+pub(super) mod rr_raw;
 use index::{Entry, HEAD, JOINED, USUAL, index};
 #[cfg(test)]
 use index::{ENTRY, TAG};
@@ -108,7 +110,7 @@ pub struct Program {
 
 pub struct Pack {
     map: Arc<Map>,
-    /// The programs of the two forms, by rising key.
+    /// The programs of the supported forms, by rising key.
     programs: Vec<Entry>,
     /// See [`Self::with_others`].
     others: Option<PathBuf>,

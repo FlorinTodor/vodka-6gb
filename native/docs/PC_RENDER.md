@@ -830,9 +830,13 @@ A list of 70,000 or more counts as whole without that file. Closed in the menu, 
 
 * **What it reads.** The console's programs lie in `shaders.rpf` (packed records) and a few in the executable. It takes every one: 25,905 in build
   1.0.2.1, more than a session draws with.
-* **What it makes.** `larp-shader` translates each once, with the settings of the card in this PC, and writes the code with its binding data
+* **What it makes.** `larp-shader` translates programs with the settings of the card in this PC and writes the code with its binding data
   (`crates/larp-gpu/src/packmake.rs`). A pixel program comes in two kinds, whole and for one pixel of each four. 201 have no stage a pack has or do not translate;
   none of them was ever seen drawn with.
+* **Raw reflections.** On NVIDIA, preparation also tries to make a second version of five compute programs. Each must use the same
+  bindings as its original. During validation with NVIDIA support enabled, Native checks all five pairs and asks the driver to create
+  the five pipeline states. Missing or incompatible versions leave the original programs available. The game still filters reflections.
+  The translator and preparation settings changed, so the next preparation can rebuild the Native pack on any adapter.
 * **Rays.** The 64 programs that trace rays walk the console's structures themselves. The walks are known by the program's hash and replaced by ray queries
   (`larp-shader`, `emit/sites`: places and hashes, none of the game's code). Their structures stand among the raw buffers of the binding data.
 * **Joined halves.** Some mesh programs hand on more values than one may here. For those a half is made for each pixel program they are drawn with. The

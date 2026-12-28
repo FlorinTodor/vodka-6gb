@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Report only the current standalone play log.
 // VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
@@ -32,7 +33,10 @@ pub mod restart;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PROGRAM: &str = "game_scarlett_master.exe";
 const DEFAULT_DSTORAGE_GB: u64 = 15;
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--resolution auto|WIDTHxHEIGHT] [--mods] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.\nStandalone play loads DLL and ASI mods beside the generated program only with --mods. Use a launcher resolution preset.";
+#[path = "../../../dlss_int8.rs"]
+mod int8;
+
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--mods] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nUse --launcher-config with plan or play to read desktop resolution, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.\nStandalone play loads DLL and ASI mods beside the generated program only with --mods. Use a launcher resolution preset.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -47,6 +51,35 @@ enum Action {
     Play,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Helper {
+    Mfg,
+    Int8 { mode: String, generation: bool },
+}
+
+impl Helper {
+    fn package(&self) -> &'static str {
+        match self {
+            Self::Mfg => "mfg",
+            Self::Int8 { .. } => "dlss-int8",
+        }
+    }
+
+    fn configure(&self, cmd: &mut Command, sdk: &Path) {
+        let dir = sdk.join(self.package());
+        match self {
+            Self::Mfg => {
+                cmd.env("LARP_MFG_UNLOCKER", dir.join("MFGUnlocker.dll"));
+            }
+            Self::Int8 { mode, generation } => {
+                cmd.env("LARP_DLSS_INT8", mode)
+                    .env("LARP_DLSS_INT8_DIR", dir)
+                    .env("LARP_DLSS_INT8_FG", if *generation { "1" } else { "0" });
+            }
+        }
+    }
+}
+
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 struct Session {
     action: Action,
@@ -58,6 +91,7 @@ struct Session {
     // must still validate every file in the prepared generation.
     nvidia: bool,
     skip_nvidia: bool,
+    helper: Option<Helper>,
     optional: Vec<&'static str>,
     fetch: bool,
     profile: bool,
@@ -244,11 +278,16 @@ fn play_log(root: &Path) -> io::Result<(String, File)> {
 fn play(
     command: impl FnMut(Option<&str>) -> Command,
     mut log: Option<(String, File)>,
+    mut verify: impl FnMut() -> io::Result<()>,
 ) -> Result<()> {
     let mut log_error = None;
-    let status = restart::supervise(command, |mut cmd| match log.as_mut() {
-        Some((_, log)) => play_once(cmd, log, &mut log_error),
-        None => cmd.status(),
+    let status = restart::supervise(command, |mut cmd| {
+        // A replacement starts a new process against the same mutable SDK.
+        verify()?;
+        match log.as_mut() {
+            Some((_, log)) => play_once(cmd, log, &mut log_error),
+            None => cmd.status(),
+        }
     });
     // A failed game can still have useful output. Check the open file even
     // on a supervision error, and never print the player's account path.
@@ -418,6 +457,8 @@ impl Session {
         let mut config = None;
         let mut profile = false;
         let mut skip_nvidia = false;
+        let mut helper = None;
+        let mut int8_fg = false;
         let mut warmup = false;
         let mut desktop_stop = None;
         let mut bindings = None;
@@ -498,6 +539,15 @@ impl Session {
                         _ => return Err(USAGE.into()),
                     });
                 }
+                "--mfg" if helper.is_none() => helper = Some(Helper::Mfg),
+                "--dlss-int8" if helper.is_none() => {
+                    let mode = args.next().ok_or(USAGE)?;
+                    if !matches!(int8::dlss_int8_modes(mode), Ok(Some(_))) {
+                        return Err(USAGE.into());
+                    }
+                    helper = Some(Helper::Int8 { mode: mode.to_owned(), generation: false });
+                }
+                "--dlss-int8-fg" if !int8_fg => int8_fg = true,
                 "--nvidia" if !nvidia && !skip_nvidia => nvidia = true,
                 "--no-nvidia" if !nvidia && !skip_nvidia && action != Action::Prepare => {
                     skip_nvidia = true
@@ -511,7 +561,14 @@ impl Session {
                 _ => return Err(USAGE.into()),
             }
         }
-        if (profile && !nvidia)
+        if int8_fg {
+            let Some(Helper::Int8 { generation, .. }) = &mut helper else {
+                return Err(USAGE.into());
+            };
+            *generation = true;
+        }
+        if (helper.is_some() && (hosted || skip_nvidia || action == Action::Prepare))
+            || (profile && !nvidia)
             || (hosted && (fetch || mods))
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
@@ -563,6 +620,7 @@ impl Session {
             resolution: resolution.into(),
             nvidia,
             skip_nvidia,
+            helper,
             optional: Vec::new(),
             profile,
             warmup,
@@ -700,6 +758,9 @@ impl Session {
         }
         if self.nvidia && !self.skip_nvidia {
             cmd.env("LARP_PC_DLSS", "1").env("LARP_PC_STREAMLINE", "1");
+            if !check && let Some(helper) = &self.helper {
+                helper.configure(&mut cmd, &self.sdk());
+            }
         }
         if let Some(id) = self.desktop_stop.as_ref().filter(|_| !check) {
             cmd.env("VODKA_NATIVE_DESKTOP_STOP", id);
@@ -887,6 +948,15 @@ impl Session {
                 .as_ref()
                 .is_some_and(|g| g.nvidia);
         }
+        if let Some(helper) = &self.helper {
+            if !self.nvidia {
+                return Err("This option requires a generation prepared with --nvidia.".into());
+            }
+            let name = helper.package();
+            if self.action == Action::Plan {
+                println!("Optional NVIDIA runtime requested: {name}");
+            }
+        }
         if self.action == Action::Plan {
             println!("Native Series X resolution: {}", self.resolution);
             if self.dstorage_gb == 0 {
@@ -979,6 +1049,17 @@ impl Session {
                 cmd
             },
             log,
+            || {
+                if let Some(helper) = &self.helper {
+                    let name = helper.package();
+                    if !self.has(&self.sdk(), name) {
+                        return Err(io::Error::other(format!(
+                            "Missing or changed {name} files. Install the matching package in the standalone sdk folder."
+                        )));
+                    }
+                }
+                Ok(())
+            },
         );
         #[cfg(windows)]
         if let Some(family) = family::ours() {

@@ -142,6 +142,13 @@ To use the active desktop profile from the command line, save it first. Add `--l
 
 For optional NVIDIA support, add --nvidia to prepare. A successful preparation remembers the choice for plan and play. To skip NVIDIA features for one launch use play --no-nvidia. This still checks the prepared files. To clear the choice, prepare again without --nvidia. An older NVIDIA preparation still needs play --nvidia until you prepare again. No driver profile permission is saved.
 
+For standalone play with an optional NVIDIA package, install its verified files in the standalone `sdk` folder. Keep the folder structure and third-party notices from the repository's runtime installer. Choose one package per launch after NVIDIA preparation.
+
+- Use `--mfg` with the MFG package.
+- Use `--dlss-int8 MODE` with the DLSS-INT8 package. The modes are `auto-precision`, `auto-performance`, `m-int8`, `m-perf`, `l-int8` and `l-perf`. Add `--dlss-int8-fg` to request its frame generation path.
+
+The same options work with plan. Play checks the files before starting. Neither package is fetched by prepare. The desktop launcher manages its own selection. The adapter, driver and installed runtime determine which modes can run.
+
 Use plan to preview the requested features. The game checks the device and driver at startup. Look in the settings menu (F10 by default) under Picture for the upscaler and mode when DLSS is available. Frame generation defaults to off and also requires working Streamline support.
 
 Shader preparation and play check the same GPU capabilities and use the same adapter for the session. A different GPU or a changed shader configuration may require a fresh preparation. The maker logs unsupported scan candidates in render.pack.log. A failed worker, malformed pack, or missing program required by a recorded draw stops the launch. After a missing program, prepare again to include the newly recorded data. The drawn list uses complete records, including the quad variant. The larger list of all created pipelines is discovery data only.

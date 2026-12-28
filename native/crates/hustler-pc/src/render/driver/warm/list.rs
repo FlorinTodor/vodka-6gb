@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-28. Share read-only launcher observations with scheduled cache checks.
 // VODKA Continued, 2026-12-28. Adapted from skuzadev's drivercache.rs (de70ce41, f382d0b4, e22ef919).
 //! The System page estimates driver cache usage from files the renderer
 //! actually saw mapped. These observations never grant permission to clear them.
@@ -21,12 +22,16 @@ pub(in crate::render) fn observe(pipelines: &Path) {
     let Some(dir) = super::cache_dir().filter(|dir| dir.is_absolute() && dir.is_dir()) else { return };
     let resolved = super::final_nt_path(&dir);
     let views = super::find(resolved.as_deref());
-    if let Err(error) = remember(&dir, pipelines, &views) {
+    record(&dir, pipelines, &views);
+}
+
+pub(super) fn record(dir: &Path, pipelines: &Path, views: &[View]) {
+    if let Err(error) = remember(dir, pipelines, views) {
         tracing::debug!(%error, "PC renderer: could not update the driver's shader cache estimate");
     }
 }
 
-fn made(dir: &Path, name: &str) -> Option<u64> {
+pub(super) fn made(dir: &Path, name: &str) -> Option<u64> {
     let stem = name.strip_suffix(".nvph")?;
     if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
@@ -78,7 +83,7 @@ mod tests {
     use super::*;
 
     fn mapped(name: &str) -> View {
-        View { path: format!(r"\Device\Volume\relocated\{name}"), len: 4 << 20 }
+        View { base: super::super::PAGE, path: format!(r"\Device\Volume\relocated\{name}"), len: 4 << 20 }
     }
 
     #[test]

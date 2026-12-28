@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-28. Retain the allocation identity for explicit DXCache checks.
 // VODKA Continued, 2026-12-28. Share the startup schedule with the launcher's cache estimate.
 // VODKA Continued, 2026-12-28. Adapted from Normal's larp-gpu drivercache.rs.
 // skuzadev (e55a8b27, 01a27665, 9c450bb5) and skuza-oss. NVIDIA reports by fromthemoonx (#4708, #4984).
@@ -9,7 +10,9 @@
 use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
 
 mod list;
+mod scheduled;
 pub(in crate::render) use list::observe;
+pub(in crate::render) use scheduled::start;
 
 const LARGE_VIEW: usize = 1 << 30;
 const RAM_MARGIN: u64 = 512 << 20;
@@ -62,7 +65,9 @@ fn requested(native: bool, warm: Option<&str>, trim: Option<&str>, auto: impl Fn
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct View {
+    base: usize,
     path: String,
     len: usize,
 }
@@ -259,7 +264,7 @@ fn find(resolved: Option<&str>) -> Vec<View> {
         if region.Type == MEM_MAPPED && at == base && end - at >= 4 << 20
             && let Some(path) = mapped_path(at).filter(|p| in_driver_cache(p, resolved))
         {
-            views.push(View { path, len: end - at });
+            views.push(View { base, path, len: end - at });
         }
         at = end;
     }
@@ -272,7 +277,7 @@ mod tests {
 
     const G: u64 = 1 << 30;
     fn view(name: &str, len: u64) -> View {
-        View { path: format!(r"\Device\Volume\moved\{name}"), len: len as usize }
+        View { base: PAGE, path: format!(r"\Device\Volume\moved\{name}"), len: len as usize }
     }
 
     #[test]

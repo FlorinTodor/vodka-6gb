@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Start explicit NVIDIA cache checks independently of pipeline work.
 // VODKA Continued, 2026-12-28. Record observed NVIDIA mappings after startup work for the System page.
 // VODKA Continued, 2026-12-28. Honor the NVIDIA startup cache controls without skipping pipeline work.
 // VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
@@ -194,9 +195,12 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     {
         let (r, own) = (r.clone(), prepare::own_list(places));
         let folder = places.pipelines.clone();
+        let nvidia = card::get().is_some_and(|card| card.nvidia);
+        if nvidia {
+            driver::warm::start(&folder);
+        }
         let ahead = move || {
             r.programs.ahead(&before);
-            let nvidia = card::get().is_some_and(|card| card.nvidia);
             if driver::warm::at_startup(nvidia) {
                 match driver::wake(&device) {
                     Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),

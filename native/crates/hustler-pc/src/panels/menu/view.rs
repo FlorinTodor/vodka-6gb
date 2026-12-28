@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report TAAU overrides for Normal's Render scale (ce75e9b6).
 // VODKA Continued, 2026-12-28. Cover the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
@@ -52,6 +53,7 @@ fn driver_feedback(key: &str) -> String {
         "raw_reflections" => settings::raw_notice().unwrap_or_default().into(),
         "full_reflections" if settings::raw_armed() => "Raw reflections keep full detail until the next start.".into(),
         "full_reflections" => String::new(),
+        "scaling_mode" => crate::render::dlss::taau_status().into(),
         "reflex" => crate::render::reflex::status(),
         "anti_lag" => crate::render::antilag::status(),
         _ => crate::render::dlss::feedback::status(key),
@@ -347,7 +349,7 @@ impl Menu {
                 if status.is_none() && stopped {
                     status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
                 }
-                if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "upscaler_sharpening"
+                if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "scaling_mode" | "upscaler_sharpening"
                     | "upscaler_sharpener" | "ray_reconstruction" | "raw_reflections" | "full_reflections")
                     && !matches!(item.is, Is::Unavailable(_)) && !confirm
                     && !matches!(self.said, Some((_, Notice::Failed(_)))) {
@@ -553,7 +555,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::super::{arrange, controller, item, pointer::Pointer};
+    use super::super::super::{arrange, arrange_with, controller, item, pointer::Pointer};
 
     fn option(key: &str, pick: Option<usize>) -> Item {
         let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
@@ -790,13 +792,13 @@ mod tests {
         menu.places[0] = menu.leaves[0].items.iter().position(|i| i.key == "ray_reconstruction").unwrap();
         menu.item().unwrap().is = Is::Fixed { value: "on".into(), by: "" };
         menu.armed = true;
-        assert!(!menu.auto_changed(|| 1));
+        assert!(!menu.backend_changed(|_| 1));
         menu.armed = false;
-        assert!(menu.auto_changed(|| 1));
+        assert!(menu.backend_changed(|_| 1));
         menu.renew(rows());
         assert_eq!(menu.item().unwrap().key, "ray_reconstruction");
         assert!(matches!(menu.item().unwrap().is, Is::One { .. }));
-        assert!(!menu.auto_changed(|| 1));
+        assert!(!menu.backend_changed(|_| 1));
     }
 
     #[test]
@@ -805,9 +807,9 @@ mod tests {
         row.is = Is::Fixed { value: "auto".into(), by: "LARP_UPSCALER" };
         let mut m = Menu::new(arrange(vec![row], controller::leaf(false).items, None, false));
         m.places[0] = m.leaves[0].items.iter().position(|i| i.key == "upscaler").unwrap();
-        let shown = m.item().unwrap().style.auto_backend.unwrap();
-        assert!(!m.auto_changed(|| shown));
-        assert!(m.auto_changed(|| shown ^ 1));
+        let (_, shown) = m.item().unwrap().style.provider.unwrap();
+        assert!(!m.backend_changed(|_| shown));
+        assert!(m.backend_changed(|_| shown ^ 1));
         let view = m.build(None);
         assert!(view.info.about.contains("LARP_UPSCALER"));
         let message = view.info.notice.unwrap();
@@ -821,12 +823,12 @@ mod tests {
         m.places[0] = m.leaves[0].items.iter().position(|i| i.key == "upscaler").unwrap();
         m.act(Do::Left, Instant::now());
         assert!(m.unconfirmed.is_some());
-        assert!(!m.auto_changed(|| panic!("no rebuild during preview")));
+        assert!(!m.backend_changed(|_| panic!("no rebuild during preview")));
         assert!(m.build(None).info.notice.is_none());
         assert!(m.visual.feedback.is_none());
         m.act(Do::Down, Instant::now());
         assert!(m.unconfirmed.is_none());
-        assert!(m.auto_changed(|| shown ^ 1));
+        assert!(m.backend_changed(|_| shown ^ 1));
     }
 
     #[test]
@@ -1048,6 +1050,64 @@ mod tests {
         assert!(matches!(m.item().unwrap().is, Is::One { at: 1, .. }));
         m.act(Do::Right, now);
         assert_eq!(m.act(Do::Enter, now), [Act::Set { key: "upscaler", to: 2 }]);
+    }
+
+    #[test]
+    fn advanced_follows_a_fallback_without_changing_the_requested_provider() {
+        for (name, asked) in [("auto", 4), ("dlss", 1), ("fsr", 2), ("xess", 3)] {
+            let ready = if asked == 4 { 1 } else { asked };
+            let rows = |active| {
+                let mut provider = option("upscaler", None);
+                provider.is = Is::Fixed { value: name.into(), by: "LARP_UPSCALER" };
+                arrange_with(vec![provider, option("scaling_mode", None), option("upscaler_mode", None)],
+                    Vec::new(), None, false, |id| { assert_eq!(id, asked); active })
+            };
+            let mut m = Menu::new(rows(ready));
+            m.leaf = m.leaves.iter().position(|p| p.name == "Advanced").unwrap();
+            let scale = |m: &Menu| m.leaves[m.leaf].items.iter().any(|row| row.key == "scaling_mode");
+            assert!(!scale(&m));
+            assert!(!m.backend_changed(|_| ready));
+            m.armed = true;
+            assert!(!m.backend_changed(|_| panic!("pending capture")));
+            m.armed = false;
+            assert!(m.backend_changed(|id| { assert_eq!(id, asked); 0 }));
+            m.renew(rows(0));
+            assert!(scale(&m));
+            assert!(!m.backend_changed(|_| 0));
+            let mut all = m.leaves.iter().flat_map(|leaf| &leaf.items);
+            let provider = all.clone().find(|row| row.key == "upscaler").unwrap();
+            assert!(matches!(&provider.is, Is::Fixed { value, by: "LARP_UPSCALER" } if value == name));
+            assert_eq!(all.any(|row| row.key == "upscaler_mode"), asked != 4);
+            assert!(m.backend_changed(|_| ready));
+            m.renew(rows(ready));
+            assert!(!scale(&m));
+        }
+    }
+
+    #[test]
+    fn render_scale_uses_the_normal_steps_only_for_taau() {
+        let key = "scaling_mode";
+        let normal = larp_game::normal::SETTINGS.iter().find(|o| o.key == key).unwrap();
+        let order = catalog::order(normal);
+        let provider = larp_game::settings::SETTINGS.iter().find(|o| o.key == "upscaler").unwrap();
+        for name in ["off", "dlss", "fsr", "xess"] {
+            for (step, &pick) in order.iter().enumerate() {
+                let options = vec![option("upscaler", Some(provider.choice_index(name).unwrap())), option(key, Some(pick))];
+                let mut menu = Menu::new(arrange_with(options, Vec::new(), None, false, |id| id));
+                menu.leaf = menu.leaves.iter().position(|p| p.name == "Advanced").unwrap();
+                let place = menu.leaves[menu.leaf].items.iter().position(|item| item.key == key);
+                assert_eq!(place.is_some(), name == "off");
+                let Some(place) = place else { continue };
+                menu.places[menu.leaf] = place;
+                let panel = menu.build(None);
+                let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                assert_eq!(row.label, "Render scale");
+                let Control::Slider { value, fraction } = &row.control else { panic!() };
+                assert_eq!(value, normal.choices[pick].text);
+                assert_eq!(*fraction, step as f32 / 10.0);
+                assert_eq!(menu.resetting(), Some(Act::Set { key, to: 0 }));
+            }
+        }
     }
 
     #[test]

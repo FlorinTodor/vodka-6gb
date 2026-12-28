@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply TAAU scale on the existing picture reset (ce75e9b6).
 // VODKA Continued, 2026-12-28. Share skuzadev's DLSS mode, adapter and exposure choices (a7faaf53, 90aeb8ff, 01a10509).
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
@@ -421,8 +422,9 @@ fn select(asked: u32, ready: u32) -> u32 {
     [DLSS, FSR, XESS].into_iter().find(|&id| (asked == AUTO || asked == id) && ready & (1 << id) != 0).unwrap_or(0)
 }
 
-pub(crate) fn auto_backend() -> u32 {
-    select(AUTO, READY.load(Acquire))
+pub(crate) fn menu_backend(asked: u32) -> u32 {
+    if asked != AUTO && !PREPARED.load(Acquire) { return asked; }
+    frame_backend(asked, READY.load(Acquire), crate::settings::raw_running())
 }
 
 /// A DLL on disk alone cannot justify disabling the game's reflection filters.
@@ -542,6 +544,25 @@ pub(crate) fn native_available() -> bool {
 
 fn resolved_scale(scale: f32, small: bool, id: u32, output: Option<(u32, u32)>) -> f32 {
     if small && scale >= NEAR_NATIVE && (scale != 1.0 || !eligible(small, id, output)) { QUALITY } else { scale }
+}
+
+pub(crate) fn taau_scale(scale: f32) -> f32 {
+    // A full-resolution DLSS budget does not authorize full-resolution TAAU.
+    resolved_scale(scale, series_s(), 0, None)
+}
+
+pub(crate) fn taau_status() -> &'static str {
+    if choice() == NATIVE_CAPTURE {
+        "Frame Warp uses its own render size. Your TAAU scale is saved."
+    } else if let Some(reason) = crate::scale::held() {
+        reason
+    } else if crate::scale::limited() {
+        "Series S uses 2/3 for full-resolution TAAU. Your choice is saved."
+    } else if crate::scale::pending() {
+        "Waiting for the next TAAU picture reset."
+    } else {
+        ""
+    }
 }
 
 pub(crate) fn default_mode() -> f32 {
@@ -706,7 +727,7 @@ fn choice() -> u64 {
         if framewarp::wants_inputs() {
             return NATIVE_CAPTURE;
         }
-        // (The size is no matter then: a change of it is none.)
+        // TAAU uses the title's initializer and its own scale.
         return 0;
     }
     let scale = resolved_scale(requested_scale(), series_s(), selected, BUDGETED.get().copied());
@@ -746,6 +767,8 @@ pub(crate) extern "system" fn resets() {
     feedback::clear();
     crate::engine::reflections::reset();
     let wanted = choice();
+    // Keep the title initializer ready even if a provider fails during setup.
+    crate::scale::reset();
     super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
     let previous = TAKEN.swap(wanted, AcqRel);
     if previous != wanted {
@@ -773,7 +796,9 @@ pub(crate) fn frame_begins() {
     let taken = TAKEN.load(Relaxed);
     // (Pictures given up at the last change may still lie in the card's memory; there is not room for many sets of them.)
     let raw_reset = crate::settings::raw_frame_begins();
-    let changed = raw_reset || (taken != NOTHING && taken != choice()) || crate::engine::reflections::pending();
+    let wanted = choice();
+    let changed = raw_reset || (taken != NOTHING && taken != wanted) || crate::engine::reflections::pending()
+        || (wanted == 0 && crate::scale::pending());
     if request != 0 && changed && super::pictures_given_up() < super::GIVEN_UP {
         // SAFETY: a byte of the engine's that its own code sets to 1 for this.
         unsafe { (request as *mut u8).write_volatile(1) };
@@ -966,7 +991,7 @@ fn render_size(selected: u64, output: [i32; 2], small: bool, approved: Option<(u
     }
     let mismatch = small && backend(selected) != 0 && f32::from_bits(selected as u32) == 1.0;
     let scale = if mismatch { f64::from(QUALITY) } else {
-        used(selected).unwrap_or(if selected == NATIVE_CAPTURE { 1.0 } else { 2.0 / 3.0 })
+        used(selected).unwrap_or_else(|| if selected == NATIVE_CAPTURE { 1.0 } else { f64::from(crate::scale::current()) })
     };
     (output.map(|n| side(n, scale)), mismatch)
 }
@@ -2010,6 +2035,11 @@ pub(super) mod tests {
         assert_eq!(crate::render::streamline::requested(), 2);
         crate::render::streamline::generate(None);
         assert_eq!(mip_bias::render_ratio(), full as f32);
+        // Saving an unrelated TAAU scale leaves the active provider alone.
+        byte = 0;
+        crate::scale::choose(Some("1/2"));
+        frame_begins();
+        assert_eq!((byte, backend(taken())), (0, DLSS));
         // Off, and another size meanwhile: one change, and none for the size.
         choose(Some(0.0));
         assert!(needs_jitter());
@@ -2022,6 +2052,16 @@ pub(super) mod tests {
         frame_begins();
         assert_eq!((byte, used(taken())), (0, None));
         assert_eq!(mip_bias::render_ratio(), 0.0);
+        assert_eq!(crate::scale::current(), 0.5);
+        assert_eq!(render_size(0, [3840, 2160], false, None).0, [1920, 1088]);
+        assert_eq!(render_size(NATIVE_CAPTURE, [3840, 2160], false, None).0, [3840, 2160]);
+        crate::scale::choose(None);
+        frame_begins();
+        assert_eq!((byte, crate::scale::current()), (1, 0.5));
+        resets();
+        byte = 0;
+        frame_begins();
+        assert_eq!((byte, crate::scale::current()), (0, QUALITY));
         choose(None);
         assert!(needs_jitter());
         resets();

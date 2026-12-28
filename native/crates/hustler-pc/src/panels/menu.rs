@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Refresh Render scale in Advanced on provider fallback (ce75e9b6).
 // VODKA Continued, 2026-12-28. Restore editable graphics controls when raw reflection recovery finishes.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -28,7 +29,8 @@ pub(super) struct Style {
     pub(super) kind: Option<Kind>,
     pub(super) order: Vec<usize>,
     pub(super) default: Option<usize>,
-    pub(super) auto_backend: Option<u32>,
+    /// Requested and effective upscaler when the menu was built.
+    pub(super) provider: Option<(u32, u32)>,
     pub(super) native_mode: Option<bool>,
     pub(super) started: Option<usize>,
     /// An on/off switch can be presented in a different order from its file.
@@ -216,15 +218,16 @@ impl Menu {
         status() != shown
     }
 
-    /// Auto may fall back after a failed dispatch. Re-evaluate conditional
+    /// A provider may fall back after a failed dispatch. Re-evaluate conditional
     /// graphics rows without losing a pending change or disarming a capture.
-    pub(super) fn auto_changed(&self, read: impl FnOnce() -> u32) -> bool {
+    pub(super) fn backend_changed(&self, read: impl FnOnce(u32) -> u32) -> bool {
         if self.changed.is_some() || self.unconfirmed.is_some() || self.listens() || self.capturing()
             || self.armed || self.dragging() {
             return false;
         }
         let Some(leaf) = self.leaves.get(self.leaf) else { return false };
-        leaf.items.iter().find_map(|row| row.style.auto_backend).is_some_and(|previous| previous != read())
+        self.leaves.iter().flat_map(|page| &page.items).find_map(|row| row.style.provider)
+            .is_some_and(|(asked, previous)| previous != read(asked))
             || leaf.items.iter().find_map(|row| row.style.native_mode)
                 .is_some_and(|previous| previous != crate::render::dlss::native_available())
             || leaf.items.iter().any(|row| {

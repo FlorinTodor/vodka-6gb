@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Count saved Render scale with the other Native options.
 // VODKA Continued, 2026-12-28. Separate saved and fixed settings as in Normal's startup report (ce75e9b6).
 //! What the launcher reads of a session. When the game has ended, it looks through the log for which version ran, with which console's settings, how fast
 //! it was and what stopped it, and shows that. It knows the words of the programs it was first made for: the lines here have them, and must keep them.
@@ -62,7 +63,6 @@ pub(crate) struct Settings {
     pub saved: Vec<String>,
     pub desktop: Vec<String>,
     pub fixed: Vec<String>,
-    pub inactive: Vec<String>,
     pub output: Option<String>,
 }
 
@@ -82,7 +82,6 @@ impl Settings {
         for (label, entries) in [
             ("desktop defaults", &self.desktop),
             ("fixed by the environment", &self.fixed),
-            ("inactive in Native", &self.inactive),
         ] {
             if !entries.is_empty() {
                 text += &format!("; {label}: {}", entries.join(", "));
@@ -147,10 +146,9 @@ mod tests {
         assert_eq!(settings(&report), saved);
         report.desktop.push("hdr=off".into());
         report.fixed.push("upscaler=fsr (LARP_UPSCALER)".into());
-        report.inactive.push("scaling_mode=1/2".into());
         let text = settings(&report);
         assert_eq!(text.split(';').next().unwrap(), saved);
-        assert_eq!(text, format!("{saved}; desktop defaults: hdr=off; fixed by the environment: upscaler=fsr (LARP_UPSCALER); inactive in Native: scaling_mode=1/2"));
+        assert_eq!(text, format!("{saved}; desktop defaults: hdr=off; fixed by the environment: upscaler=fsr (LARP_UPSCALER)"));
         assert_eq!(line("console", "Xbox Series S"), "console        Xbox Series S");
         // The program of these tests, as Windows' own tool for such sums has it.
         let text = program().unwrap();

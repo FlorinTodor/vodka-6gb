@@ -118,7 +118,20 @@ The startup log lists saved preferences before the launcher defaults and environ
 shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
 environment variable. The resolution line shows the resolved size and includes the request if Native
 had to choose a listed fallback. These settings are read before
-device setup. Check F10 for runtime availability. The title's `scaling_mode` is listed separately when set.
+device setup. Check F10 for runtime availability.
+
+When the game uses TAAU, including after a provider fallback, use **Advanced → Render scale** (`scaling_mode`) to
+choose how much of each dimension the game draws before upscaling. The eleven ratios range from
+1/2 through 1/1. Changes take effect at a picture reset. **Default** returns to 2/3. DLSS, FSR and
+XeSS use their own **Upscaling mode**. Frame Warp capture without an external upscaler uses
+a 1× target rounded to the game grid and retains the saved TAAU preference.
+
+The Series S memory guard uses 2/3 for a saved 1/1 TAAU request. The ultrawide option
+`disable_upscaling` can fix TAAU at full resolution. An explicit `LARP_PC_SCALE` from 0.2 through
+1 still takes priority over both the file and ultrawide mode. F10 shows when the scale is fixed.
+If the game initializer differs from the supported build, Native leaves it alone and reports the
+control as unavailable. In that case, forcing `LARP_PC_SCALE` stops startup. Remove the override
+before trying again.
 
 Set **Display → Frame rate limit** to **Sync** (`frame_rate = sync`) to use **Advanced → Sync interval**
 (`sync_interval = 1` through `4`). Each game frame lasts that many display refreshes. For example, 2 on a

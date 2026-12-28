@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
@@ -105,6 +106,9 @@ impl Opt {
     }
 
     fn usual(&self) -> String {
+        if self.def.key == crate::scale::KEY {
+            return crate::scale::DEFAULT.into();
+        }
         self.profile.map(|i| self.def.choices[i].text.to_owned())
             .or_else(|| (self.def.target == Target::UpscalerScale).then(|| self.text(f64::from(dlss::default_mode()))))
             .or_else(|| self.def.target.layer_default().map(str::to_owned))
@@ -138,6 +142,12 @@ impl Opt {
     /// Override only the title's block, never the saved TAA choice. A live
     /// block may still contain our zero from the previous TAAU frame.
     fn block_value(&self, refresh: Option<u32>, sync: Option<u32>, protect: bool) -> Option<f64> {
+        if self.def.key == crate::scale::KEY {
+            if crate::scale::held().is_some() { return None; }
+            if self.value() == Some(0.0) && crate::scale::full_limited() {
+                return self.def.choices.iter().find(|c| c.text == crate::scale::DEFAULT).map(|c| c.value);
+            }
+        }
         if self.by_interval() {
             return sync.map(f64::from);
         }
@@ -550,8 +560,7 @@ fn startup_report(opts: &[Opt], patched: Option<crate::ultrawide::UltrawideTarge
         }
         report.total += 1;
         if let Some(value) = o.custom.map(|v| startup_text(o, v)).or_else(|| o.pick.map(|i| o.def.choices[i].text.to_owned())) {
-            let entries = if inactive(o.def) { &mut report.inactive } else { &mut report.saved };
-            entries.push(format!("{key}={value}"));
+            report.saved.push(format!("{key}={value}"));
         }
         if let (Some(v), Some(name)) = (o.env, o.def.env) {
             let name = if o.def.target == Target::AnisotropicFiltering && std::env::var("LARP_ANISO").is_err() {
@@ -681,6 +690,9 @@ fn tell(o: &Opt) {
             crate::render::frames::limit(Some(most));
         }
         Target::Field { .. } if o.def.key == "frame_rate" && !o.by_interval() => crate::render::frames::limit(o.given(None).map(|v| v.round() as u32)),
+        Target::Field { .. } if o.def.key == crate::scale::KEY => {
+            crate::scale::choose(o.pick.or(o.profile).map(|index| o.def.choices[index].text));
+        }
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::Hdr => crate::render::hdr::enable(value == Some(1.0)),
         Target::HdrPaperWhite => crate::render::hdr::set_white(value.map(|v| v as f32)),
@@ -1079,6 +1091,9 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
         if raw::held(o.def.target) {
             fixed = Some((o.text(1.0), ""));
         }
+        if o.def.key == crate::scale::KEY {
+            fixed = crate::scale::fixed();
+        }
         if o.def.target == Target::PanelPosition && let Some(side) = side {
             if let Some(v) = side.value() {
                 usual = o.text(v);
@@ -1099,11 +1114,7 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
     all.collect()
 }
 
-fn inactive(of: &Setting) -> bool {
-    of.key == "scaling_mode"
-}
-
-/// F10 availability depends on both implementation and installed runtimes.
+/// Some preferences are editable even before a provider is ready.
 fn idle(of: &Setting) -> bool {
     use Target::*;
     match of.target {
@@ -1117,8 +1128,7 @@ fn idle(of: &Setting) -> bool {
         NeuralRendering | NeuralRenderingScale | NeuralTuning(_) => return false,
         _ => {}
     }
-    // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
-    inactive(of)
+    false
 }
 
 /// The player chooses for an option: one of its choices, or none. It counts at once where that is possible; the file keeps it. An error says why it
@@ -1145,6 +1155,9 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     let s = guard.as_mut().ok_or("there are no settings")?;
     let index = s.opts.iter().position(|o| o.def.key == key).ok_or("nobody knows it")?;
     let o = &s.opts[index];
+    if key == crate::scale::KEY && let Some(why) = crate::scale::held() {
+        return Err(why.into());
+    }
     if raw::held(o.def.target) {
         return Err(raw::hold_reason(&s.opts).into());
     }
@@ -2989,14 +3002,14 @@ mod tests {
         opt(&mut all, "upscaler_sharpening").profile = Some(0);
         desktop_report(&mut report, &all);
         assert_eq!(report.total, all.len() - 1);
-        assert_eq!(report.saved.len(), 4);
+        assert_eq!(report.saved.len(), 5);
         assert!(report.saved.iter().any(|s| s == "sync_interval=2"));
         assert!(report.saved.iter().any(|s| s == "exposure=0.00001"));
         assert!(report.saved.iter().any(|s| s == "upscaler=dlss"));
         assert!(report.saved.iter().any(|s| s == "texture_bias=-0.8125"));
         assert_eq!(report.desktop, ["frame_rate=25"]);
         assert_eq!(report.fixed, ["upscaler=fsr (LARP_UPSCALER)", "upscaler_sharpening=0.00001 (LARP_SHARPENING)"]);
-        assert_eq!(report.inactive, ["scaling_mode=1/2"]);
+        assert!(report.saved.iter().any(|s| s == "scaling_mode=1/2"));
         assert_eq!(opt(&mut all, "upscaler").value(), Some(2.0));
     }
 
@@ -3005,7 +3018,7 @@ mod tests {
         let mut all = opts("frame_generation = 6x\nframe_generator = dlss\nray_reconstruction = on\nreflex = on\n");
         let saved = startup_report(&all, None);
         assert_eq!(saved.output, None);
-        assert!(saved.inactive.is_empty() && saved.fixed.is_empty());
+        assert!(saved.fixed.is_empty());
         assert_eq!(saved.saved.len(), 4);
         assert!(saved.saved.iter().any(|s| s == "frame_generation=6x"));
         for (w, h, patched, source) in [(1920, 1080, false, "LARP_RESOLUTION"), (5120, 1440, true, "the ultrawide patch")] {
@@ -3412,6 +3425,35 @@ right_stick_curve = default";
     }
 
     #[test]
+    fn taau_modes_reach_the_renderer_as_ratios_and_the_game_as_mode_ids() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let key = crate::scale::KEY;
+        let ratios = [1.0, 0.5, 2.0/3.0, 0.75, 0.8, 5.0/6.0, 7.0/8.0, 0.9, 11.0/12.0, 14.0/15.0, 29.0/30.0];
+        let normal = larp_game::normal::SETTINGS.iter().find(|o| o.key == key).unwrap();
+        assert_eq!(ratios.len(), normal.choices.len());
+        for (c, ratio) in normal.choices.iter().zip(ratios) {
+            let mut all = opts(&format!("upscaler = off\nscaling_mode = {}\n", c.text));
+            let shown = shown_for(&all);
+            let row = shown.iter().find(|row| row.def.key == key).unwrap();
+            assert_eq!(row.usual, "2/3");
+            assert_eq!(row.def.choices[row.pick.unwrap()].text, c.text);
+            assert!(row.fixed.is_none() && matches!(row.def.when, When::Reset));
+            let mode = opt(&mut all, key);
+            tell(mode);
+            crate::scale::reset();
+            let limited = ratio == 1.0 && crate::scale::full_limited();
+            assert_eq!(crate::scale::limited(), limited);
+            assert_eq!(crate::scale::current(), if limited { 2.0/3.0 } else { ratio });
+            assert_eq!(mode.block_value(None, None, false), Some(if limited { 2.0 } else { c.value }));
+            mode.pick = None;
+            tell(mode);
+            crate::scale::reset();
+            assert_eq!(crate::scale::current(), 2.0/3.0);
+            assert!(!crate::scale::pending());
+        }
+    }
+
+    #[test]
     fn sharpening_defaults_and_live_choices_reach_the_renderer() {
         let _guard = crate::d3d::tests::one_at_a_time();
         let mut all = opts("upscaler_sharpening = off\nupscaler_sharpener = nis\n");
@@ -3456,10 +3498,10 @@ right_stick_curve = default";
             assert_eq!(hidden.contains(&key), !framegen::available());
         }
         assert_eq!(hidden.contains(&"reflex"), !streamline::there());
-        let nothing = ["ray_reconstruction", "scaling_mode"];
-        assert!(!hidden.contains(&"sync_interval"));
+        assert_eq!(hidden.contains(&"ray_reconstruction"), !dlss::rr_there());
+        assert!(!hidden.contains(&"sync_interval") && !hidden.contains(&"scaling_mode"));
         assert!(!hidden.iter().any(|key| key.starts_with("neural_rendering")));
-        assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
+        assert!(!hidden.contains(&"dark_edges"), "{hidden:?}");
         for key in ["hdr", "hdr_paper_white"] {
             let def = SETTINGS.iter().find(|d| d.key == key).unwrap();
             assert!(!idle(def) && !def.at_launch() && !def.ini_only() && matches!(def.when, When::Now));

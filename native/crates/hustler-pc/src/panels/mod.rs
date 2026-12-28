@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Show Normal's Render scale when Native falls back to TAAU (ce75e9b6).
 // VODKA Continued, 2026-12-28. Explain when the game uses Sync interval (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -386,6 +387,10 @@ fn leaves() -> Vec<Leaf> {
 /// Resolve Normal's stable identities before filtering, so a hidden row cannot
 /// be appended a second time as a Native-specific setting.
 fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstation: bool) -> Vec<Leaf> {
+    arrange_with(options, pads, follow, playstation, render::dlss::menu_backend)
+}
+
+fn arrange_with(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstation: bool, backend: impl FnOnce(u32) -> u32) -> Vec<Leaf> {
     use catalog::{Item as Entry, Tab};
     let selection = |key: &str| {
         let row = options.iter().find(|i| i.key == key)?;
@@ -399,9 +404,9 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
         };
         Some(index.and_then(|i| def.choices.get(i))?.value)
     };
-    let auto = (selection("upscaler") == Some(4.0)).then(render::dlss::auto_backend);
+    let provider = selection("upscaler").map(|id| (id as u32, backend(id as u32)));
     let value = |key: &str| {
-        if key == "upscaler" && let Some(id) = auto { return Some(f64::from(id)); }
+        if key == "upscaler" && let Some((4, id)) = provider { return Some(f64::from(id)); }
         selection(key)
     };
     let mut assigned = std::collections::HashSet::new();
@@ -420,7 +425,14 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                 entries.push(match entry {
                     Entry::Option(key) => {
                         assigned.insert(key);
-                        if !catalog::usable(key) || !catalog::relevant(key, &|k| value(k).unwrap_or_default()) {
+                        // Keep the requested provider's options editable even when it failed.
+                        let visible = |k: &str| {
+                            if key == "scaling_mode" && k == "upscaler" && let Some((_, id)) = provider {
+                                return f64::from(id);
+                            }
+                            value(k).unwrap_or_default()
+                        };
+                        if !catalog::usable(key) || !catalog::relevant(key, &visible) {
                             continue;
                         }
                         let words = catalog::words(key);
@@ -480,7 +492,7 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                                     (Some(vk) != other && mnk::check_shortcut(vk as u8).is_ok())
                             });
                         }
-                        if key == "upscaler" { row.style.auto_backend = auto; }
+                        if key == "upscaler" { row.style.provider = provider; }
                         if key == "upscaler_mode" {
                             mode_choices(&mut row, render::dlss::native_available());
                         }
@@ -721,7 +733,7 @@ impl Panels {
             }
             if menu.connection_changed("controller_edge_left_fn", hustler_input::edge::unavailable)
                 || menu.connection_changed("controller_touchpad", hustler_input::touchpad::unavailable)
-                || menu.auto_changed(render::dlss::auto_backend)
+                || menu.backend_changed(render::dlss::menu_backend)
             {
                 menu.renew(leaves());
                 menu_changed = true;

@@ -44,7 +44,36 @@ test('optional menu only with native package, regular Play stays separate', () =
   assert.equal(s.el('native-play').disabled, false)
   assert.equal(s.el('topbar-launch').disabled, true)
   delete s.boot.nativePlay
-  assert.doesNotMatch(s.actionbar(), /native-play/)
+  assert.match(s.actionbar(), /id="native-play" hidden disabled/)
+  s.updateActionbar()
+  assert.equal(s.el('native-play').hidden, true)
+  assert.equal(s.el('native-play').disabled, true)
+})
+
+test('hosted repair restores separate play in the same launcher only when its own files are complete', async () => {
+  for (const kind of ['shaders', 'play']) {
+    for (const installed of [false, true]) {
+      const s = fixture()
+      s.boot.nativePlay = false
+      s.config.launch = { renderer: 'native' }
+      s.process = { kind, active: true }
+      s.telemetry = {}
+      s.shaderStats = {}
+      s.finishPreparation = () => false
+      s.showProcessResult = s.refreshSaveSources = s.refreshSettings = s.refreshBindings = s.reportCrash = () => {}
+      s.updateChrome = s.updateActionbar
+      s.invoke = async command => {
+        s.commands.push(command)
+        return installed
+      }
+      s.handleProcessStatus({ kind, active: false })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(s.commands, ['native_play_available'])
+      assert.equal(s.boot.nativePlay, installed)
+      assert.equal(s.el('native-play').hidden, !installed)
+      assert.equal(s.el('native-play').disabled, !installed)
+    }
+  }
 })
 
 test('native play requires consent and flushes the active profile without requiring a regular core', async () => {

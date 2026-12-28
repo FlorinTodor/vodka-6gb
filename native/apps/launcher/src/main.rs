@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Reject empty Native tools before creating player files.
 // VODKA Continued, 2026-12-28. Opt into a trusted VISE installation independently of standalone mods.
 // VODKA Continued, 2026-12-28. Read S3RAPH-1M's stereo mix options independently of the decode buffer.
 // VODKA Continued, 2026-12-28. Match skuzadev's local Steadier sound setting (5935fb30).
@@ -1260,12 +1261,14 @@ impl Session {
     }
 
     fn execute(mut self) -> Result<()> {
-        for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")]
-            .into_iter()
-            .chain(TOOLS.map(|f| self.bin.join(f)))
-        {
+        for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")] {
             if !path.is_file() {
                 return Err(format!("Missing {}", path.display()).into());
+            }
+        }
+        for name in TOOLS {
+            if !self.bin.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+                return Err(format!("Missing or empty Native tool: {name}").into());
             }
         }
         let _held = if self.action == Action::Plan {

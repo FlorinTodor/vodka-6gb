@@ -650,6 +650,15 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (wasActive !== state.process.active) renderPane('Benchmark')
   if (!state.process.active) {
     state.stopping = false
+    // Hosted repair can finish even when the subsequent preparation or launch fails.
+    if (state.boot?.nativePlay === false && (payload.kind === 'shaders' || payload.kind === 'play')) {
+      void invoke<boolean>('native_play_available').catch(() => false).then(available => {
+        if (available && state.boot) {
+          state.boot.nativePlay = true
+          updateChrome()
+        }
+      })
+    }
     // Run an automatic runtime install that waited for the game to exit.
     if (wasActive) state.runtimeAuto?.settled()
     if (state.process.kind === 'shaders') {

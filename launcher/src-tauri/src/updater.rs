@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share the Native program check between both desktop launch paths.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 use std::{
     cmp::Ordering,
@@ -856,9 +857,10 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     Ok(info)
 }
 
-#[cfg(windows)]
-pub(crate) fn native_binaries() -> impl Iterator<Item = &'static str> {
-    NATIVE_FILES.into_iter().filter(|name| name.ends_with(".exe") || name.ends_with(".dll"))
+pub(crate) fn native_binaries_present(folder: &Path) -> bool {
+    NATIVE_FILES.into_iter()
+        .filter(|name| name.ends_with(".exe") || name.ends_with(".dll"))
+        .all(|name| folder.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
 #[cfg(any(windows, test))]

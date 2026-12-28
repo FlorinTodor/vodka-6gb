@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check for empty programs before and after Native repair.
 // VODKA Continued, 2026-12-28. Honor the saved Skip intro videos choice on hosted play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
@@ -78,7 +79,7 @@ pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static
 pub(super) fn ensure_there(root: &Path, can_fetch: bool, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
     const MISSING: &str = "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.";
     let folder = root.join(FOLDER);
-    let complete = || crate::updater::native_binaries().all(|name| folder.join(name).is_file());
+    let complete = || crate::updater::native_binaries_present(&folder);
     if !complete() {
         ensure!(can_fetch, MISSING);
         fetch().context(MISSING)?;
@@ -346,6 +347,7 @@ mod tests {
         assert_eq!(format!("{offline:#}"), format!("{missing}: offline"));
         let folder = root.join(FOLDER);
         fs::create_dir(&folder).unwrap();
+        let helper = || crate::native_helper(&root.join("vodka-continued.exe"));
         let binaries = [EXE, "hustler.exe", "hustler_game.dll", "shadermaker.exe", "packtool.exe"];
         for name in binaries {
             fs::write(folder.join(name), b"binary").unwrap();
@@ -353,15 +355,26 @@ mod tests {
         for name in binaries {
             let path = folder.join(name);
             fs::remove_file(&path).unwrap();
-            for can_fetch in [false, true] {
-                let error = ensure_there(root, can_fetch, || {
-                    assert!(can_fetch);
-                    Ok(())
-                }).unwrap_err();
-                assert_eq!(format!("{error:#}"), missing.to_string());
+            fs::create_dir(&path).unwrap();
+            assert_eq!(helper(), None);
+            assert!(ensure_there(root, false, || unreachable!()).is_err());
+            fs::remove_dir(&path).unwrap();
+            for empty in [false, true] {
+                if empty {
+                    fs::write(&path, []).unwrap();
+                }
+                assert_eq!(helper(), None, "{name}, empty={empty}");
+                for can_fetch in [false, true] {
+                    let error = ensure_there(root, can_fetch, || {
+                        assert!(can_fetch);
+                        Ok(())
+                    }).unwrap_err();
+                    assert_eq!(format!("{error:#}"), missing.to_string());
+                }
+                ensure_there(root, true, || Ok(fs::write(&path, b"binary")?)).unwrap();
+                ensure_there(root, true, || unreachable!()).unwrap();
+                assert_eq!(helper(), Some(folder.join(EXE)));
             }
-            ensure_there(root, true, || Ok(fs::write(&path, b"binary")?)).unwrap();
-            ensure_there(root, true, || unreachable!()).unwrap();
         }
     }
 

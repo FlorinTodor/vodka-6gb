@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Recognize missing AMD and Intel runtimes without forwarding stderr.
 // VODKA Continued, 2026-12-28. Forward S3RAPH-1M's optional stereo controls on separate play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Steadier sound choices on separate play (d0a59948, 5935fb30).
 // VODKA Continued, 2026-12-28. Honor Skip intro videos on separate Native play.
@@ -200,6 +201,8 @@ fn play_failure(stderr: &[u8], pid: u32, since: SystemTime, root: Option<&Path>)
         "Run native prepare first"
         | "Invalid native generation. Run prepare again."
         | "Native files are incomplete or damaged. Run prepare again."
+        | "Missing or changed amd runtime. Run prepare again."
+        | "Missing or changed intel runtime. Run prepare again."
         | "Missing or changed direct3d runtime. Run prepare again."
         | "Missing or changed nvidia runtime. Run prepare again." => "prepare",
         s if s.starts_with("Native inputs or settings changed. Run prepare again.") => "prepare",
@@ -427,6 +430,10 @@ mod tests {
                 "Missing or changed nvidia runtime. Run prepare again.",
                 "prepare",
             ),
+            ("Missing or changed amd runtime. Run prepare again.", "prepare"),
+            ("Missing or changed intel runtime. Run prepare again.\r\nprivate", "prepare"),
+            ("Missing or changed amd runtime. Run prepare again. private", ""),
+            ("Missing or changed unknown runtime. Run prepare again.", ""),
             (
                 "Cannot query graphics settings. \nNative cannot start on Radeon RX 6000 cards yet. Use the Normal renderer.",
                 "rx6000",

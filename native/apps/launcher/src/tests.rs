@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check Native tool availability with inert fixtures.
 // VODKA Continued, 2026-12-28. Check standalone VISE consent and supervised restarts with inert files.
 // VODKA Continued, 2026-12-28. Check inherited and saved stereo settings on launch and restart.
 // VODKA Continued, 2026-12-28. Verify audio defaults, overrides and preparation isolation.
@@ -230,6 +231,31 @@ fn warmup_learned_is_explicit_and_only_for_play() {
         assert!(enabled(action, &[flag], false));
         assert!(enabled(action, &["--nvidia", flag], false));
         assert!(!enabled(action, &[flag], true));
+    }
+}
+
+#[test]
+fn missing_or_empty_tools_stop_before_creating_player_files() {
+    let dir = Folder::new("incomplete");
+    for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
+        fs::write(dir.0.join(file), b"fixture").unwrap();
+    }
+    for name in TOOLS {
+        let path = dir.0.join(name);
+        fs::remove_file(&path).unwrap();
+        let plan = || dir.session("plan", &["--resolution", "1920x1080"]).unwrap();
+        let root = plan().root;
+        assert!(plan().execute().unwrap_err().to_string().contains(name));
+        fs::create_dir(&path).unwrap();
+        assert!(plan().execute().unwrap_err().to_string().contains(name));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, []).unwrap();
+        for action in ["plan", "prepare", "play"] {
+            let session = dir.session(action, &["--resolution", "1920x1080"]).unwrap();
+            assert!(session.execute().unwrap_err().to_string().contains(name));
+        }
+        assert!(!root.exists());
+        fs::write(path, b"fixture").unwrap();
     }
 }
 
@@ -1516,7 +1542,7 @@ fn explicitly_selected_helpers_do_not_mix_or_reach_preparation() {
 fn helper_plan_checks_the_nvidia_choice_without_fetching_or_preparing() {
     let dir = Folder::new("helper-plan");
     for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
-        fs::write(dir.0.join(file), []).unwrap();
+        fs::write(dir.0.join(file), b"fixture").unwrap();
     }
     for args in [vec!["--mfg"], vec!["--dlss-int8", "auto-precision", "--dlss-int8-fg"]] {
         let plan = dir.session("plan", &args).unwrap();
@@ -1670,7 +1696,7 @@ fn vise_selection_is_independent_and_stays_out_of_preparation_and_validation() {
         }
     }
     for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
-        fs::write(dir.0.join(file), []).unwrap();
+        fs::write(dir.0.join(file), b"fixture").unwrap();
     }
     let plan = dir.session("plan", &both).unwrap();
     let root = plan.root.clone();

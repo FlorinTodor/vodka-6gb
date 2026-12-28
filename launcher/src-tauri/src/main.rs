@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Require all Native programs for separate play.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod benchmark;
@@ -172,8 +173,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
     Ok(Bootstrap {
-        native_play: cfg!(windows) && std::env::current_exe().ok()
-            .and_then(|exe| native_helper(&exe)).is_some(),
+        native_play: native_play_available(),
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
         app_version: updater::CURRENT_VERSION.to_owned(),
@@ -490,8 +490,13 @@ fn reset_bindings(
 }
 
 fn native_helper(launcher: &Path) -> Option<PathBuf> {
-    let helper = launcher.parent()?.join("native").join("vodka-native.exe");
-    helper.is_file().then_some(helper)
+    let folder = launcher.parent()?.join("native");
+    updater::native_binaries_present(&folder).then(|| folder.join("vodka-native.exe"))
+}
+
+#[tauri::command]
+fn native_play_available() -> bool {
+    cfg!(windows) && std::env::current_exe().ok().and_then(|exe| native_helper(&exe)).is_some()
 }
 
 #[tauri::command]
@@ -1175,6 +1180,7 @@ fn main() {
             reset_bindings,
             start_process,
             play_native,
+            native_play_available,
             native_menu_key,
             stop_process,
             benchmark_history,

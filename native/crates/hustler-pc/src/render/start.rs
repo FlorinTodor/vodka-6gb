@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Scope skuzadev's cache notice (2c71b272) to the startup probe.
 // VODKA Continued, 2026-12-28. Start adaptive cache checks after the optional probe has returned.
 // VODKA Continued, 2026-12-28. Start explicit NVIDIA cache checks independently of pipeline work.
 // VODKA Continued, 2026-12-28. Record observed NVIDIA mappings after startup work for the System page.
@@ -8,8 +9,8 @@
 // https://git.gtahub.st/skodar/CoinTosser/pulls/7 at 9db0484506c152a78df407e1802ec41949fca086
 //! Puts the renderer together and in the engine's place (`docs/PC_RENDER.md`, "Switches").
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -39,6 +40,42 @@ use super::submit::Submission;
 use super::textures::Textures;
 use super::views::{Views, Writer};
 use crate::system::window;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheProbe {
+    Idle,
+    Pending,
+    Checking(Instant),
+}
+
+static PROBE: Mutex<CacheProbe> = Mutex::new(CacheProbe::Idle);
+
+impl CacheProbe {
+    pub(crate) fn current() -> Self {
+        *PROBE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+// The startup-only panel may start before pc-ahead runs. Keep its timer
+// alive, but count only time spent on the actual NVIDIA driver call.
+struct Probe<'a>(&'a Mutex<CacheProbe>);
+
+impl<'a> Probe<'a> {
+    fn pending(state: &'a Mutex<CacheProbe>) -> Self {
+        *state.lock().unwrap_or_else(PoisonError::into_inner) = CacheProbe::Pending;
+        Self(state)
+    }
+
+    fn checking(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = CacheProbe::Checking(Instant::now());
+    }
+}
+
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = CacheProbe::Idle;
+    }
+}
 
 /// The buffer of the tables' words: one for every persistent view, twice, and what draws of [`super::space`]'s frames in flight need besides.
 const TABLES: u64 = 64 << 20;
@@ -201,10 +238,18 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         if nvidia {
             driver::warm::start(&folder);
         }
+        let probe = nvidia.then(|| Probe::pending(&PROBE));
         let ahead = move || {
             r.programs.ahead(&before);
-            if driver::warm::at_startup(nvidia) {
-                match driver::wake(&device) {
+            let woke = driver::warm::at_startup(nvidia).then(|| {
+                if let Some(probe) = &probe {
+                    probe.checking();
+                }
+                driver::wake(&device)
+            });
+            drop(probe);
+            if let Some(woke) = woke {
+                match woke {
                     Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),
                     Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
                 }
@@ -242,6 +287,24 @@ fn wait_of(asked: Option<&str>) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_probe_ends_on_skip_error_or_unwind() {
+        let state = Mutex::new(CacheProbe::Idle);
+        for run in [false, true] {
+            let result = std::panic::catch_unwind(|| {
+                let probe = Probe::pending(&state);
+                assert_eq!(*state.lock().unwrap(), CacheProbe::Pending);
+                if run {
+                    probe.checking();
+                    assert!(matches!(*state.lock().unwrap(), CacheProbe::Checking(_)));
+                    panic!("mock driver panic");
+                }
+            });
+            assert_eq!(result.is_err(), run);
+            assert_eq!(*state.lock().unwrap(), CacheProbe::Idle);
+        }
+    }
 
     #[test]
     fn a_draw_waits_as_long_as_it_is_told() {

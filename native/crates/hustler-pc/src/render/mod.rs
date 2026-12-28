@@ -147,6 +147,7 @@ pub(crate) use files::Landing;
 pub use collect::{Then, before_all, only_collects};
 pub(crate) use prepare::before_the_card;
 pub use prepare::{compile_everything, only_compiles};
+pub(crate) use start::CacheProbe;
 pub use start::{Places, install};
 
 /// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device.

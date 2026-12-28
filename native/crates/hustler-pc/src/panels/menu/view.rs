@@ -751,7 +751,7 @@ mod tests {
     #[test]
     fn latency_controls_keep_normal_help_and_follow_driver_changes() {
         for key in ["reflex", "anti_lag"] {
-            let def = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
             let default = def.choice_index(def.target.layer_default().unwrap()).unwrap();
             for pick in std::iter::once(None).chain((0..def.choices.len()).map(Some)) {
                 let mut menu = Menu::new(arrange(vec![option(key, pick)], controller::leaf(false).items, None, false));

@@ -3309,8 +3309,13 @@ mod tests {
 
         // Whole permanent heaps (`near`) stay at HIGH priority.
         let near = space.near(GRANULE).expect("permanent near copy");
-        if on_card {
-            let whole_heap = space.lock().heaps[1].there().heap.clone();
+        // (Without Resizable BAR the processor's own heaps are not on the card.)
+        let (whole_heap, whole_on_card) = {
+            let b = space.lock();
+            let h = b.heaps[1].there();
+            (h.heap.clone(), h.on_card)
+        };
+        if whole_on_card {
             assert_eq!(card::heap_priority(&whole_heap), Some((D3D12_RESIDENCY_PRIORITY_HIGH, 1)));
         }
         let _ = near;

@@ -834,7 +834,7 @@ fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
     let config = ["--launcher-config", path.to_str().unwrap()];
     fs::write(
         &path,
-        r#"{"launch":{"resolution":"3441x1440","streamBudget":1024,"cardBudget":4096,
+        r#"{"launch":{"resolution":"3440x1440","streamBudget":1024,"cardBudget":4096,
         "dstorageCacheGb":4,"gpuCrashDiagnostics":true,"allowNvidiaProfile":true,"nvidia":true}}"#,
     )
     .unwrap();

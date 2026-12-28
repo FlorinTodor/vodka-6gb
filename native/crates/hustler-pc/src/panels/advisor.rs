@@ -378,22 +378,25 @@ impl View {
         Some(p)
     }
 
-    pub(super) fn figures(self, p: &mut Page, full: bool) {
-        if let Some(limit) = self.limit {
-            if !full {
-                let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
-                if !memory || (self.mode == Mode::Auto && self.dismissed == Some(limit)) {
-                    return;
-                }
-            }
-            let y = p.more(1.6);
-            p.words(
-                [0.8, y],
-                [p.size[0] - 1.6, 1.4],
-                limit.label(),
-                How::of(VALUE).em(0.9),
-            );
+    /// The same advice on F9, in the words of the normal renderer. The small panel only has what is wrong with memory.
+    pub(super) fn limiter(self, full: bool) -> Option<larp_overlay::Limiter> {
+        let limit = self.limit.filter(|&l| l != Limit::Unknown)?;
+        let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
+        if !full && (!memory || (self.mode == Mode::Auto && self.dismissed == Some(limit))) {
+            return None;
         }
+        let (headline, tip) = match limit {
+            Limit::Video => ("VRAM is full".into(), "Lower the texture quality or upscaling mode"),
+            Limit::Memory => ("Windows memory limit nearly reached".into(), "Close apps, or see PC recommendations in the launcher"),
+            Limit::Shared => ("Shared GPU memory is low".into(), "Close background apps"),
+            Limit::Shaders => ("Preparing shaders".into(), "Stutters should ease when this finishes"),
+            Limit::Cap(fps) => (format!("Capped at {fps} FPS"), "Raise the frame rate limit in Settings"),
+            Limit::Gpu => ("GPU is the limit".into(), "Turn on frame generation or lower the upscaling mode"),
+            Limit::Cpu => ("CPU is the limit".into(), "Lower draw distance and traffic. Close background apps"),
+            Limit::Unknown => return None,
+        };
+        let figure = self.reading.filter(|_| self.warning == Some(limit)).map(Reading::text);
+        Some(larp_overlay::Limiter { headline, figure, tip: Some(tip.into()), urgent: memory })
     }
 
     pub(super) fn menu(self, p: &mut Page) {
@@ -612,14 +615,12 @@ mod tests {
                 limit: Some(limit),
                 ..Default::default()
             };
-            let mut page = Page::wide(15.5);
-            v.figures(&mut page, false);
-            assert_eq!(
-                page.text().is_empty(),
-                !matches!(limit, Limit::Video | Limit::Memory | Limit::Shared)
-            );
-            v.figures(&mut page, true);
-            assert!(!page.text().is_empty());
+            let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
+            assert_eq!(v.limiter(false).is_some(), memory);
+            // "Measuring" is no advice.
+            let full = v.limiter(true);
+            assert_eq!(full.is_some(), limit != Limit::Unknown);
+            assert!(full.is_none_or(|l| l.urgent == memory && l.tip.is_some()));
         }
     }
 
@@ -652,11 +653,8 @@ mod tests {
         a.press(v);
         let v = a.view(Mode::Auto, 0x71, false);
         assert!(!v.takes_key() && v.notice().is_none());
-        let mut p = Page::wide(19.0);
-        v.figures(&mut p, false);
-        assert!(p.text().is_empty());
-        v.figures(&mut p, true);
-        assert!(p.text().contains(&"VRAM pressure"));
+        assert_eq!(v.limiter(false), None);
+        assert_eq!(v.limiter(true).unwrap().headline, "VRAM is full");
         let mut menu = Page::wide(46.0);
         v.menu(&mut menu);
         assert!(menu.text().iter().any(|s| s.contains("dismissed")));

@@ -124,6 +124,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         lows: Some(Lows { one_percent_ms: 38.8, tenth_percent_ms: 41.7, longest_ms: 41.7 }),
         ..Default::default()
     };
+    for (name, all) in [("f9-native-compact", None), ("f9-native-full", Some(Box::new(full())))] {
+        let native = PerfView { version: "1.1.4-beta.2".into(), renderer: Some("Native"), full: all, ..perf.clone() };
+        save(name, native.draw(&theme, scale))?;
+        let generated = PerfView { frame_generation: Some(FrameGeneration { backend: "DLSS".into(), ratio: 4.0, fps: 248.0 }), ..native };
+        save(&format!("{name}-4x"), generated.draw(&theme, scale))?;
+    }
     let mut full = full();
     let cluster = PerfView {
         frames_ms: frames(480, &[

@@ -67,7 +67,8 @@ def source_revision():
                      "--untracked-files=normal",
                      "--ignore-submodules=none", "--",
                      "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
-                     "crates/larp-gpu/src/frame/framepace.rs")
+                     "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-ultrawide",
+                     "crates/larp-overlay", "launcher/src/fonts", "apps/larp/Cargo.toml")
     except (OSError, subprocess.SubprocessError):
         return None
     # Porcelain v2 puts branch metadata in # headers. Never copy names,

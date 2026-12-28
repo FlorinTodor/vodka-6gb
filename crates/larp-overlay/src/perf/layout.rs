@@ -37,7 +37,7 @@ pub(super) struct Layout<'a> {
 
 pub(super) enum Block<'a> {
     Header(&'a str),
-    Rate { displayed: f32, real: Option<f32> },
+    Rate { displayed: f32, real: Option<f32>, renderer: Option<&'static str> },
     Resolution(Option<([u32; 2], [u32; 2])>, Option<&'a FrameGeneration>),
     Graph(&'a PerfView),
     Lows(Lows),
@@ -56,7 +56,7 @@ impl<'a> Layout<'a> {
         layout.push(10.0, ROW, Block::Header(&view.version));
         let fg = view.frame_generation.as_ref();
         if let Some(displayed) = fg.map(|f| f.fps).or(view.fps) {
-            layout.push(16.0, 40.0, Block::Rate { displayed, real: fg.and(view.fps) });
+            layout.push(16.0, 40.0, Block::Rate { displayed, real: fg.and(view.fps), renderer: view.renderer });
         }
         if view.render.is_some() || fg.is_some() {
             layout.push(9.0, ROW, Block::Resolution(view.render, fg));

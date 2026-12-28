@@ -17,7 +17,10 @@ impl Layout<'_> {
                     let version = fit(version, VALUE, r.right() - end - 10.0);
                     right(&mut canvas, r.right(), y, &version, VALUE, t.day);
                 }
-                Block::Rate { displayed, real } => rate(&mut canvas, t, r, displayed, real),
+                Block::Rate { displayed, real, renderer } => {
+                    let r = renderer.map_or(r, |name| tag(&mut canvas, t, r, name));
+                    rate(&mut canvas, t, r, displayed, real);
+                }
                 Block::Resolution(render, fg) => resolution(&mut canvas, t, r, render, fg),
                 Block::Graph(view) => graph::draw(&mut canvas, t, r, view),
                 Block::Lows(lows) => trio(&mut canvas, t, r, lows),
@@ -70,6 +73,16 @@ pub(super) fn right(c: &mut Canvas, x: f32, y: f32, text: &str, style: TextStyle
     let start = x - measure(text, style);
     left(c, start, y, text, style, colour);
     start
+}
+
+/// A name at the right of the row, and the room that is left beside it.
+fn tag(c: &mut Canvas, t: &Theme, r: Rect, name: &str) -> Rect {
+    let style = TextStyle::new(Face::Bold, 12.5);
+    let width = measure(name, style) + 18.0;
+    let pill = Rect::new(r.right() - width, r.y + 1.0, width, 21.0);
+    c.surface(pill, 10.5, t.surface);
+    left(c, pill.x + 9.0, pill.center().y, name, style, t.day);
+    Rect::new(r.x, r.y, r.width - width - 8.0, r.height)
 }
 
 fn rate(c: &mut Canvas, t: &Theme, r: Rect, displayed: f32, real: Option<f32>) {

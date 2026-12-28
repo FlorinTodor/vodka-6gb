@@ -681,7 +681,8 @@ pub(crate) struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { position: 1, opacity: 0.94, scale: 1.0, menu: 1.0 }
+        // (As in the normal renderer.)
+        Self { position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 }
     }
 }
 
@@ -701,9 +702,9 @@ fn appearance_of(opts: &[Opt], preview: Option<(&str, Option<usize>)>) -> Appear
             Target::PanelPosition => {
                 appearance.position = o.env.or_else(|| side.and_then(|s| s.env))
                     .or_else(|| pick.map(choice)).or_else(|| side.and_then(Opt::value))
-                    .or(value).unwrap_or(1.0) as u8;
+                    .or(value).unwrap_or(0.0) as u8;
             }
-            Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.94) as f32,
+            Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.8) as f32,
             Target::PanelScale => appearance.scale = value.unwrap_or(1.0) as f32,
             Target::MenuScale => appearance.menu = value.unwrap_or(1.0) as f32,
             _ => {}

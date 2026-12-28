@@ -105,6 +105,15 @@ pub(crate) fn shown_for_one() -> Option<f32> {
     if each > 1 { Some(each as f32) } else { streamline::shown_for_one() }
 }
 
+/// Whose frames those are. (FSR and XeSS say how many they show in [`observed`], DLSS does not.)
+pub(crate) fn by_whom() -> &'static str {
+    match SHOWN.load(Relaxed) {
+        0 | 1 => "DLSS",
+        _ if xefg::presents() => "XeSS",
+        _ => "FSR",
+    }
+}
+
 /// A texture's change of state in the older kind of barrier, which Streamline's own are of as well.
 ///
 /// # Safety

@@ -10,6 +10,7 @@
 //! ```text
 //! <when> <what> [menu]
 //! <when>: <seconds>s since the process started | f<frame> (frames begun)
+//!         | every<seconds>s   again and again, for menu steps only
 //! menu:   a boot-screen or menu step, dropped once the world is drawn
 //! <what>: press <button> [<ms>]   down, held <ms> (150), up
 //!         down <button> | up <button>
@@ -54,6 +55,8 @@ const PRESS: Duration = Duration::from_millis(150);
 enum When {
     Seconds(Duration),
     Frame(u64),
+    /// Every so long, the next time then: until the world is drawn, however long pipelines are compiled before that.
+    Every(Duration, Duration),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +100,12 @@ impl fmt::Display for What {
 }
 
 fn when(word: &str) -> Result<When, String> {
-    if let Some(frame) = word.strip_prefix('f') {
+    if let Some(every) = word.strip_prefix("every") {
+        match when(every)? {
+            When::Seconds(every) if !every.is_zero() => Ok(When::Every(every, every)),
+            _ => Err(format!("bad time `{word}`")),
+        }
+    } else if let Some(frame) = word.strip_prefix('f') {
         frame
             .parse()
             .map(When::Frame)
@@ -170,7 +178,12 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
             Some((&"menu", before)) => (before, true),
             _ => (rest, false),
         };
-        let step = when(first).and_then(|when| what(rest).map(|what| Step { when, what, menu }));
+        let step = when(first).and_then(|when| {
+            if matches!(when, When::Every(..)) && !menu {
+                return Err("a step that comes again and again is for the menus: end it with `menu`".into());
+            }
+            what(rest).map(|what| Step { when, what, menu })
+        });
         steps.push(step.map_err(|e| (i + 1, e))?);
     }
     Ok(steps)
@@ -211,10 +224,16 @@ impl Scripted {
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
+            When::Every(_, next) => elapsed >= next,
         };
         let (due, left): (Vec<Step>, Vec<Step>) =
             std::mem::take(&mut self.pending).into_iter().partition(due);
         self.pending = left;
+        for step in &due {
+            if let When::Every(every, _) = step.when {
+                self.pending.push(Step { when: When::Every(every, elapsed + every), ..*step });
+            }
+        }
         if world && self.pending.iter().any(|s| s.menu) {
             let before = self.pending.len();
             self.pending.retain(|s| !s.menu);
@@ -304,10 +323,19 @@ fn process_start() -> Instant {
     }
 }
 
+/// Through the title's own screens into the save, until the world is drawn.
+const INTO_THE_WORLD: &str = "every4s press A menu";
+
 /// The script `LARP_INPUT_SCRIPT` names, played on slot 0; none when it is
-/// unset, unreadable or has a bad line.
+/// unset, unreadable or has a bad line. A scene (`LARP_SCENE`) without a
+/// script goes into the world by itself: nobody sits there to press a button.
 pub(super) fn load() -> Option<Scripted> {
-    let path = std::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty())?;
+    let named = |name| std::env::var_os(name).filter(|p| !p.is_empty());
+    let Some(path) = named("LARP_INPUT_SCRIPT") else {
+        named("LARP_SCENE")?;
+        tracing::info!("input script: a scene is played, so the menus are gone through until the world is drawn");
+        return parse(INTO_THE_WORLD).ok().map(|steps| Scripted::new(process_start(), steps));
+    };
     let path = std::path::PathBuf::from(path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -365,6 +393,29 @@ f130 stick l 0 0
         for (bad, line) in [("5s press Q", 1), ("\n5 press A", 2), ("5s stick l 2 0", 1), ("f1 press A 0", 1), ("f1", 1)] {
             assert_eq!(parse(bad).unwrap_err().0, line, "{bad:?}");
         }
+    }
+
+    /// Compiling before the first start takes minutes: a script with moments of its own was over before the menu came.
+    #[test]
+    fn a_menu_is_gone_through_until_the_world_is_drawn_however_late_it_comes() {
+        for bad in ["every4s press A", "every0s press A menu", "everyf3 press A menu", "every press A menu"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let begun = Instant::now();
+        let mut script = Scripted::new(begun, parse(INTO_THE_WORLD).unwrap());
+        let mut pressed = |ms, world| {
+            script.advance(begun + Duration::from_millis(ms), ms, world);
+            script.buttons == A
+        };
+        // Nothing of it is lost if the first frame comes after ten minutes, and it does not press for all of them at once.
+        assert!(!pressed(3_900, false));
+        assert!(pressed(600_000, false));
+        assert!(!pressed(600_200, false));
+        assert!(!pressed(603_900, false));
+        assert!(pressed(604_000, false));
+        assert!(!pressed(608_100, true), "a press in the world is a jump");
+        assert!(!pressed(700_000, true));
+        assert!(!pressed(800_000, false));
     }
 
     #[test]

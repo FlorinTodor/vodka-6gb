@@ -1064,6 +1064,15 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
 static MADE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 
+/// The size of the last picture that was upscaled, and what it became: width and height of both.
+static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+/// The size that is drawn and the size it becomes; nothing while no upscaler of ours is in use.
+pub(crate) fn sizes() -> Option<([u32; 2], [u32; 2])> {
+    let [w, h, to_w, to_h] = SIZES.each_ref().map(|n| n.load(Relaxed));
+    (active() && w > 0 && to_w > 0).then_some(([w, h], [to_w, to_h]))
+}
+
 /// What the log says of it now and then; nothing: it is not in use.
 pub(crate) fn line() -> Option<String> {
     if !any() && !framewarp::wants_inputs() { return None; }
@@ -1166,6 +1175,8 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     if output[0] > 0 {
         super::mip_bias::set_scale(Some(render[0] as f32 / output[0] as f32));
     }
+    let sizes = [render[0], render[1], output[0], output[1]];
+    SIZES.iter().zip(sizes).for_each(|(of, n)| of.store(n, Relaxed));
     let has = |flag: u32| ctx.flags & flag != 0;
     let said = super::framegen::Said {
         render,

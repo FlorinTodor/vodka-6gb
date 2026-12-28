@@ -15,6 +15,8 @@ use layout::Layout;
 pub struct PerfView {
     /// The version of the `vodka-continued.exe` that runs.
     pub version: String,
+    /// The renderer, where it is not the usual one: "Native".
+    pub renderer: Option<&'static str>,
     /// The title's own frames a second, over the last second.
     pub fps: Option<f32>,
     pub frame_ms: Option<f32>,
@@ -209,13 +211,13 @@ mod tests {
         };
         let layout = Layout::new(&v);
         assert!(matches!(layout.blocks.as_slice(), [
-            (_, Block::Header(_)), (_, Block::Rate { displayed: 1248.0, real: Some(312.0) }),
+            (_, Block::Header(_)), (_, Block::Rate { displayed: 1248.0, real: Some(312.0), .. }),
             (_, Block::Resolution(None, Some(_))), (_, Block::Graph(_)),
         ]));
         check_size(&v, 11.0 / 13.5);
         v.frame_generation = None;
         assert!(matches!(Layout::new(&v).blocks.as_slice(), [
-            (_, Block::Header(_)), (_, Block::Rate { displayed: 312.0, real: None }), (_, Block::Graph(_)),
+            (_, Block::Header(_)), (_, Block::Rate { displayed: 312.0, real: None, .. }), (_, Block::Graph(_)),
         ]));
         v.full = Some(Box::default());
         let full = Layout::new(&v);
@@ -223,10 +225,23 @@ mod tests {
     }
 
     #[test]
+    fn the_renderers_name_changes_the_picture_but_not_the_size() {
+        for (fps, fg) in [(61.0, None), (312.0, Some(FrameGeneration { backend: "DLSS".into(), ratio: 4.0, fps: 1248.0 }))] {
+            let mut view = PerfView { fps: Some(fps), frame_generation: fg, ..PerfView::default() };
+            let before = (view.size(), view.draw(&Theme::EMBER, 1.0));
+            view.renderer = Some("Native");
+            assert_eq!(view.size(), before.0);
+            assert!(view.draw(&Theme::EMBER, 1.0).pixels != before.1.pixels);
+            check_size(&view, 0.82);
+        }
+    }
+
+    #[test]
     fn extremes_and_long_text_render() {
         let long = "A very long name × ".repeat(20);
         let v = PerfView {
             version: long.clone(),
+            renderer: Some("A very long name for a renderer that has no room"),
             fps: Some(f32::MAX),
             frame_ms: Some(f32::INFINITY),
             frame_generation: Some(FrameGeneration { backend: long.clone(), ratio: 4.0, fps: 9999.0 }),

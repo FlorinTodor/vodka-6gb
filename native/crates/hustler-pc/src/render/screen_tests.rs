@@ -587,5 +587,5 @@ pub(in crate::render) fn check_warp(gpu: &Gpu, size: [u32; 2], mut sample: impl 
         assert_eq!(eight(at(shot, 299, 100)), [16; 3]);
         assert_eq!(eight(at(shot, 301, 100)), [16; 3]);
     }
-    assert_eq!(framewarp::status().as_deref(), Some("no UI plane"));
+    assert_eq!(framewarp::status(), Some(("Off without UI plane".into(), false)));
 }

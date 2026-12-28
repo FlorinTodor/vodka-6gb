@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Match the F9 defaults on standalone launches.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
@@ -132,6 +133,10 @@ pub enum Target {
     DualSense(crate::normal::ControllerOption),
     MenuScale,
     OverlayOpacity,
+    /// Separate overrides adapted from Sinkleberg #455. Both follow the shared
+    /// opacity until an explicit choice is saved.
+    MenuOpacity,
+    PanelOpacity,
     /// Which top corner the performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
@@ -227,6 +232,7 @@ impl Target {
             Target::StickCurve(_) => Some("linear"),
             Target::MenuScale => Some("100%"),
             Target::OverlayOpacity => Some("80%"),
+            Target::MenuOpacity | Target::PanelOpacity => None,
             Target::VramLimit => Some("off"),
         }
     }
@@ -280,6 +286,8 @@ impl Target {
             | Target::Touch(_)
             | Target::MenuScale
             | Target::OverlayOpacity
+            | Target::MenuOpacity
+            | Target::PanelOpacity
             | Target::PanelSide | Target::VramLimit => false,
         }
     }
@@ -1331,11 +1339,31 @@ pub const SETTINGS: &[Setting] = &[
         key: "overlay_opacity",
         page: Page::Picture,
         label: "Overlay opacity",
-        about: "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.",
+        about: "Sets the background for notices and both panels. Menu and performance opacity can override it. Text stays solid.",
         target: Target::OverlayOpacity,
         choices: OVERLAY_OPACITIES,
         when: When::Now,
         env: Some("LARP_OVERLAY_OPACITY"),
+    },
+    Setting {
+        key: "menu_opacity",
+        page: Page::Picture,
+        label: "Menu opacity",
+        about: "Background opacity of the F10 settings menu. Reset to follow Overlay opacity.",
+        target: Target::MenuOpacity,
+        choices: OVERLAY_OPACITIES,
+        when: When::Now,
+        env: Some("LARP_MENU_OPACITY"),
+    },
+    Setting {
+        key: "panel_opacity",
+        page: Page::Picture,
+        label: "Performance overlay opacity",
+        about: "Background opacity of the F9 performance overlay. Reset to follow Overlay opacity.",
+        target: Target::PanelOpacity,
+        choices: OVERLAY_OPACITIES,
+        when: When::Now,
+        env: Some("LARP_PANEL_OPACITY"),
     },
     Setting {
         key: "menu_scale",

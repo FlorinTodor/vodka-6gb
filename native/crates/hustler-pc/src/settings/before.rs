@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Options of the layer that ran this game before that have no key here. Its players bring their `settings.ini` along,
@@ -103,8 +104,6 @@ pub(super) const LATER: &[&str] = &[
     "shadow_smoothing",
     "field_of_view",
     "f10_menu_style",
-    "menu_opacity",
-    "panel_opacity",
     "trainer_opacity",
     "trainer_scale",
     "language",

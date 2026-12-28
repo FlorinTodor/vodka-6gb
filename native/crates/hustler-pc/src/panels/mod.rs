@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
@@ -545,7 +546,8 @@ impl Panels {
             self.style = settings::appearance(self.menu.as_mut().and_then(Menu::preview));
         }
         let opacity_changed = before.opacity != self.style.opacity;
-        menu_changed |= self.menu.is_some() && (opacity_changed || before.menu != self.style.menu);
+        menu_changed |= self.menu.is_some() && (opacity_changed
+            || before.menu_opacity != self.style.menu_opacity || before.menu != self.style.menu);
         let progress_changed = if picture.contains(&0) {
             self.progress.next = None;
             false
@@ -554,7 +556,8 @@ impl Panels {
         };
         let notice_changed = another || opacity_changed || menu != self.painted[0].is_some()
             || old.banner_changed(self.view) || (!menu && progress_changed);
-        let move_panel = notice_changed || menu_changed || before.position != self.style.position || before.scale != self.style.scale;
+        let move_panel = notice_changed || menu_changed || before.position != self.style.position
+            || before.scale != self.style.scale || before.panel_opacity != self.style.panel_opacity;
         let figures_due = figures > 0 && (another || move_panel || figures != self.figures || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && !notice_changed && figures == self.figures {
             return;
@@ -616,14 +619,17 @@ impl Panels {
         if self.painted[0].as_deref().is_some_and(|menu| covers(&fitted, menu)) {
             return None;
         }
-        let opacity = (self.style.opacity * 100.0).round() as u32;
+        let opacity = (self.style.panel_opacity.unwrap_or(self.style.opacity) * 100.0).round() as u32;
         let picture = view.draw_native(&theme.for_opacity(opacity), fitted.scale, opacity);
         Some(Arc::new(Pane { at: fitted.at, size: [picture.width, picture.height], texels: figures::texels(&picture) }))
     }
 
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
     fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
-        page.covers = self.style.opacity;
+        page.covers = match place {
+            Place::Middle => self.style.menu_opacity.unwrap_or(self.style.opacity),
+            Place::Panel(_) => self.style.opacity,
+        };
         let em = fit(self.picture, page.size, scale);
         match paint::paint(&page, em) {
             Ok((size, texels)) => {
@@ -722,6 +728,35 @@ mod tests {
             panels.painted[0] = None;
             assert!(panels.hud(&view).is_some());
         }
+    }
+
+    #[test]
+    fn opacity_overrides_affect_only_their_own_background() {
+        let view = Figures::of_frames(&[20.0; 120]).view(false, None);
+        let mut panels = Panels { picture: [1920, 1080], ..Default::default() };
+        let background = |panels: &mut Panels, place| {
+            let mut page = Page::wide(12.0);
+            page.more(6.0);
+            let pane = panels.paint(page, 1.0, place).unwrap();
+            let [w, h] = pane.size;
+            pane.texels[((h / 2) * w + w / 2) as usize] >> 24
+        };
+        panels.style.opacity = 0.6;
+        let shared = panels.hud(&view).unwrap();
+        assert_eq!(background(&mut panels, Place::Middle), 153);
+        panels.style.menu_opacity = Some(0.4);
+        assert_eq!(background(&mut panels, Place::Middle), 102);
+        assert_eq!(panels.hud(&view).unwrap().texels, shared.texels);
+        panels.style.panel_opacity = Some(1.0);
+        let opaque = panels.hud(&view).unwrap();
+        assert!(opaque.texels != shared.texels);
+        assert_eq!(background(&mut panels, Place::Middle), 102);
+        assert_eq!(background(&mut panels, Place::Panel(4)), 153);
+        panels.style.opacity = 1.0;
+        panels.style.panel_opacity = None;
+        assert_eq!(panels.hud(&view).unwrap().texels, opaque.texels);
+        panels.style.menu_opacity = None;
+        assert_eq!(background(&mut panels, Place::Middle), 255);
     }
 
     #[test]

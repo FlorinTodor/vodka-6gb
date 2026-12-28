@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
@@ -99,7 +100,7 @@ impl Opt {
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
             (_, Target::VramLimit) => if v <= 0.0 { "off".into() } else { format!("{v:.0}") },
             (Some(c), _) => c.text.into(),
-            (None, Target::PanelScale | Target::MenuScale | Target::OverlayOpacity) => format!("{}%", (v * 100.0).round()),
+            (None, Target::PanelScale | Target::MenuScale | Target::OverlayOpacity | Target::MenuOpacity | Target::PanelOpacity) => format!("{}%", (v * 100.0).round()),
             (None, Target::OutputSize { .. }) => {
                 let (w, h) = size_of(v);
                 format!("{w}x{h}")
@@ -141,6 +142,11 @@ fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
         let value = meant(of, text)?;
         return of.choices.iter().position(|c| c.value == value).map(Some);
     }
+    if matches!(of.target, Target::MenuOpacity | Target::PanelOpacity) {
+        // Accept the same spellings as #455 without rounding an off-grid INI value to a preset.
+        let value = percentage(text, 0.4, 1.0)?;
+        return of.choices.iter().position(|c| (c.value - value).abs() < 1e-6).map(Some);
+    }
     let text = match of.target {
         Target::AnisotropicFiltering if matches!(text.to_ascii_lowercase().as_str(), "on" | "true" | "yes" | "1") => "16x",
         Target::AnisotropicFiltering if matches!(text.to_ascii_lowercase().as_str(), "false" | "no") => "off",
@@ -162,11 +168,15 @@ fn part(text: &str, from: f64, to: f64) -> Option<f64> {
 }
 
 // Main accepts ratios, percentages and whole-number percentages.
-fn percent(text: &str, low: f64, high: f64) -> Option<f64> {
-    let fraction = part(text, low, high).or_else(|| {
+fn percentage(text: &str, low: f64, high: f64) -> Option<f64> {
+    part(text, low, high).or_else(|| {
         let v = text.parse::<f64>().ok()? / 100.0;
         (low..=high).contains(&v).then_some(v)
-    })?;
+    })
+}
+
+fn percent(text: &str, low: f64, high: f64) -> Option<f64> {
+    let fraction = percentage(text, low, high)?;
     Some((fraction * 100.0).round() / 100.0)
 }
 
@@ -222,7 +232,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::PanelPosition => of.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value),
         Target::PanelScale => percent(text, 0.5, 2.5),
         Target::MenuScale => percent(text, 0.75, 1.15),
-        Target::OverlayOpacity => percent(text, 0.4, 1.0),
+        Target::OverlayOpacity | Target::MenuOpacity | Target::PanelOpacity => percent(text, 0.4, 1.0),
         Target::PanelKey(_) => of.choice_index(text).map(|i| of.choices[i].value),
         Target::HdrPaperWhite => text.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(80.0, 500.0)),
         Target::AnisotropicFiltering if let Ok(n) = text.parse::<u32>() && n > 1 => Some(n.min(16) as f64),
@@ -530,7 +540,7 @@ fn tell(o: &Opt) {
         // LARP_RAIN_FIX is the launcher's fallback, so it must not lock the F10 override.
         Target::RainFix => engine::rain::set(value.map(|v| v != 0.0)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
-        Target::PanelSide | Target::PanelPosition | Target::PanelScale | Target::MenuScale | Target::OverlayOpacity => {
+        Target::PanelSide | Target::PanelPosition | Target::PanelScale | Target::MenuScale | Target::OverlayOpacity | Target::MenuOpacity | Target::PanelOpacity => {
             crate::panels::restyle();
         }
         Target::StickSensitivity(stick) => hustler_input::sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
@@ -705,13 +715,15 @@ fn appearance_defaults(opts: &mut [Opt], [position, opacity, scale]: [u8; 3]) {
 pub(crate) struct Appearance {
     pub position: u8,
     pub opacity: f32,
+    pub menu_opacity: Option<f32>,
+    pub panel_opacity: Option<f32>,
     pub scale: f32,
     pub menu: f32,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 }
+        Self { menu_opacity: None, panel_opacity: None, position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 }
     }
 }
 
@@ -733,6 +745,8 @@ fn appearance_of(opts: &[Opt], preview: Option<(&str, Option<usize>)>) -> Appear
                     .or_else(|| pick.map(choice)).or_else(|| side.and_then(Opt::value))
                     .or(value).unwrap_or(0.0) as u8;
             }
+            Target::MenuOpacity => appearance.menu_opacity = value.map(|v| v as f32),
+            Target::PanelOpacity => appearance.panel_opacity = value.map(|v| v as f32),
             Target::OverlayOpacity => appearance.opacity = value.unwrap_or(0.8) as f32,
             Target::PanelScale => appearance.scale = value.unwrap_or(1.0) as f32,
             Target::MenuScale => appearance.menu = value.unwrap_or(1.0) as f32,
@@ -803,6 +817,9 @@ pub(crate) fn shown() -> Vec<Shown> {
             if let Some(v) = value {
                 usual = o.text(v);
             }
+        }
+        if matches!(o.def.target, Target::MenuOpacity | Target::PanelOpacity) {
+            usual = "Overlay opacity".into();
         }
         let mut fixed = o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default()));
         if o.def.target == Target::PanelPosition && let Some(side) = side {
@@ -1385,17 +1402,68 @@ mod tests {
     }
 
     #[test]
+    fn opacity_ini_accepts_bare_percentages_and_ratios_without_rounding_to_a_preset() {
+        for (menu, panel) in [("60", "95"), ("60%", "0.95"), ("0.60", "95%"), ("60.0", "95.0")] {
+            let all = opts(&format!("[picture]\nmenu_opacity={menu}\npanel_opacity={panel}\n"));
+            let style = appearance_of(&all, None);
+            assert_eq!((style.menu_opacity, style.panel_opacity), (Some(0.6), Some(0.95)));
+        }
+        for (i, percent) in (40..=100).step_by(5).enumerate() {
+            let all = opts(&format!("menu_opacity={percent}\npanel_opacity={percent}"));
+            let style = appearance_of(&all, None);
+            let expected = Some(percent as f32 / 100.0);
+            assert_eq!((style.menu_opacity, style.panel_opacity), (expected, expected));
+            assert_eq!(named("panel_opacity", &percent.to_string()).unwrap(), Some(i));
+        }
+        for bad in ["39%", "101", "60.1", "0.951", "NaN", "inf"] {
+            let all = opts(&format!("menu_opacity={bad}\npanel_opacity={bad}"));
+            assert_eq!(appearance_of(&all, None), Appearance::default());
+        }
+    }
+
+    #[test]
+    fn independent_opacity_overrides_follow_the_global_setting_after_reset() {
+        let mut all = opts("overlay_opacity=75%\nmenu_opacity=60%\npanel_opacity=0.95\n");
+        appearance_defaults(&mut all, [0, 65, 100]);
+        let style = appearance_of(&all, None);
+        assert_eq!((style.opacity, style.menu_opacity, style.panel_opacity), (0.75, Some(0.6), Some(0.95)));
+        let reset = appearance_of(&all, Some(("menu_opacity", None)));
+        assert_eq!((reset.menu_opacity, reset.panel_opacity), (None, Some(0.95)));
+        let shared = appearance_of(&all, Some(("overlay_opacity", None)));
+        assert_eq!(shared, Appearance { opacity: 0.65, ..style });
+        assert_eq!(appearance_of(&all, None), style);
+        opt(&mut all, "panel_opacity").env = Some(0.5);
+        assert_eq!(appearance_of(&all, Some(("panel_opacity", None))).panel_opacity, Some(0.5));
+        let mut defaults = opts("menu_opacity=default\npanel_opacity=default\n");
+        appearance_defaults(&mut defaults, [0, 65, 100]);
+        assert_eq!(appearance_of(&defaults, None), Appearance { opacity: 0.65, ..Default::default() });
+        for (key, env) in [("menu_opacity", "LARP_MENU_OPACITY"), ("panel_opacity", "LARP_PANEL_OPACITY")] {
+            let def = setting(key);
+            assert_eq!((def.env, def.choices.len(), def.when), (Some(env), 13, When::Now));
+            assert!(!idle(def) && !def.at_launch() && !def.ini_only() && !def.target.in_block());
+            for (i, choice) in def.choices.iter().enumerate() {
+                let amount = (40 + 5 * i) as f64 / 100.0;
+                assert_eq!(meant(def, choice.text), Some(amount));
+                assert_eq!(named(key, choice.text).unwrap(), Some(i));
+                let preview = appearance_of(&defaults, Some((key, Some(i))));
+                let pair = if key == "menu_opacity" { (Some(amount as f32), None) } else { (None, Some(amount as f32)) };
+                assert_eq!((preview.menu_opacity, preview.panel_opacity), pair);
+            }
+        }
+    }
+
+    #[test]
     fn overlay_appearance_preserves_native_and_legacy_preferences() {
         let mut all = opts("");
         assert_eq!(appearance_of(&all, None), Appearance::default());
         appearance_defaults(&mut all, [UNSET, 0, 255]);
         assert_eq!(appearance_of(&all, None), Appearance::default());
         appearance_defaults(&mut all, [0, 80, 100]);
-        let desktop = Appearance { position: 0, opacity: 0.8, scale: 1.0, menu: 1.0 };
+        let desktop = Appearance::default();
         assert_eq!(appearance_of(&all, None), desktop);
         let mut all = opts("panel_side=right\npanel_scale=250%\noverlay_opacity=40%\nmenu_scale=115%\n");
         appearance_defaults(&mut all, [4, 65, 75]);
-        let expected = Appearance { position: 1, opacity: 0.4, scale: 2.5, menu: 1.15 };
+        let expected = Appearance { position: 1, opacity: 0.4, scale: 2.5, menu: 1.15, ..Default::default() };
         assert_eq!(appearance_of(&all, None), expected);
         assert_eq!(appearance_of(&all, Some(("overlay_opacity", None))).opacity, 0.65);
         assert_eq!(appearance_of(&all, Some(("panel_position", Some(5)))).position, 5);
@@ -1412,6 +1480,7 @@ mod tests {
     fn overlay_percentages_and_positions_reject_invalid_overrides() {
         for (key, value, expected) in [
             ("menu_scale", "115", 1.15), ("menu_scale", "75%", 0.75), ("menu_scale", "0.95", 0.95),
+            ("menu_opacity", "60", 0.6), ("panel_opacity", "0.85", 0.85),
             ("overlay_opacity", "40", 0.4), ("overlay_opacity", " 72.5% ", 0.73),
             ("panel_scale", "250%", 2.5), ("panel_scale", "50", 0.5), ("panel_scale", "1.24", 1.24),
             ("panel_position", " Bottom-Center ", 5.0), ("panel_side", "off", 0.0), ("panel_side", "right", 1.0),
@@ -1420,6 +1489,7 @@ mod tests {
         }
         for (key, value) in [
             ("menu_scale", "116"), ("menu_scale", "NaN"), ("overlay_opacity", "39%"), ("overlay_opacity", "101"),
+            ("menu_opacity", "39%"), ("panel_opacity", "101%"), ("menu_opacity", "NaN"), ("panel_opacity", "inf"),
             ("panel_scale", "true"), ("panel_scale", "0.49"), ("panel_position", "on"), ("panel_position", "middle"),
         ] {
             assert_eq!(meant(setting(key), value), None);
@@ -1429,7 +1499,7 @@ mod tests {
     #[test]
     fn overlay_appearance_saves_choices_without_rewriting_legacy_keys() {
         let mut file = file::File::parse("[picture]\n; keep\npanel_side = left\nother = kept\n");
-        for key in ["panel_position", "overlay_opacity", "menu_scale", "panel_scale"] {
+        for key in ["panel_position", "overlay_opacity", "menu_opacity", "panel_opacity", "menu_scale", "panel_scale"] {
             let def = setting(key);
             for (i, choice) in def.choices.iter().enumerate() {
                 file.set(key, choice.text, def.page);

@@ -711,6 +711,11 @@ The Picture menu (F10) and `settings.ini` share `upscaler` and `upscaler_mode`. 
 An unavailable explicit choice falls back to the game's own upscaler, as do `off`, `taa` and `native`. In `upscaler_mode`, `native` instead
 means full resolution on the renderer's grid. Changing backend or size resets temporal history.
 
+Reset **Upscaling mode** in F10 under **Graphics > Image quality** or set `upscaler_mode = auto` in `settings.ini`.
+Native then follows an explicit desktop profile choice, if present. Otherwise it uses Performance (half size per axis)
+on Series X and Quality (two thirds) on Series S, matching skuzadev's change in 8792e784.
+A valid `LARP_PC_DLSS_SCALE` from 0.33 to 1 replaces the console default. `LARP_UPSCALER_SCALE` overrides saved choices.
+
 Use `shadermaker fetch <sdk folder> amd intel` for the pinned FidelityFX 2.4.0 and XeSS 3.0.2 files. Either package can be fetched alone.
 The native launcher stages installed packages automatically. A standalone renderer looks for the libraries in `fsr` and `xess` beside the executable,
 then beside the executable itself. `LARP_FSR_PATH` and `LARP_XESS_PATH` override the respective directories. The FidelityFX loader selects the

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
@@ -485,15 +486,34 @@ pub(super) fn rr_runtime_present(folder: &str) -> bool {
         || std::env::current_exe().ok().is_some_and(|exe| exe.with_file_name(DLL).is_file())
 }
 
-/// How much of the output's width and height the engine draws where no option says it (`LARP_PC_DLSS_SCALE`; two thirds, "Quality", unless asked
-/// otherwise).
-fn usual_scale() -> f32 {
+/// Match Normal's default_scale. A valid legacy scale remains the fallback
+/// for a profile without an explicit upscaler mode.
+fn fallback_scale(series_s: bool, asked: Option<f32>) -> f32 {
+    asked.filter(|s| LEAST.contains(s)).unwrap_or(if series_s { 2.0 / 3.0 } else { 0.5 })
+}
+
+pub(crate) fn usual_scale() -> f32 {
     static SCALE: OnceLock<f32> = OnceLock::new();
     *SCALE.get_or_init(|| {
+        let small = std::env::var("LARP_CONSOLE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("series-s"));
         let asked = std::env::var("LARP_PC_DLSS_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok());
-        asked.filter(|s| LEAST.contains(s)).unwrap_or(2.0 / 3.0)
+        fallback_scale(small, asked)
     })
 }
+
+#[test]
+fn scale_follows_the_console_unless_the_host_overrides_it() {
+    for value in [None, Some(f32::NAN), Some(0.0), Some(1.1)] {
+        assert_eq!(fallback_scale(false, value), 0.5);
+        assert_eq!(fallback_scale(true, value), 2.0 / 3.0);
+    }
+    for small in [true, false] {
+        for scale in [0.33, 0.5, 0.77, 1.0] {
+            assert_eq!(fallback_scale(small, Some(scale)), scale);
+        }
+    }
+}
+
 const LEAST: std::ops::RangeInclusive<f32> = 0.33..=1.0;
 
 /// What the player wants: the backend, and the part of the output's width and height that is drawn, as bits (0: the usual one).
@@ -1623,6 +1643,17 @@ pub(super) mod tests {
         assert_eq!((w, h), (1712, 960));
         assert_eq!(mip_bias::render_ratio(), 1712.0 / 2560.0);
         choose_scale(None);
+        // Reset to the standalone default at the next engine size reset.
+        let usual = usual_scale();
+        byte = 0;
+        frame_begins();
+        assert_eq!(byte, u8::from(usual != 2.0 / 3.0));
+        assert_eq!(taken() as u32, (2.0f32 / 3.0).to_bits());
+        resets();
+        assert_eq!(taken() as u32, usual.to_bits());
+        byte = 0;
+        frame_begins();
+        assert_eq!(byte, 0);
         mip_bias::set_scale(None);
         request_at(0);
         READY.store(0, Relaxed);

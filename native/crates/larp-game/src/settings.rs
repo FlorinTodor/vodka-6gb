@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -192,7 +193,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("auto"),
-            Target::UpscalerScale => Some("quality"),
+            Target::UpscalerScale => None, // F10 and the renderer use the launch console and optional host override.
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::RayReconstructionPreset => Some("auto"),
@@ -1835,6 +1836,7 @@ mod tests {
     #[test]
     fn native_mode_and_series_s_help_fit_the_menu() {
         let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
+        assert_eq!(mode.target.layer_default(), None);
         assert!(lines(mode.about, 74) <= 2);
         for size in ["1920x1080", "2560x1440"] {
             assert!(mode.about.contains(size));

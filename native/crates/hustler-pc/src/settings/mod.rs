@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
@@ -86,6 +87,7 @@ impl Opt {
 
     fn usual(&self) -> String {
         self.profile.map(|i| self.def.choices[i].text.to_owned())
+            .or_else(|| (self.def.target == Target::UpscalerScale).then(|| self.text(f64::from(dlss::usual_scale()))))
             .or_else(|| self.def.target.layer_default().map(str::to_owned))
             .or_else(|| self.default_limit().map(|v| self.text(v)))
             .or_else(|| self.own.map(|v| self.text(v))).unwrap_or_default()
@@ -156,7 +158,9 @@ fn state() -> MutexGuard<'static, Option<State>> {
 
 /// The choice of `of` with this text, or with this number; `Some(None)`: `default`; none: it has no such choice.
 fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
-    if text.eq_ignore_ascii_case("default") || (of.target == Target::FrameGenerator && text.eq_ignore_ascii_case("auto")) {
+    if text.eq_ignore_ascii_case("default")
+        || (matches!(of.target, Target::FrameGenerator | Target::UpscalerScale) && text.eq_ignore_ascii_case("auto"))
+    {
         return Some(None);
     }
     // The old sharpness switch says "1" for sharp, and numeric offsets
@@ -1528,6 +1532,26 @@ mod tests {
     }
 
     #[test]
+    fn upscaler_mode_auto_clears_an_earlier_mode_and_keeps_the_profile_dynamic() {
+        for reset in ["Auto", "auto", "DEFAULT"] {
+            let mut all = opts(&format!("upscaler = auto\nupscaler_mode = native\nupscaler_mode = {reset}\n"));
+            assert_eq!(opt(&mut all, "upscaler").value(), Some(4.0));
+            let mode = opt(&mut all, "upscaler_mode");
+            assert_eq!((mode.pick, mode.value()), (None, None));
+            assert_eq!(mode.usual(), mode.text(f64::from(dlss::usual_scale())));
+            scaled_defaults(&mut all, IMAGE_QUALITY, [UNSET, 58, UNSET, UNSET, UNSET]);
+            let mode = opt(&mut all, "upscaler_mode");
+            assert_eq!(mode.value(), Some(0.58));
+            assert_eq!(mode.usual(), "balanced");
+        }
+        let mut all = opts("upscaler_mode = default\nupscaler_mode = quality\nupscaler_mode = invalid\n");
+        let mode = opt(&mut all, "upscaler_mode");
+        assert_eq!(mode.value(), Some(2.0 / 3.0));
+        assert_eq!(mode.text(f64::from(2.0f32 / 3.0)), "quality");
+        assert_eq!(mode.text(0.5), "performance");
+    }
+
+    #[test]
     fn image_quality_preserves_exact_scales_and_follows_the_profile_after_reset() {
         let mut all = opts("");
         let mut count = 0;
@@ -1559,7 +1583,11 @@ mod tests {
             for (key, _) in IMAGE_QUALITY {
                 let o = opt(&mut all, key);
                 assert_eq!(o.value(), None);
-                assert_eq!(o.usual(), o.def.target.layer_default().unwrap());
+                if o.def.target == Target::UpscalerScale {
+                    assert_eq!(o.usual(), o.text(f64::from(dlss::usual_scale())));
+                } else {
+                    assert_eq!(o.usual(), o.def.target.layer_default().unwrap());
+                }
             }
         }
         let mut native = opts("upscaler = auto\nupscaler_mode = native\nupscaler_sharpening = 0.8\n\

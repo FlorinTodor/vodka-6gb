@@ -727,11 +727,59 @@ const EIGHT_GB_AUTO_CEIL: u64 = 3600 << 20;
 /// active, leaving VRAM headroom so startup category budgets fit from frame 1.
 /// Adapted from sh4rron/vcrr (34c0c4e1d0, GPL-3.0-or-later).
 const EIGHT_GB_FG_HIGHRES_AUTO_CEIL: u64 = 3200 << 20;
+const EIGHT_GB_HIGHRES_AUTO_FLOOR: u64 = 2432 << 20;
+const EIGHT_GB_ULTRAWIDE_AUTO_CEIL: u64 = 2816 << 20;
+const EIGHT_GB_UHD_AUTO_CEIL: u64 = 2560 << 20;
 const EIGHT_GB_VRAM_MAX: u64 = 17 << 29;
 const EIGHT_GB_RR_RESERVE: u64 = 512 << 20;
 const EIGHT_GB_FG_BASE_RESERVE: u64 = 512 << 20;
 const EIGHT_GB_FG_EXTRA_RESERVE: u64 = 128 << 20;
 const EIGHT_GB_FRAME_WARP_RESERVE: u64 = 256 << 20;
+const EIGHT_GB_ULTRAWIDE_SURFACE_RESERVE: u64 = 384 << 20;
+const EIGHT_GB_UHD_SURFACE_RESERVE: u64 = 768 << 20;
+const DLSSFG_NOT_PREPARED_MARKER: &str = "does not answer the title's upscaler";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputTier {
+    Standard,
+    Qhd,
+    Ultrawide,
+    Uhd,
+}
+
+impl OutputTier {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Qhd => "1440p",
+            Self::Ultrawide => "ultrawide",
+            Self::Uhd => "uhd",
+        }
+    }
+
+    fn ceil(self) -> u64 {
+        match self {
+            Self::Standard | Self::Qhd => EIGHT_GB_FG_HIGHRES_AUTO_CEIL,
+            Self::Ultrawide => EIGHT_GB_ULTRAWIDE_AUTO_CEIL,
+            Self::Uhd => EIGHT_GB_UHD_AUTO_CEIL,
+        }
+    }
+
+    fn floor(self) -> u64 {
+        match self {
+            Self::Standard | Self::Qhd => AUTO_FLOOR,
+            Self::Ultrawide | Self::Uhd => EIGHT_GB_HIGHRES_AUTO_FLOOR,
+        }
+    }
+
+    fn surface_reserve(self) -> u64 {
+        match self {
+            Self::Standard | Self::Qhd => 0,
+            Self::Ultrawide => EIGHT_GB_ULTRAWIDE_SURFACE_RESERVE,
+            Self::Uhd => EIGHT_GB_UHD_SURFACE_RESERVE,
+        }
+    }
+}
 
 fn parse_output_resolution(text: &str) -> Option<[u32; 2]> {
     let trimmed = text.trim();
@@ -741,8 +789,25 @@ fn parse_output_resolution(text: &str) -> Option<[u32; 2]> {
     Some([w, h])
 }
 
+fn output_tier(size: Option<[u32; 2]>) -> OutputTier {
+    let Some([w, h]) = size else {
+        return OutputTier::Standard;
+    };
+    let pixels = u64::from(w).saturating_mul(u64::from(h));
+    if pixels >= 5120 * 1440 {
+        OutputTier::Uhd
+    } else if pixels >= 3440 * 1440 {
+        OutputTier::Ultrawide
+    } else if pixels >= 2560 * 1440 {
+        OutputTier::Qhd
+    } else {
+        OutputTier::Standard
+    }
+}
+
+#[cfg(test)]
 fn is_highres_output(size: Option<[u32; 2]>) -> bool {
-    size.is_some_and(|[w, h]| u64::from(w).saturating_mul(u64::from(h)) >= 2560 * 1440)
+    output_tier(size) != OutputTier::Standard
 }
 
 fn primary_display_size() -> Option<[u32; 2]> {
@@ -755,31 +820,83 @@ fn primary_display_size() -> Option<[u32; 2]> {
         .then_some([mode.dmPelsWidth, mode.dmPelsHeight])
 }
 
+fn output_size_from(
+    env: Option<[u32; 2]>,
+    dlss: Option<(u32, u32)>,
+    window: Option<(u32, u32)>,
+    primary: Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    env.or_else(|| dlss.map(|(w, h)| [w, h]))
+        .or_else(|| window.map(|(w, h)| [w, h]))
+        .or(primary)
+}
+
 fn configured_output_size() -> Option<[u32; 2]> {
-    std::env::var("LARP_RESOLUTION")
+    let env = std::env::var("LARP_RESOLUTION")
         .ok()
-        .and_then(|v| parse_output_resolution(&v))
-        .or_else(|| crate::dlss::output_size().map(|(w, h)| [w, h]))
-        .or_else(|| crate::windowplace::target().map(|t| [t.size.0, t.size.1]))
-        .or_else(primary_display_size)
+        .and_then(|v| parse_output_resolution(&v));
+    let dlss = crate::dlss::output_size();
+    let window = crate::windowplace::target().map(|t| t.size);
+    let primary = primary_display_size();
+    output_size_from(env, dlss, window, primary)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn configured_fg_frames_for(
+    live: u32,
+    xess_active: bool,
+    dlss_effective: bool,
+    dlss_count: u32,
+    fsr_wanted: bool,
+    upscaler_on: bool,
+    xess_asked: bool,
+    fg_asked: u32,
+    offered_unprepared: bool,
+) -> u32 {
+    if live > 0 {
+        return live;
+    }
+    if xess_active {
+        return 1;
+    }
+    if dlss_effective {
+        return dlss_count.max(u32::from(fsr_wanted)).max(1);
+    }
+    // Before dlssfg::prepare() populates OFFERED, fall back to the configured
+    // request only when the layer upscaler is active and XeSS is not selected.
+    if upscaler_on && !xess_asked && fg_asked > 0 && offered_unprepared {
+        return fg_asked.min(3);
+    }
+    0
 }
 
 fn configured_fg_frames() -> u32 {
     let live = crate::dlssfg::generated_each().max(crate::xefg::reserved_generated_each());
-    if live > 0 {
-        return live;
-    }
-    if crate::xefg::presents()
-        || (crate::xefg::reserves_latency() && crate::xefg::installed() && crate::dlss::on())
-    {
-        return 1;
-    }
-    if crate::dlssfg::generator_effective() {
-        let dlss = crate::dlssfg::dlss_wanted_count();
-        let fsr = u32::from(crate::dlssfg::fsr_wanted());
-        return dlss.max(fsr).max(1);
-    }
-    0
+    let xess_active = crate::xefg::presents()
+        || (crate::xefg::reserves_latency() && crate::xefg::installed() && crate::dlss::on());
+    let dlss_effective = crate::dlssfg::generator_effective();
+    let dlss_count = crate::dlssfg::dlss_wanted_count();
+    let fsr_wanted = crate::dlssfg::fsr_wanted();
+    let upscaler_on = crate::dlss::on();
+    let xess_asked = crate::dlssfg::xess_asked();
+    let fg_asked = crate::dlssfg::asked();
+    let offered_unprepared = !dlss_effective
+        && upscaler_on
+        && !xess_asked
+        && fg_asked > 0
+        && crate::dlssfg::offered()
+            .is_err_and(|why| why.contains(DLSSFG_NOT_PREPARED_MARKER));
+    configured_fg_frames_for(
+        live,
+        xess_active,
+        dlss_effective,
+        dlss_count,
+        fsr_wanted,
+        upscaler_on,
+        xess_asked,
+        fg_asked,
+        offered_unprepared,
+    )
 }
 
 fn configured_frame_warp() -> bool {
@@ -787,17 +904,21 @@ fn configured_frame_warp() -> bool {
     crate::framewarp::reserve_active() || crate::framewarp::wants_inputs()
 }
 
-fn eight_gb_feature_reserve_for(
+fn configured_rr_active() -> bool {
+    crate::rr::ready()
+}
+
+fn eight_gb_feature_reserve_for_tier(
     fg_generated: u32,
     frame_warp: bool,
-    highres: bool,
+    tier: OutputTier,
     rr_active: bool,
 ) -> u64 {
     let mut reserve = 0u64;
     if rr_active {
         reserve += EIGHT_GB_RR_RESERVE;
     }
-    if highres {
+    if tier != OutputTier::Standard {
         if fg_generated > 0 {
             let extra = u64::from(fg_generated.saturating_sub(1).min(2));
             reserve += EIGHT_GB_FG_BASE_RESERVE + extra * EIGHT_GB_FG_EXTRA_RESERVE;
@@ -805,19 +926,69 @@ fn eight_gb_feature_reserve_for(
         if frame_warp {
             reserve += EIGHT_GB_FRAME_WARP_RESERVE;
         }
+        if fg_generated > 0 || frame_warp || rr_active {
+            reserve += tier.surface_reserve();
+        }
     }
     reserve
 }
 
-fn eight_gb_startup_reserve() -> u64 {
+#[cfg(test)]
+fn eight_gb_feature_reserve_for(
+    fg_generated: u32,
+    frame_warp: bool,
+    highres: bool,
+    rr_active: bool,
+) -> u64 {
+    let tier = if highres { OutputTier::Qhd } else { OutputTier::Standard };
+    eight_gb_feature_reserve_for_tier(fg_generated, frame_warp, tier, rr_active)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EightGbStartupPlan {
+    reserve: u64,
+    ceil: u64,
+    floor: u64,
+    tier: OutputTier,
+    output: Option<[u32; 2]>,
+    fg: u32,
+    warp: bool,
+    rr: bool,
+}
+
+fn eight_gb_startup_plan() -> EightGbStartupPlan {
     let fg = configured_fg_frames();
     let warp = configured_frame_warp();
-    let rr = crate::rr::ready();
+    let rr = configured_rr_active();
+    let output = configured_output_size();
+    let tier = match output {
+        Some(size) => output_tier(Some(size)),
+        None if fg > 0 || warp => OutputTier::Qhd,
+        None => OutputTier::Standard,
+    };
     if fg == 0 && !warp && !rr {
-        return 0;
+        return EightGbStartupPlan {
+            reserve: 0,
+            ceil: EIGHT_GB_AUTO_CEIL,
+            floor: AUTO_FLOOR,
+            tier,
+            output,
+            fg,
+            warp,
+            rr,
+        };
     }
-    let highres = (fg > 0 || warp) && configured_output_size().map_or(true, |s| is_highres_output(Some(s)));
-    eight_gb_feature_reserve_for(fg, warp, highres, rr)
+    let reserve = eight_gb_feature_reserve_for_tier(fg, warp, tier, rr);
+    EightGbStartupPlan {
+        reserve,
+        ceil: tier.ceil(),
+        floor: tier.floor(),
+        tier,
+        output,
+        fg,
+        warp,
+        rr,
+    }
 }
 
 #[cfg(test)]
@@ -825,12 +996,33 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
     auto_category_target_for(asked, process_budget, physical, nvidia_wine, 0)
 }
 
+#[cfg(test)]
 fn auto_category_target_for(
     asked: u64,
     process_budget: u64,
     physical: u64,
     nvidia_wine: bool,
     feature_reserve: u64,
+) -> u64 {
+    auto_category_target_for_bounds(
+        asked,
+        process_budget,
+        physical,
+        nvidia_wine,
+        feature_reserve,
+        AUTO_FLOOR,
+        EIGHT_GB_FG_HIGHRES_AUTO_CEIL,
+    )
+}
+
+fn auto_category_target_for_bounds(
+    asked: u64,
+    process_budget: u64,
+    physical: u64,
+    nvidia_wine: bool,
+    feature_reserve: u64,
+    floor: u64,
+    ceil: u64,
 ) -> u64 {
     if asked != 0 {
         return asked;
@@ -849,8 +1041,7 @@ fn auto_category_target_for(
     if feature_reserve == 0 || physical > EIGHT_GB_VRAM_MAX || base == 0 {
         return base & !0xFFFF;
     }
-    let adjusted = (avail.saturating_sub(feature_reserve) / 2)
-        .clamp(AUTO_FLOOR, EIGHT_GB_FG_HIGHRES_AUTO_CEIL);
+    let adjusted = (avail.saturating_sub(feature_reserve) / 2).clamp(floor, ceil);
     adjusted.min(base) & !0xFFFF
 }
 
@@ -896,16 +1087,46 @@ fn lower_categories() {
     let effective_physical = effective_card_memory(physical, figures);
     // Apply PR #746 only to a discrete NVIDIA adapter under Wine.
     let nvidia_wine = physical != 0 && crate::vendor::policy().limit_pager_budget;
-    let reserve = if requested == 0
+    let plan = if requested == 0
         && effective_physical != 0
         && effective_physical <= EIGHT_GB_VRAM_MAX
         && !nvidia_wine
     {
-        eight_gb_startup_reserve()
+        Some(eight_gb_startup_plan())
     } else {
-        0
+        None
     };
-    let asked = auto_category_target_for(requested, process, effective_physical, nvidia_wine, reserve);
+    let (reserve, floor, ceil) = plan.map_or(
+        (0, AUTO_FLOOR, EIGHT_GB_FG_HIGHRES_AUTO_CEIL),
+        |p| (p.reserve, p.floor, p.ceil),
+    );
+    let asked = auto_category_target_for_bounds(
+        requested,
+        process,
+        effective_physical,
+        nvidia_wine,
+        reserve,
+        floor,
+        ceil,
+    );
+    if let Some(p) = plan
+        && p.reserve > 0
+    {
+        let output = p.output.map_or_else(|| "unknown".to_owned(), |[w, h]| format!("{w}x{h}"));
+        tracing::info!(
+            output = %output,
+            tier = p.tier.name(),
+            fg_generated = p.fg,
+            frame_warp = p.warp,
+            rr = p.rr,
+            reserve_mb = p.reserve >> 20,
+            floor_mb = p.floor >> 20,
+            ceil_mb = p.ceil >> 20,
+            effective_mb = effective_physical >> 20,
+            target_mb = asked >> 20,
+            "streamed memory: 8 GB feature/resolution startup reserve applied"
+        );
+    }
     if asked == 0 {
         return;
     }
@@ -3514,6 +3735,126 @@ mod tests {
         assert!(!is_highres_output(Some([1920, 1200])));
         assert!(!is_highres_output(Some([2560, 1080])));
         assert!(!is_highres_output(None));
+    }
+
+    #[test]
+    fn eight_gb_ultrawide_and_uhd_scale_reserve_and_ceiling_at_boot() {
+        const MIB: u64 = 1 << 20;
+        let eight_gb = 8 << 30;
+        // RTX 3060 Ti 8 GB live DXGI budget reported on 3440x1440 ultrawide.
+        let rtx_3060_ti_budget = 7167 * MIB;
+
+        // Output tier classification.
+        assert_eq!(output_tier(None), OutputTier::Standard);
+        assert_eq!(output_tier(Some([1920, 1080])), OutputTier::Standard);
+        assert_eq!(output_tier(Some([2560, 1080])), OutputTier::Standard);
+        assert_eq!(output_tier(Some([2560, 1440])), OutputTier::Qhd);
+        assert_eq!(output_tier(Some([3440, 1440])), OutputTier::Ultrawide);
+        assert_eq!(output_tier(Some([3840, 1600])), OutputTier::Ultrawide);
+        assert_eq!(output_tier(Some([5120, 1440])), OutputTier::Uhd);
+        assert_eq!(output_tier(Some([3840, 2160])), OutputTier::Uhd);
+
+        // Output resolution priority chain.
+        assert_eq!(
+            output_size_from(
+                Some([3440, 1440]),
+                Some((2560, 1440)),
+                Some((1920, 1080)),
+                Some([3840, 2160])
+            ),
+            Some([3440, 1440])
+        );
+        assert_eq!(
+            output_size_from(None, None, Some((3440, 1440)), Some([1920, 1080])),
+            Some([3440, 1440])
+        );
+        assert_eq!(
+            output_size_from(None, None, None, Some([3840, 2160])),
+            Some([3840, 2160])
+        );
+
+        // Boot-time FG detection fallback before OFFERED is populated.
+        assert_eq!(configured_fg_frames_for(0, false, false, 0, false, true, false, 1, true), 1);
+        assert_eq!(configured_fg_frames_for(0, false, false, 0, false, true, false, 5, true), 3);
+        assert_eq!(configured_fg_frames_for(0, false, false, 0, false, true, false, 1, false), 0);
+        assert_eq!(configured_fg_frames_for(0, false, false, 0, false, false, false, 1, true), 0);
+        assert_eq!(configured_fg_frames_for(0, false, false, 0, false, true, true, 1, true), 0);
+        assert_eq!(configured_fg_frames_for(2, false, false, 0, false, false, false, 0, false), 2);
+        assert_eq!(configured_fg_frames_for(0, true, false, 0, false, true, true, 1, false), 1);
+        assert_eq!(configured_fg_frames_for(0, false, true, 2, false, true, false, 2, false), 2);
+
+        let target_for = |tier: OutputTier, fg: u32, warp: bool, rr: bool, budget: u64, physical: u64| {
+            let reserve = eight_gb_feature_reserve_for_tier(fg, warp, tier, rr);
+            auto_category_target_for_bounds(
+                0,
+                budget,
+                physical,
+                false,
+                reserve,
+                tier.floor(),
+                tier.ceil(),
+            )
+        };
+
+        // 1080p plain stays at 3583 MiB (7167/2 aligned to 64 KiB).
+        assert_eq!(
+            target_for(OutputTier::Standard, 0, false, false, rtx_3060_ti_budget, eight_gb),
+            (rtx_3060_ti_budget / 2) & !0xFFFF
+        );
+        // 2560x1440 + FG 2x stays capped at 3200 MiB.
+        assert_eq!(
+            target_for(OutputTier::Qhd, 1, false, false, rtx_3060_ti_budget, eight_gb),
+            3200 * MIB
+        );
+        // 3440x1440 ultrawide + FG 2x drops to 2816 MiB (-384 MiB vs QHD).
+        assert_eq!(
+            eight_gb_feature_reserve_for_tier(1, false, OutputTier::Ultrawide, false),
+            896 * MIB
+        );
+        assert_eq!(
+            target_for(OutputTier::Ultrawide, 1, false, false, rtx_3060_ti_budget, eight_gb),
+            2816 * MIB
+        );
+        // 3440x1440 ultrawide + FG 3x + Frame Warp + RR scales below 2816 MiB toward 2432 MiB floor.
+        assert_eq!(
+            target_for(OutputTier::Ultrawide, 3, true, true, rtx_3060_ti_budget, eight_gb),
+            ((rtx_3060_ti_budget - 1920 * MIB) / 2) & !0xFFFF
+        );
+        // 5120x1440 / 3840x2160 + FG 2x drops to 2560 MiB (-640 MiB vs QHD).
+        assert_eq!(
+            eight_gb_feature_reserve_for_tier(1, false, OutputTier::Uhd, false),
+            1280 * MIB
+        );
+        assert_eq!(
+            target_for(OutputTier::Uhd, 1, false, false, rtx_3060_ti_budget, eight_gb),
+            2560 * MIB
+        );
+        // Heavy stacking at 4K clamps cleanly at 2432 MiB floor.
+        assert_eq!(
+            target_for(OutputTier::Uhd, 3, true, true, rtx_3060_ti_budget, eight_gb),
+            2432 * MIB
+        );
+        // Uncapped 10 GiB+ and 12 GiB+ stay at 0 even at 4K with all features active.
+        assert_eq!(target_for(OutputTier::Uhd, 3, true, true, 9000 * MIB, 10 << 30), 0);
+        assert_eq!(target_for(OutputTier::Uhd, 3, true, true, 10_800 * MIB, 12 << 30), 0);
+        // Explicit --stream-budget overrides the automatic ultrawide/UHD target.
+        assert_eq!(
+            auto_category_target_for_bounds(
+                3500 * MIB,
+                rtx_3060_ti_budget,
+                eight_gb,
+                false,
+                eight_gb_feature_reserve_for_tier(3, true, OutputTier::Uhd, true),
+                OutputTier::Uhd.floor(),
+                OutputTier::Uhd.ceil(),
+            ),
+            3500 * MIB
+        );
+        // 6 GiB card at 3440x1440 + FG 2x stays bounded by base (2500 MiB).
+        assert_eq!(
+            target_for(OutputTier::Ultrawide, 1, false, false, 5000 * MIB, 6 << 30),
+            2432 * MIB
+        );
     }
 
     #[test]

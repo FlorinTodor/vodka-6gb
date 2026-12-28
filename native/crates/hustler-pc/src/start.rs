@@ -225,13 +225,6 @@ fn set_up() -> Result<Option<usize>, String> {
     if let Some(started) = ultrawide {
         crate::ultrawide::settle_ultrawide(started);
     }
-    if hustler_input::fastermp_takes_f8() {
-        // SAFETY: none of the program's code has run.
-        match unsafe { larp_loader::show_as_mapped(&image) } {
-            Ok(()) => tracing::info!("FasterMP: its helper can find the title"),
-            Err(why) => tracing::warn!("FasterMP will not start: {why}"),
-        }
-    }
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
     crashes(&at, base);
@@ -258,6 +251,15 @@ fn set_up() -> Result<Option<usize>, String> {
     let programs: Vec<_> = std::iter::once((title::PROGRAM, &image)).chain(libraries.iter().map(|(name, library)| (&**name, library))).collect();
     // (Only with `LARP_PC_CENSUS`.)
     system::census::install(&programs)?;
+    // Last, because its helper changes the game's code as soon as it finds it,
+    // and ours is checked against the original while it is installed.
+    if hustler_input::fastermp_takes_f8() {
+        // SAFETY: none of the program's code has run.
+        match unsafe { larp_loader::show_as_mapped(&image) } {
+            Ok(()) => tracing::info!("FasterMP: its helper can find the title"),
+            Err(why) => tracing::warn!("FasterMP will not start: {why}"),
+        }
+    }
     tracing::info!("everything is in place; the game begins");
     // SAFETY: all that the program and its libraries ask for is filled in.
     unsafe { image.enter(libraries, || {}) }.map(Some).map_err(said)

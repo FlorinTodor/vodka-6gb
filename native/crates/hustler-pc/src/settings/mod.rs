@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Separate saved and fixed settings as in Normal's startup report (ce75e9b6).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -328,13 +329,14 @@ fn environment(of: &Setting) -> Option<f64> {
     if of.at_launch() && let Some(target) = crate::ultrawide::ultrawide_target() {
         return Some(size(target.output.0, target.output.1));
     }
-    let name = of.env?;
+    let mut name = of.env?;
     let text = if of.target == Target::AnisotropicFiltering {
         if let Ok(text) = std::env::var("LARP_ANISO") {
             // The old Native override is a minimum texel count, even for 1.
             return text.trim().parse::<u32>().ok().map(|n| n.min(16) as f64).or_else(|| meant(of, &text));
         }
-        std::env::var("LARP_ANISO_16").ok()?
+        name = "LARP_ANISO_16";
+        std::env::var(name).ok()?
     } else {
         std::env::var(name).ok()?
     };
@@ -501,6 +503,61 @@ fn keep(path: &Path, of: &Setting, value: &str) -> std::io::Result<()> {
     write(path, before.as_deref(), &file.text())
 }
 
+// Match the Normal startup report before shortcut recovery or profile
+// defaults change any selections. Provider availability is not known yet.
+fn startup_report(opts: &[Opt], patched: Option<crate::ultrawide::UltrawideTarget>) -> crate::session::Settings {
+    let mut report = crate::session::Settings::default();
+    for o in opts {
+        let key = o.def.key;
+        if o.def.at_launch() {
+            if let Some(v) = o.env {
+                // Use the same fallback as the back-buffer budget and the title block.
+                let requested = size_of(v);
+                let (w, h) = run_size(requested, patched);
+                let source = if patched.is_some() { "the ultrawide patch" } else { "LARP_RESOLUTION" };
+                report.output = Some(if (w, h) == requested {
+                    format!("{w}x{h} from {source}")
+                } else {
+                    format!("{w}x{h} (requested {}x{} via {source})", requested.0, requested.1)
+                });
+            }
+            continue;
+        }
+        report.total += 1;
+        if let Some(value) = o.custom.map(|v| startup_text(o, v)).or_else(|| o.pick.map(|i| o.def.choices[i].text.to_owned())) {
+            let entries = if inactive(o.def) { &mut report.inactive } else { &mut report.saved };
+            entries.push(format!("{key}={value}"));
+        }
+        if let (Some(v), Some(name)) = (o.env, o.def.env) {
+            let name = if o.def.target == Target::AnisotropicFiltering && std::env::var("LARP_ANISO").is_err() {
+                "LARP_ANISO_16"
+            } else { name };
+            report.fixed.push(format!("{key}={} ({name})", startup_text(o, v)));
+        }
+    }
+    report
+}
+
+// Custom values near a preset must not be logged as that preset.
+fn startup_text(o: &Opt, v: f64) -> String {
+    if let Some(preset) = o.def.choices.iter().find(|c| c.value == v) {
+        return preset.text.into();
+    }
+    match o.def.target {
+        Target::ColorFilter => format!("{v}%"),
+        Target::FrameWarpReach | Target::TextureSharpness | Target::Sharpening => (v as f32).to_string(),
+        _ => v.to_string(),
+    }
+}
+
+fn desktop_report(report: &mut crate::session::Settings, opts: &[Opt]) {
+    for o in opts {
+        if o.pick.is_none() && o.custom.is_none() && o.env.is_none() && let Some(i) = o.profile {
+            report.desktop.push(format!("{}={}", o.def.key, o.def.choices[i].text));
+        }
+    }
+}
+
 /// Reads the player's settings (a file with every option at its default is written if there is none) and tells everybody of ours. Once, before the
 /// engine is changed.
 pub fn load(path: PathBuf) {
@@ -522,6 +579,7 @@ pub fn load(path: PathBuf) {
     };
     let file = file::File::parse(&text);
     let mut opts = options(&path, &file);
+    let mut report = startup_report(&opts, crate::ultrawide::ultrawide_target());
     let defaults = desktop::keys().and_then(|keys| keys.read().ok()).map_or([UNSET; 3], |[a, b, c, _]| [a, b, c]);
     shortcut_defaults(&mut opts, defaults);
     if let Some(mode) = desktop::keys().and_then(|keys| keys.overlay())
@@ -561,10 +619,8 @@ pub fn load(path: PathBuf) {
     if !not_yet.is_empty() {
         tracing::info!("settings: set for the program before this one, and nothing here does it yet: {}", not_yet.join(", "));
     }
-    let set = opts.iter().filter(|o| o.value().is_some());
-    let (later, now): (Vec<_>, Vec<_>) = set.partition(|o| idle(o.def));
-    let [now, later] = [now, later].map(|some| some.into_iter().filter_map(|o| Some((o.def.key, o.text(o.value()?)))).collect::<Vec<_>>());
-    crate::session::settings(&path, &now, &later, opts.len());
+    desktop_report(&mut report, &opts);
+    report.report(&path);
     opts.iter().for_each(tell);
     let hdr = opts.iter().find(|o| o.def.target == Target::Hdr).and_then(Opt::value) == Some(1.0);
     hdr_refresh::STARTUP.start(hdr, std::env::var("LARP_HDR_REFRESH").ok().as_deref());
@@ -980,7 +1036,12 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
     all.collect()
 }
 
-/// This program has nothing for it to change (yet).
+fn inactive(of: &Setting) -> bool {
+    // The title's own render scale and sync interval do not control Native presentation.
+    matches!(of.key, "sync_interval" | "scaling_mode")
+}
+
+/// F10 availability depends on both implementation and installed runtimes.
 fn idle(of: &Setting) -> bool {
     use Target::*;
     match of.target {
@@ -995,7 +1056,7 @@ fn idle(of: &Setting) -> bool {
         _ => {}
     }
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
-    ["sync_interval", "scaling_mode"].contains(&of.key)
+    inactive(of)
 }
 
 /// The player chooses for an option: one of its choices, or none. It counts at once where that is possible; the file keeps it. An error says why it
@@ -2606,7 +2667,77 @@ mod tests {
     }
 
     #[test]
-    fn the_log_names_what_cannot_be_done_yet() {
+    fn startup_report_keeps_saved_choices_when_overridden_or_unavailable() {
+        let mut all = opts("upscaler = off\nupscaler = dlss\nupscaler = invalid\nsync_interval = 2\nscaling_mode = 1/2\ntexture_bias = -0.8125\nexposure = 0.00001\n");
+        opt(&mut all, "upscaler").env = Some(2.0);
+        opt(&mut all, "upscaler_sharpening").env = Some(0.00001);
+        let mut report = startup_report(&all, None);
+        frame_rate_default(&mut all, Some(25));
+        opt(&mut all, "upscaler").profile = Some(0);
+        opt(&mut all, "texture_bias").profile = Some(0);
+        opt(&mut all, "upscaler_sharpening").profile = Some(0);
+        desktop_report(&mut report, &all);
+        assert_eq!(report.total, all.len() - 1);
+        assert_eq!(report.saved.len(), 3);
+        assert!(report.saved.iter().any(|s| s == "exposure=0.00001"));
+        assert!(report.saved.iter().any(|s| s == "upscaler=dlss"));
+        assert!(report.saved.iter().any(|s| s == "texture_bias=-0.8125"));
+        assert_eq!(report.desktop, ["frame_rate=25"]);
+        assert_eq!(report.fixed, ["upscaler=fsr (LARP_UPSCALER)", "upscaler_sharpening=0.00001 (LARP_SHARPENING)"]);
+        assert_eq!(report.inactive, ["scaling_mode=1/2", "sync_interval=2"]);
+        assert_eq!(opt(&mut all, "upscaler").value(), Some(2.0));
+    }
+
+    #[test]
+    fn startup_report_separates_output_and_does_not_guess_the_provider() {
+        let mut all = opts("frame_generation = 6x\nframe_generator = dlss\nray_reconstruction = on\nreflex = on\n");
+        let saved = startup_report(&all, None);
+        assert_eq!(saved.output, None);
+        assert!(saved.inactive.is_empty() && saved.fixed.is_empty());
+        assert_eq!(saved.saved.len(), 4);
+        assert!(saved.saved.iter().any(|s| s == "frame_generation=6x"));
+        for (w, h, patched, source) in [(1920, 1080, false, "LARP_RESOLUTION"), (5120, 1440, true, "the ultrawide patch")] {
+            opt(&mut all, "resolution").env = Some(size(w, h));
+            let target = patched.then(|| crate::ultrawide::UltrawideTarget { output: (w, h), ui: larp_ultrawide::ui_size((w, h)) });
+            let report = startup_report(&all, target);
+            assert_eq!(report.saved, saved.saved);
+            assert_eq!(report.output, Some(format!("{w}x{h} from {source}")));
+            assert!(report.fixed.is_empty());
+        }
+    }
+
+    #[test]
+    fn startup_report_keeps_the_requested_size_alongside_a_failed_patch_fallback() {
+        let mut all = opts("");
+        opt(&mut all, "resolution").env = Some(size(5120, 1440));
+        let report = startup_report(&all, None);
+        assert_eq!(report.output.as_deref(), Some("2560x1440 (requested 5120x1440 via LARP_RESOLUTION)"));
+        assert!(report.fixed.is_empty());
+    }
+
+    #[test]
+    fn startup_report_keeps_off_grid_environment_values_exact() {
+        let mut all = opts("");
+        for (key, raw) in [
+            ("crowd_density", "0.00005"), ("traffic_density", "0.99999"), ("draw_scale", "0.99996"),
+            ("hdr_paper_white", "203.00001"),
+        ] {
+            let o = opt(&mut all, key);
+            let value = meant(o.def, raw).unwrap();
+            assert_eq!(startup_text(o, value), raw, "{key}");
+            assert_eq!(meant(o.def, &startup_text(o, value)), Some(value));
+        }
+        // Overlay settings intentionally round to whole percentage points on input.
+        for (key, raw, shown) in [("panel_scale", "0.99999", "100%"), ("menu_opacity", "0.80123", "80%")] {
+            let o = opt(&mut all, key);
+            let value = meant(o.def, raw).unwrap();
+            assert_eq!(startup_text(o, value), shown);
+            assert_eq!(meant(o.def, shown), Some(value));
+        }
+    }
+
+    #[test]
+    fn conditional_controls_follow_the_installed_runtimes() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
         let mut want = vec!["ray_reconstruction"];
@@ -3004,7 +3135,7 @@ right_stick_curve = default";
     }
 
     #[test]
-    fn startup_report_distinguishes_preferences_from_available_features() {
+    fn runtime_availability_does_not_depend_on_neural_preferences() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
         for key in ["upscaler", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener"] {
             assert_eq!(hidden.contains(&key), !dlss::any());

@@ -69,8 +69,14 @@ Most options are fields of the engine's own settings, for which the console's ve
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, and the four effects of the screen that the engine has no setting
 for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
-(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. The rest belong to things this program does not have yet,
-such as the high range. The log names those that are set.
+(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. HDR10 needs a compatible display with Windows HDR enabled.
+
+The startup log lists saved preferences before the launcher defaults and environment overrides. The desktop section
+shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
+environment variable. The resolution line shows the resolved size and includes the request if Native
+had to choose a listed fallback. These settings are read before
+device setup. Check F10 for runtime availability. Native controls presentation and render size independently of
+the title's `sync_interval` and `scaling_mode`, which are listed separately when set.
 
 `frame_rate = auto` goes by the screen the window is on, and follows it to another one or to another rate (`system/window.rs`). The engine's field
 gets the lowest of the menu's rates that is no lower than the screen's, 60 at the least: its clock moves on by one such frame at the least, so frames

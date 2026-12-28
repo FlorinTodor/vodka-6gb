@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Record observed NVIDIA mappings after startup work for the System page.
 // VODKA Continued, 2026-12-28. Honor the NVIDIA startup cache controls without skipping pipeline work.
 // VODKA Continued, 2026-12-28. Wire Beer raw reflection startup and fallback (skuzadev, ba99c9c4).
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
@@ -192,9 +193,11 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     }
     {
         let (r, own) = (r.clone(), prepare::own_list(places));
+        let folder = places.pipelines.clone();
         let ahead = move || {
             r.programs.ahead(&before);
-            if driver::warm::at_startup(card::get().is_some_and(|card| card.nvidia)) {
+            let nvidia = card::get().is_some_and(|card| card.nvidia);
+            if driver::warm::at_startup(nvidia) {
                 match driver::wake(&device) {
                     Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),
                     Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
@@ -203,6 +206,9 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             let new = r.programs.keep(&own);
             if new > 0 {
                 tracing::info!("PC renderer: {new} pipelines the last runs met are compiled and kept");
+            }
+            if nvidia {
+                driver::warm::observe(&folder);
             }
         };
         thread("pc-ahead".into(), Box::new(ahead))?;

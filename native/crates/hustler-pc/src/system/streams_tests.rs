@@ -45,6 +45,42 @@ fn a_stream_goes_round_as_the_engine_has_it() {
     end(0, std::ptr::null_mut());
 }
 
+#[test]
+fn polling_a_completed_stream_keeps_the_next_batch() {
+    threads();
+    let s = make(0, 0x100, 0, 0, 1);
+    let piece = word(
+        2,
+        Piece {
+            stored: 16,
+            step: 16,
+            bytes: 16,
+            packed: false,
+        },
+    );
+    let sources = [*b"first read bytes", *b"other read bytes"];
+    let mut outputs = [[0xCCu8; 16]; 2];
+    for (source, out) in sources.iter().zip(&mut outputs) {
+        assert_eq!((hand_in(0, s), done(0, s), count(s)), (1, 1, (0, true)));
+        let from = source.as_ptr() as usize;
+        let to = out.as_mut_ptr() as usize;
+        assert_eq!(read(0, s, from, 0, to, 0, piece, 2), 1);
+        for _ in 0..2 {
+            assert_eq!((done(0, s), count(s)), (0, (1, true)));
+        }
+        assert_eq!(*out, [0xCC; 16]);
+        assert_eq!((hand_in(0, s), count(s)), (1, (2, true)));
+        assert_eq!((wait(0, s), count(s)), (1, (0, false)));
+        assert_eq!(*out, *source);
+        // SAFETY: the test owns the stream and has waited for its reads.
+        assert!(unsafe { (*s).new.is_empty() });
+        // A later batch must not write this destination again.
+        out.fill(0xCC);
+    }
+    assert_eq!(outputs[0], [0xCC; 16]);
+    end(0, s);
+}
+
 /// The word that describes a piece of kind 2, 3 or 4.
 fn word(kind: u8, piece: Piece) -> u64 {
     let unused = u64::from(piece.step - piece.stored);

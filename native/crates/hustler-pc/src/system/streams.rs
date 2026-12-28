@@ -215,11 +215,12 @@ extern "system" fn hand_in(_device: usize, this: *mut Stream) -> u64 {
     1
 }
 
-/// Whether everything handed in is there. (The stream can take new reads then, but it counts as handed in until somebody waits for it.)
+/// Whether all reads have been handed in and completed.
 extern "system" fn done(_device: usize, this: *mut Stream) -> u8 {
     // SAFETY: the engine's stream.
     let stream = unsafe { stream(this) };
-    if !stream.handed_in || !stream.left.none() {
+    // The previous batch stays marked as handed in until wait, but left excludes new reads.
+    if !stream.handed_in || !stream.new.is_empty() || !stream.left.none() {
         return 0;
     }
     stream.reset();

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
@@ -68,9 +69,42 @@ pub(super) fn begins(_: Duration) -> u64 {
 static DRAWN: AtomicU64 = AtomicU64::new(0);
 static WITH_THE_WORLD: AtomicBool = AtomicBool::new(false);
 
+// Normal's HDR workaround requires two continuous seconds of world draws.
+// Keep this distinct from the persistent world flag used by input and capture.
+#[derive(Default)]
+struct WorldTimer {
+    since: AtomicU64,
+    epoch: std::sync::OnceLock<Instant>,
+}
+
+impl WorldTimer {
+    fn frame(&self, draws: u64) {
+        let in_world = draws >= 500;
+        if in_world != (self.since.load(Relaxed) != 0) {
+            let stamp = if in_world {
+                self.epoch.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+            } else { 0 };
+            self.since.store(stamp, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn elapsed(&self) -> Option<Duration> {
+        let start = self.since.load(std::sync::atomic::Ordering::Acquire).checked_sub(1)?;
+        Some(self.epoch.get()?.elapsed().saturating_sub(Duration::from_millis(start)))
+    }
+}
+
+static HDR_WORLD: WorldTimer = WorldTimer { since: AtomicU64::new(0), epoch: std::sync::OnceLock::new() };
+
+pub(crate) fn hdr_world_ready() -> bool {
+    HDR_WORLD.elapsed().is_some_and(|age| age >= Duration::from_secs(2))
+}
+
 /// A frame is over; `draws`: all since the start.
 pub(super) fn ends(draws: u64) {
-    let world = draws.saturating_sub(DRAWN.swap(draws, Relaxed)) >= WORLD;
+    let frame_draws = draws.saturating_sub(DRAWN.swap(draws, Relaxed));
+    HDR_WORLD.frame(frame_draws);
+    let world = frame_draws >= WORLD;
     WITH_THE_WORLD.store(world, Relaxed);
     if world {
         IN_THE_WORLD.store(true, Relaxed);
@@ -501,6 +535,20 @@ mod tests {
         SHOWN.one(Duration::from_millis(16));
         assert_eq!(waits.join().unwrap(), Some(shown + 1));
         assert_eq!(next(shown, Duration::ZERO), Some(shown + 1));
+    }
+
+    #[test]
+    fn hdr_world_timer_resets_on_a_light_frame() {
+        let timer = WorldTimer::default();
+        assert_eq!(timer.elapsed(), None);
+        timer.epoch.set(Instant::now() - Duration::from_secs(3)).unwrap();
+        timer.since.store(1, Relaxed);
+        timer.frame(500);
+        assert!(timer.elapsed().unwrap() >= Duration::from_secs(2));
+        timer.frame(499);
+        assert_eq!(timer.elapsed(), None);
+        timer.frame(1500);
+        assert!(timer.since.load(Relaxed) > 1);
     }
 
     #[test]

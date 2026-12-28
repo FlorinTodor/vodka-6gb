@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
@@ -28,6 +29,7 @@
 //! The file is the player's: a key is only ever replaced in its line, when the player changes it here. An environment variable that says the same
 //! wins over it.
 mod before;
+mod hdr_refresh;
 pub(crate) mod controller;
 mod file;
 
@@ -505,6 +507,8 @@ pub fn load(path: PathBuf) {
     let [now, later] = [now, later].map(|some| some.into_iter().filter_map(|o| Some((o.def.key, o.text(o.value()?)))).collect::<Vec<_>>());
     crate::session::settings(&path, &now, &later, opts.len());
     opts.iter().for_each(tell);
+    let hdr = opts.iter().find(|o| o.def.target == Target::Hdr).and_then(Opt::value) == Some(1.0);
+    hdr_refresh::STARTUP.start(hdr, std::env::var("LARP_HDR_REFRESH").ok().as_deref());
     let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
     buttons.publish();
     *state() = Some(State { buttons, path, unread, opts, output: None, changed: Vec::new() });
@@ -1043,6 +1047,13 @@ fn at_distance(key: &str, own: f64, scale: f64) -> Option<f64> {
 /// # Safety
 /// `block` is a block of the engine's settings, and nobody else is at it.
 unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
+    // SAFETY: same engine-owned block as the caller.
+    unsafe { applying_with_refresh(s, block, &hdr_refresh::STARTUP) }
+}
+
+/// # Safety
+/// Same preconditions as `applying`.
+unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refresh::Refresh) -> Option<String> {
     let first = s.output.is_none();
     let refresh = crate::system::window::refresh();
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
@@ -1051,8 +1062,12 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     unsafe {
         for o in &mut s.opts {
             let Some(was) = block.has(o.def.target) else { continue };
+            let (was, step) = if o.def.key == hdr_refresh::KEY {
+                startup.applying(was, s.changed.contains(&hdr_refresh::KEY))
+            } else { (was, None) };
             let own = *o.own.get_or_insert(was);
             let now = o.given(refresh).or_else(|| at_distance(o.def.key, own, scale?));
+            let now = step.or(now);
             if let Some(v) = now {
                 block.takes(o.def.target, v);
                 ours.push(format!("{} = {} (it had {})", o.def.key, o.text(v), o.text(was)));
@@ -1147,15 +1162,47 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
     given.join(", ")
 }
 
+/// # Safety
+/// The caller owns the aligned private copy of the current settings block.
+unsafe fn calibration_step(s: &State, block: Block, refresh: &hdr_refresh::Refresh) -> bool {
+    let Some(o) = s.opts.iter().find(|o| o.def.key == hdr_refresh::KEY) else {
+        refresh.finish();
+        return false;
+    };
+    let Target::Field { at, kind: Kind::U32 } = o.def.target else {
+        refresh.finish();
+        return false;
+    };
+    // SAFETY: this field is checked against the shared catalog at compile time.
+    let level = unsafe { block.get(at, Kind::U32) } as u32;
+    let Some(to) = refresh.next(level, &s.changed) else { return false };
+    // SAFETY: the same private field, never the file or the stored preference.
+    unsafe { block.put(at, Kind::U32, f64::from(to)) };
+    true
+}
+
 /// The engine asks once a frame whether its settings want something done. What the player changed meanwhile goes to it then, the way its own menus
 /// would change it: a copy of what is current with the new values in it, given to its function for that. It makes them current when it is time.
 extern "system" fn asked(manager: usize) -> u64 {
-    if CHANGED.load(Acquire)
+    let hdr_due = hdr_refresh::STARTUP.due(|| {
+        if !crate::render::frames::hdr_world_ready() { return false; }
+        // A display query can temporarily fail during a mode switch. A confirmed
+        // SDR display or a refused PQ colour space ends the startup attempt.
+        match crate::render::hdr::title_info() {
+            Ok(Some(_)) => crate::render::hdr::active_peak() > 0,
+            Ok(None) => {
+                hdr_refresh::STARTUP.finish();
+                false
+            }
+            Err(()) => false,
+        }
+    });
+    if (CHANGED.load(Acquire) || hdr_due)
         && crate::render::pictures_given_up() < GIVEN_UP
         && let Some(m) = engine::places().ok().and_then(|places| places.settings.as_ref())
     {
         // SAFETY: the engine's keeper of its settings, on the thread that looks after them.
-        unsafe { hand_over(manager, m) };
+        unsafe { hand_over(manager, m, hdr_due) };
     }
     // SAFETY: the engine's function, with its own argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(ASKED.load(Relaxed)) };
@@ -1164,7 +1211,7 @@ extern "system" fn asked(manager: usize) -> u64 {
 
 /// # Safety
 /// `manager` is the engine's keeper of its settings, as `m` has it, and nobody else is at it.
-unsafe fn hand_over(manager: usize, m: &SettingsManager) {
+unsafe fn hand_over(manager: usize, m: &SettingsManager, hdr_due: bool) {
     // SAFETY: by contract.
     let waits = [m.pending_flag_at, m.restart_flag_at].iter().any(|at| unsafe { ((manager + at) as *const u8).read() } != 0);
     if waits {
@@ -1173,17 +1220,19 @@ unsafe fn hand_over(manager: usize, m: &SettingsManager) {
     }
     let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
     let block = copy.as_mut_ptr().cast::<u8>();
-    let given = {
+    let (given, stepped) = {
         let mut guard = state();
         let Some(s) = guard.as_mut() else { return };
         CHANGED.store(false, Relaxed);
         // SAFETY: as many bytes on both sides; the copy is ours alone.
         unsafe {
             std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE);
-            changing(s, Block(block))
+            let block = Block(block);
+            let stepped = hdr_due && calibration_step(s, block, &hdr_refresh::STARTUP);
+            (changing(s, block), stepped)
         }
     };
-    if given.is_empty() {
+    if given.is_empty() && !stepped {
         return;
     }
     // SAFETY: the function in the keeper's own table; it copies the block.
@@ -1192,7 +1241,13 @@ unsafe fn hand_over(manager: usize, m: &SettingsManager) {
         let take: extern "system" fn(usize, *const u8) -> u8 = std::mem::transmute(((table + m.set_slot) as *const usize).read());
         take(manager, block) & 1 != 0
     };
-    tracing::info!("settings: the engine {}: {given}", if took { "changes" } else { "has already" });
+    if stepped {
+        if !took { hdr_refresh::STARTUP.finish(); }
+        tracing::info!(took, "settings: startup HDR refresh");
+    }
+    if !given.is_empty() {
+        tracing::info!("settings: the engine {}: {given}", if took { "changes" } else { "has already" });
+    }
 }
 
 /// Puts [`applying`] before the engine's own function that makes settings current, and [`asked`] before the one that says whether there are new ones.
@@ -2121,6 +2176,45 @@ right_stick_curve = default";
         check(&all, false);
         assert_eq!(opt(&mut all, "hdr_black_level").value(), Some(25.0));
         assert_eq!(opt(&mut all, "hdr_paper_white").value(), Some(203.0));
+    }
+
+    #[test]
+    fn hdr_refresh_keeps_the_profile_and_leaves_the_player_in_control() {
+        let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = Block(storage.as_mut_ptr().cast());
+        let step = hdr_refresh::Refresh::new();
+        let key = hdr_refresh::KEY;
+        let mut s = State { path: PathBuf::new(), unread: None, opts: opts("hdr=on"), output: None,
+            changed: Vec::new(), buttons: Default::default() };
+        hdr_defaults(&mut s.opts, [Some(1), None, Some(100), None, None]);
+        step.start(true, None);
+        // SAFETY: an aligned private copy of the title settings block.
+        unsafe {
+            block.put(0x488, Kind::U32, 50.0);
+            applying_with_refresh(&mut s, block, &step);
+            assert_eq!(block.get(0x488, Kind::U32), 100.0);
+            assert!(calibration_step(&s, block, &step));
+            assert_eq!(block.get(0x488, Kind::U32), 99.0);
+            applying_with_refresh(&mut s, block, &step);
+            assert_eq!(block.get(0x488, Kind::U32), 99.0);
+            assert!(calibration_step(&s, block, &step));
+            applying_with_refresh(&mut s, block, &step);
+            assert_eq!(block.get(0x488, Kind::U32), 100.0);
+            assert_eq!(opt(&mut s.opts, key).own, Some(50.0));
+            assert_eq!(opt(&mut s.opts, key).pick, None);
+            assert!(!step.due(|| true));
+
+            // A live choice made while the manager is accepting the step wins.
+            step.start(true, None);
+            assert!(calibration_step(&s, block, &step));
+            opt(&mut s.opts, key).pick = named(key, "25").unwrap();
+            s.changed.push(key);
+            applying_with_refresh(&mut s, block, &step);
+            assert_eq!(block.get(0x488, Kind::U32), 25.0);
+            assert!(!step.due(|| true));
+            changing(&mut s, block);
+            assert_eq!(block.get(0x488, Kind::U32), 25.0);
+        }
     }
 
     #[test]

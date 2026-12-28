@@ -581,6 +581,13 @@ if desktop picture brightness is 75 and the title starts at 50, resetting the Na
 While the window is sending SDR, the calibration rows report that HDR10 is inactive. On active HDR10 output,
 the peak brightness row shows the display peak used by the game. Switching HDR off reveals Gamma and preserves the saved values.
 
+Native follows Normal’s startup workaround for an intermittently dim HDR picture. After two continuous seconds
+of world rendering on active HDR10 output, it requests a one-frame black level change and restores the previous
+value through the title’s settings manager. This leaves `settings.ini` untouched. A player change takes priority.
+For a comparison run, choose **Renderer → Native** in the desktop launcher, add `LARP_HDR_REFRESH=0` under
+**Environment variables**, save the profile and use **Play**. Remove the override after testing. The separate
+**Play native (Series X)** action and standalone helper strip this variable.
+
 A present that fails costs its picture only: a list it left open is closed and used again, and buffers that could not be had in another size are asked for
 again with the next one.
 

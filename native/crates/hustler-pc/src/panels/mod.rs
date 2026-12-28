@@ -1118,6 +1118,22 @@ mod tests {
     }
 
     #[test]
+    fn colour_filter_offers_normal_and_native_steps_in_order() {
+        let key = "color_filter";
+        let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap();
+        let shown = settings::Shown { def, usual: "0%".into(), pick: None, started: None, custom: None, fixed: None };
+        let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![item(&shown)] }]);
+        for percent in [10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 100] {
+            assert!(menu.act(Do::Right, Instant::now()).is_empty());
+            let Some(Act::Set { to, .. }) = menu.settle() else { panic!("expected {percent}%") };
+            let choice = &def.choices[to - 1];
+            assert_eq!(choice.text, format!("{percent}%"));
+            assert_eq!(choice.value, f64::from(percent));
+        }
+        assert_eq!(menu.act(Do::Reset, Instant::now()), [Act::Set { key, to: 0 }]);
+    }
+
+    #[test]
     fn a_custom_texture_bias_shows_its_value_and_can_turn_back_to_default() {
         let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "texture_bias").unwrap();
         let shown = settings::Shown { def, usual: "off".into(), pick: None, started: None, custom: Some(("-0.35".into(), 0)), fixed: None };

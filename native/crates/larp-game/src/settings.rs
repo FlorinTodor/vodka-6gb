@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Include skuzadev's 25% and 75% colour filter steps (ce38f2db).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
@@ -1155,11 +1156,13 @@ pub const SETTINGS: &[Setting] = &[
             c("0%", 0.0),
             c("10%", 10.0),
             c("20%", 20.0),
+            c("25%", 25.0),
             c("30%", 30.0),
             c("40%", 40.0),
             c("50%", 50.0),
             c("60%", 60.0),
             c("70%", 70.0),
+            c("75%", 75.0),
             c("80%", 80.0),
             c("90%", 90.0),
             c("100%", 100.0),

@@ -208,6 +208,7 @@ pub(super) fn observed(current: Output) {
 pub(super) fn missed() {
     *held(&EARLIER) = None;
     streamline::missed();
+    super::frames::missed();
     observed(Output::NONE);
 }
 

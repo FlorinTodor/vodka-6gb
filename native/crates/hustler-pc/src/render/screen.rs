@@ -457,6 +457,8 @@ impl State {
             }
             break n;
         };
+        // A later F10 edit cannot revoke this frame's loan to the proxy.
+        let tagged_field = warped.field.is_some();
         if dlss != 0 {
             sample = framegen::present(number, dlss, inputs, bare.map(|(t, _)| t), warped.field, size, BUFFERS);
         }
@@ -467,7 +469,7 @@ impl State {
         let done = chain.present(number);
         // A tagged field can be consumed by the proxy during Present, after
         // the drawing list's signal. Retire that flight behind both uses.
-        let retired = if self.air.all[n].warp.is_some() && framegen::on() {
+        let retired = if tagged_field {
             self.air.n += 1;
             self.air.all[n].until = self.air.n;
             // SAFETY: the same queue, monotonically increasing Air fence.
@@ -501,7 +503,7 @@ impl State {
         // A failed FSR dispatch or missing inputs break the sample window.
         // A primed context is accepted even when it only showed the base frame.
         let accepted = fsr && self.fsr.accepted();
-        let (each, source) = displayed(counts, generator, accepted, intel.is_some(), shown);
+        let (each, source) = displayed(counts, generator, accepted, intel.map(|g| g.accepted), shown);
         framegen::observed(framegen::Output::completed(source, dlss, accepted, intel, each));
         frames::shown(each, source);
         Ok(())
@@ -510,13 +512,13 @@ impl State {
 
 /// A failed Off leaves DLSS in control of this present, even if the
 /// requested generator has already changed. Never estimate the frame count.
-fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, intel: bool, shown: u32) -> (u32, Option<Generator>) {
+fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, intel: Option<u32>, shown: u32) -> (u32, Option<Generator>) {
     if let Some((applied, count)) = dlss && applied != 0 {
         return (count.max(1), Some(Generator::Dlss(applied)));
     }
     let source = match wanted {
         Some(Generator::Fsr) if fsr => wanted,
-        Some(Generator::Xess(_)) if intel => wanted,
+        Some(Generator::Xess(_)) => intel.filter(|&rate| rate > 1).map(|rate| Generator::Xess(rate - 1)),
         _ => None,
     };
     // The real picture counts for frame pacing. Preserve a missing driver
@@ -527,14 +529,17 @@ fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, int
 #[test]
 fn the_generator_that_actually_presented_wins_when_off_is_refused() {
     use Generator::*;
-    assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, false, 1), (4, Some(Dlss(3))));
-    assert_eq!(displayed(Some((3, 0)), None, false, false, 1), (1, Some(Dlss(3))));
-    assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, false, 2), (2, Some(Fsr)));
-    assert_eq!(displayed(None, Some(Fsr), false, false, 1), (1, None));
-    assert_eq!(displayed(None, Some(Fsr), true, false, 1), (1, Some(Fsr)));
-    assert_eq!(displayed(None, Some(Xess(3)), false, true, 0), (1, Some(Xess(3))));
-    assert_eq!(displayed(None, Some(Xess(3)), false, true, 3), (3, Some(Xess(3))));
-    assert_eq!(displayed(Some((0, 0)), None, false, false, 1), (1, None));
+    assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, None, 1), (4, Some(Dlss(3))));
+    assert_eq!(displayed(Some((3, 0)), None, false, None, 1), (1, Some(Dlss(3))));
+    assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, None, 2), (2, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Fsr), false, None, 1), (1, None));
+    assert_eq!(displayed(None, Some(Fsr), true, None, 1), (1, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(4), 0), (1, Some(Xess(3))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(4), 3), (3, Some(Xess(3))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(2), 1), (1, Some(Xess(1))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(0), 1), (1, None));
+    assert_eq!(displayed(None, Some(Xess(3)), false, None, 1), (1, None));
+    assert_eq!(displayed(Some((0, 0)), None, false, None, 1), (1, None));
 }
 
 impl Drop for State {

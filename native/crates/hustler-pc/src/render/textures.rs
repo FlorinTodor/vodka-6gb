@@ -149,6 +149,9 @@ pub(crate) struct Tex {
     pub(crate) twins: [Option<ID3D12Resource>; 2],
     /// Memory of the card behind all of that.
     pub(crate) bytes: u64,
+    // VODKA Continued, 2026-12-28. A retired texture still occupies memory
+    // while a presentation or command list owns its last reference.
+    _local: super::card::local::Allocation,
     pub(crate) in_place: Option<InPlace>,
     /// How the title lays it out in its memory (`D3D12_TEXTURE_LAYOUT`, its own numbers and all).
     pub(crate) laid: u32,
@@ -444,6 +447,7 @@ pub(crate) struct Textures {
 
 #[derive(Default)]
 pub(crate) struct Counts {
+    pub(super) local: super::card::local::Counter,
     pub(crate) made: AtomicU64,
     pub(crate) again: AtomicU64,
     pub(crate) failed: AtomicU64,
@@ -608,7 +612,10 @@ impl Textures {
                 let _ = unsafe { r.SetName(&name) };
             }
         }
-        Ok(Tex { resource, id, title: Shape { mips, ..title }, format: used, casts, flags, planes, twins, bytes: all, in_place: None, laid: 0 })
+        Ok(Tex {
+            resource, id, title: Shape { mips, ..title }, format: used, casts, flags, planes, twins,
+            bytes: all, _local: self.counts.local.allocate(all), in_place: None, laid: 0,
+        })
     }
 
     /// Whether the title's processor reads the texture in place, and where: the title lays those out in plain rows (which begin on 256 bytes, as a

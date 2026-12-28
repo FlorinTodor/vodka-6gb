@@ -36,11 +36,20 @@ pub(crate) struct Uploads {
     device: ID3D12Device,
     chunks: Mutex<Chunks>,
     frame: AtomicU64,
+    // VODKA Continued, 2026-12-28. Count the payload copied out of the
+    // game's memory. Pitch padding and unrelated GPU blits are excluded.
+    copied: AtomicU64,
+}
+
+impl Renderer {
+    pub(crate) fn staged_bytes(&self) -> u64 {
+        self.uploads.copied.load(Relaxed)
+    }
 }
 
 impl Uploads {
     pub(super) fn new(device: &ID3D12Device) -> Uploads {
-        Uploads { device: device.clone(), chunks: Mutex::default(), frame: AtomicU64::new(0) }
+        Uploads { device: device.clone(), chunks: Mutex::default(), frame: AtomicU64::new(0), copied: AtomicU64::new(0) }
     }
 
     /// Room for bytes of one list: the buffer and the place in it.
@@ -515,6 +524,7 @@ impl Recorder {
             let r = self.shared();
             let (m, mut at) = r.uploads.take(len, 16)?;
             std::ptr::copy_nonoverlapping(get::<*const u8>(from + end::OBJECT), (m.cpu + at as usize) as *mut u8, len as usize);
+            r.uploads.copied.fetch_add(len, Relaxed);
             self.reach("an update", address, len);
             let list = self.list();
             self.tracker.emit(&list);
@@ -552,6 +562,7 @@ impl Recorder {
             for i in 0..u64::from(rows) * u64::from(layers) {
                 std::ptr::copy_nonoverlapping((source + (i * row) as usize) as *const u8, (m.cpu + (at + i * pitch) as usize) as *mut u8, row as usize);
             }
+            r.uploads.copied.fetch_add(row * u64::from(rows) * u64::from(layers), Relaxed);
             let rows = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                 Offset: at,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {

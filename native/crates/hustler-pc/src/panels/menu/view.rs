@@ -250,9 +250,7 @@ impl Menu {
         }
         v.sampled = Some(now);
         let fps = settings_fps(&mut v.fps_sample, now, crate::render::frames::now());
-        let memory = crate::render::card::hud_memory().map(|[used, target, budget]| Vram {
-            used, target: Some(target), budget, ..Vram::default()
-        });
+        let memory = crate::panels::load::vram();
         let stats = (fps, memory);
         let look = hustler_input::pad_look_playstation();
         let changed = std::mem::replace(&mut v.playstation, look) != look;

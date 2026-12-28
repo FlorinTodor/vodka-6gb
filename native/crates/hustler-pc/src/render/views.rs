@@ -425,7 +425,8 @@ pub(crate) struct Counts {
     no_room: AtomicU64,
     /// Constants copied to where programs can name them, their bytes, and of those looked at again the ones that had changed.
     copied: AtomicU64,
-    copied_bytes: AtomicU64,
+    // VODKA Continued, 2026-12-28. F9 samples successful constant copies.
+    pub(super) copied_bytes: AtomicU64,
     changed: AtomicU64,
 }
 

@@ -50,6 +50,9 @@ struct Rooms {
 struct Shard {
     copies: Mutex<Map<(u64, u32), Copy>>,
     asked: AtomicU64,
+    // VODKA Continued, 2026-12-28. Actual copies and refreshes only.
+    // Follow the existing sharding instead of making every miss share a counter.
+    copied: AtomicU64,
 }
 
 impl Shard {
@@ -94,6 +97,10 @@ fn room(size: u32) -> u32 {
 }
 
 impl Kept {
+    pub(super) fn copied_bytes(&self) -> u64 {
+        self.shards.iter().fold(0u64, |sum, s| sum.wrapping_add(s.copied.load(Relaxed)))
+    }
+
     pub(crate) fn new(space: Arc<Space>) -> Kept {
         let n = || AtomicU64::new(0);
         Kept {
@@ -138,7 +145,10 @@ impl Kept {
         // (Asked before the bytes are read: what is written meanwhile makes the copy one to be made again.)
         let stamp = self.space.stamp(address, u64::from(size))?;
         let now = self.frame.load(Relaxed);
-        let mut shard = self.shards[self.shard(address)].request();
+        let owner = &self.shards[self.shard(address)];
+        let mut shard = owner.request();
+        // The shard lock serializes writers, as for the request count.
+        let copied = || owner.copied.store(owner.copied.load(Relaxed).wrapping_add(u64::from(size)), Relaxed);
         if let Some(c) = shard.get_mut(&(address, size)) {
             c.used = now;
             if c.stamp != stamp {
@@ -148,6 +158,7 @@ impl Kept {
                     return None;
                 }
                 c.stamp = stamp;
+                copied();
                 self.again.fetch_add(1, Relaxed);
             }
             return Some((c.at.va, c.at.short));
@@ -160,6 +171,7 @@ impl Kept {
             return None;
         }
         shard.insert((address, size), Copy { at, room, stamp, used: now });
+        copied();
         self.made.fetch_add(1, Relaxed);
         Some((at.va, at.short))
     }
@@ -299,10 +311,12 @@ mod tests {
         }
         assert_eq!(kept.numbers(), (1, 0, 0));
         assert_eq!(requests(&kept.shards), 4);
+        assert_eq!(kept.copied_bytes(), 192);
         // Written in the second piece alone: the copy is made again, in its place. Another length is another copy.
         write(address + 188, 6, 1);
         assert_eq!((get(192), words(first.0), kept.numbers()), (Some(first), (5, 6), (1, 1, 0)));
         assert!(get(64).is_some_and(|c| c.0 != first.0) && kept.numbers() == (2, 1, 0));
+        assert_eq!(kept.copied_bytes(), 192 * 2 + 64);
         // What changes behind the engine's back is found by looking, and put right.
         // SAFETY: mapped memory of the card's.
         unsafe { space.pointer(address).unwrap().cast::<u32>().write_unaligned(9) };

@@ -478,6 +478,16 @@ pub(super) struct Upload {
     chunk: Arc<Chunk>,
     parts: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
     bytes: u64,
+    // Title data for F9. The staging reservation above includes alignment
+    // and failed pieces and must still be used for queue limits.
+    payload: u64,
+}
+
+fn accepted(laid: bool, part: Option<u32>, r: &Rows) -> Option<(u32, u64)> {
+    if !laid {
+        return None;
+    }
+    Some((part?, u64::from(r.row) * u64::from(r.rows) * u64::from(r.depth)))
 }
 
 /// A texture to be filled, for a handle that shows it when it is.
@@ -513,9 +523,12 @@ pub(super) struct Counts {
     making: AtomicU64,
     failed: AtomicU32,
     alive: AtomicU64,
-    alive_bytes: AtomicU64,
+    // VODKA Continued, 2026-12-28. The HUD samples only live streamed
+    // allocations. Spare heap capacity remains in the unclassified share.
+    pub(super) alive_bytes: AtomicU64,
     lists: AtomicU64,
     uploaded: AtomicU64,
+    pub(super) payload: AtomicU64,
     parts: AtomicU64,
     parts_kept: AtomicU64,
     /// Times somebody had to wait for room to lay rows out in.
@@ -862,13 +875,15 @@ impl Card {
         let memory = unsafe { std::slice::from_raw_parts_mut((chunk.cpu + at as usize) as *mut u8, bytes as usize) };
         let laid = read.lay(pieces, &rows, memory);
         let (mut parts, mut done) = (Vec::with_capacity(pieces.len()), Vec::with_capacity(pieces.len()));
+        let mut payload = 0;
         for ((&(level, slice), (from, r)), ok) in pieces.iter().zip(&rows).zip(laid) {
-            if ok && let Some(part) = to.part(level, slice) {
+            if let Some((part, size)) = accepted(ok, to.part(level, slice), r) {
+                payload += size;
                 parts.push((part, r.footprint(to.desc.Format, at + from)));
                 done.push((level, slice));
             }
         }
-        Some((Upload { chunk, parts, bytes }, done))
+        Some((Upload { chunk, parts, bytes, payload }, done))
     }
 
     /// Rows of nothing, for pieces whose bytes never came.
@@ -878,7 +893,8 @@ impl Card {
         // SAFETY: as in `lay`.
         unsafe { std::ptr::write_bytes((chunk.cpu + at as usize) as *mut u8, 0, most as usize) };
         let part = |&(level, slice): &(u32, u32)| Some((to.part(level, slice)?, Rows::of(layout, level, PITCH).footprint(to.desc.Format, at)));
-        Some(Upload { chunk, parts: pieces.iter().filter_map(part).collect(), bytes: most })
+        // Zero-fill supplies no bytes from the title.
+        Some(Upload { chunk, parts: pieces.iter().filter_map(part).collect(), bytes: most, payload: 0 })
     }
 
     /// The parts of two textures of one file that hold the same level of the same slice.
@@ -1068,8 +1084,9 @@ struct Flight {
 type Recorded = (ID3D12CommandAllocator, ID3D12GraphicsCommandList7);
 
 /// Records the copies of some jobs; `held`: what lists that name it need to live.
-fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut Vec<Arc<Made>>) {
+fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut Vec<Arc<Made>>) -> u64 {
     let c = &card.counts;
+    let mut payload = 0;
     for job in jobs {
         // (What takes levels over from one that has nothing in it comes to nothing as well.)
         let hollow = job.kept.as_ref().is_some_and(|(old, _)| !old.is_filled());
@@ -1106,10 +1123,12 @@ fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut
                 }
                 c.parts.fetch_add(u.parts.len() as u64, Relaxed);
                 c.uploaded.fetch_add(u.bytes, Relaxed);
+                payload += u.payload;
             }
         }
         held.push(into);
     }
+    payload
 }
 
 impl Job {
@@ -1144,8 +1163,12 @@ impl Worker {
             }
             // (What cannot be sent is over as well: its handle must not wait for it.)
             let mut held = Vec::new();
-            match self.record(card, |list| fill(card, list, &jobs, &mut held)) {
-                Ok((value, recorded)) => self.flights.push_back(Flight { value, jobs, moves: Vec::new(), recorded, _held: held }),
+            let mut payload = 0;
+            match self.record(card, |list| payload = fill(card, list, &jobs, &mut held)) {
+                Ok((value, recorded)) => {
+                    card.counts.payload.fetch_add(payload, Relaxed);
+                    self.flights.push_back(Flight { value, jobs, moves: Vec::new(), recorded, _held: held });
+                }
                 Err(why) => {
                     card.failed(&why);
                     self.land(card, u64::MAX, done);
@@ -1339,6 +1362,19 @@ mod tests {
     use super::super::files_tiles::tests::{described, painted};
     use super::super::testgpu::Gpu;
     use super::*;
+
+    #[test]
+    fn upload_payload_excludes_gaps_failed_rows_and_missing_destinations() {
+        let image = tiles::layout(&described(3, 1, 1, 2, 1, 28)).unwrap();
+        let r = Rows::of(&image, 0, PITCH);
+        assert_eq!(r.bytes().next_multiple_of(PLACEMENT) + r.bytes(), 768);
+        let parts = [(true, Some(0)), (true, Some(1)), (false, Some(2)), (true, None)];
+        let kept: Vec<_> = parts.into_iter().filter_map(|(laid, part)| accepted(laid, part, &r)).collect();
+        assert_eq!(kept, [(0, 4), (1, 4)]);
+        let volume = tiles::layout(&described(4, 64, 64, 32, 7, 28)).unwrap();
+        let small = Rows::of(&volume, 2, PITCH);
+        assert_eq!(accepted(true, Some(2), &small), Some((2, 16 * 16 * 8 * 4)));
+    }
 
     #[test]
     fn stretches_are_dealt_out_the_shortest_first_and_join_again() {

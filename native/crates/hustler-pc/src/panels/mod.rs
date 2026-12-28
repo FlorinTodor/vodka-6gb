@@ -880,6 +880,8 @@ impl Panels {
             if all {
                 numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
+            } else {
+                load.compact();
             }
             self.painted[1] = {
                 let mut view = numbers.view(all, None);
@@ -1117,7 +1119,7 @@ mod tests {
         panels.style.scale = 2.5;
         let mut stats = Figures::of_frames(&[20.0; 720]);
         stats.card = Some(96.0);
-        stats.card_memory = Some([7 << 30, 8 << 30, 10 << 30]);
+        stats.card_memory = Some(figures::vram([7 << 30, 8 << 30, 10 << 30], None));
         stats.memory = Some([2 << 30, 5 << 30, 16 << 30]);
         stats.processor = Some([21.5, 35.0]);
         stats.thread = Some(86.0);

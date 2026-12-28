@@ -693,6 +693,16 @@ fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
 }
 
 impl Files {
+    // VODKA Continued, 2026-12-28. Counters only. Do not contend with
+    // texture creation, eviction or the file worker for a panel refresh.
+    pub(super) fn local_bytes(&self) -> u64 {
+        self.card.counts.alive_bytes.load(Relaxed)
+    }
+
+    pub(super) fn uploaded_bytes(&self) -> u64 {
+        self.card.counts.payload.load(Relaxed)
+    }
+
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
         Ok(Arc::new(Files {
             card: Card::new(device)?,

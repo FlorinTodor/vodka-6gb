@@ -753,6 +753,11 @@ impl Rays {
         text
     }
 
+    /// VODKA Continued, 2026-12-28. Physical backing of both ray tracing fields for the HUD.
+    pub(super) fn local_bytes(&self) -> u64 {
+        self.structures.allocated() + self.pool.allocated()
+    }
+
     /// The counters in one line.
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;

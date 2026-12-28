@@ -27,6 +27,10 @@ use crate::d3d::err;
 
 include!("capabilities.rs");
 
+// VODKA Continued, 2026-12-28. Sample the renderer's local pools on the panels worker.
+pub(super) mod local;
+pub(crate) use super::hooks::{copied_bytes, hud_pools};
+
 /// The card's device and the queue for graphics, once [`make`] has made them, and the bytes of memory it has.
 pub(super) struct Card {
     pub(super) device: ID3D12Device,

@@ -121,6 +121,33 @@ pub(crate) fn hud_counts() -> [u64; 3] {
     STATE.get().map_or([0; 3], |s| s.r.programs.pipelines.panel_counts())
 }
 
+/// Bytes prepared for the card since startup. Distinct paths for backing,
+/// staging, persistent descriptors, cached constants, list-local constants
+/// and streamed textures. The worker takes differences once per second.
+pub(crate) fn copied_bytes() -> Option<u64> {
+    let r = &STATE.get()?.r;
+    Some([
+        r.space.copied_bytes(),
+        r.staged_bytes(),
+        r.views.counts.copied_bytes.load(Relaxed),
+        r.kept.copied_bytes(),
+        r.counts.beside_bytes.load(Relaxed),
+        r.views.files.uploaded_bytes(),
+    ].into_iter().fold(0u64, u64::wrapping_add))
+}
+
+/// VODKA Continued, 2026-12-28. Physical local allocations without taking any renderer locks.
+pub(crate) fn hud_pools() -> Option<[(&'static str, u64); 5]> {
+    let r = &STATE.get()?.r;
+    Some([
+        ("Streamed", r.views.files.local_bytes()),
+        ("Textures", r.textures.counts.local.bytes()),
+        ("Buffers", r.space.counts.buffers.bytes()),
+        ("Bindings", r.space.counts.bindings.bytes()),
+        ("Ray tracing", r.rays.local_bytes()),
+    ])
+}
+
 pub(super) fn pictures_given_up() -> u64 {
     STATE.get().map_or(0, |s| s.r.textures.given_up())
 }

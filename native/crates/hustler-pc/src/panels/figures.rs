@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use skuzadev's grouped VRAM and transfer readings (47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-28. Show F9 with the normal renderer's own panel (larp-overlay), and name this renderer on it.
 // VODKA Continued, 2026-12-27. Label the effective VRAM budget on F9.
@@ -20,7 +21,8 @@ pub(super) struct Figures {
     pub(super) sizes: Option<([u32; 2], [u32; 2])>,
     /// How busy the graphics card is (percent), and its memory: what the game has of it, and what it may have.
     pub(super) card: Option<f32>,
-    pub(super) card_memory: Option<[u64; 3]>,
+    pub(super) card_memory: Option<Vram>,
+    pub(super) copied_mb: Option<f32>,
     /// The PC's memory the card uses as well: what the game has of it, and what it may have.
     pub(super) shared: Option<[u64; 2]>,
     /// How busy the processor is: with the game, with everything. And the game's busiest thread, of one processor.
@@ -31,6 +33,15 @@ pub(super) struct Figures {
     /// Successful pipelines since launch, work in progress and work still queued.
     pub(super) pipelines: [u64; 3],
     pub(super) warp: Option<(String, bool)>,
+}
+
+pub(super) fn vram([used, target, budget]: [u64; 3], local: Option<[(&'static str, u64); 5]>) -> Vram {
+    let pools = local.map_or_else(Vec::new, |mut parts| {
+        parts.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+        let total = parts.iter().fold(0u64, |sum, &(_, bytes)| sum.saturating_add(bytes));
+        larp_overlay::perf::group_pools(used.max(total), parts)
+    });
+    Vram { used, target: Some(target), budget, pools }
 }
 
 /// The graph is of the last twelve seconds, and of no more frames than this. (Both as in the normal renderer.)
@@ -95,13 +106,13 @@ impl Figures {
                 let [ram, _, ram_total] = self.memory.unwrap_or_default();
                 Box::new(Full {
                     gpu_percent: self.card,
-                    copied_mb: None,
+                    copied_mb: self.copied_mb,
                     cpu: self.processor.map(|[own, pc]| Cpu { own, pc, busiest_thread: self.thread }),
                     ram,
                     ram_total,
-                    ram_free: self.memory.map(|m| m[1]),
+                    ram_free: self.memory.filter(|m| m[2] != 0).map(|m| m[1]),
                     generated_fps,
-                    vram: self.card_memory.map(|[used, target, budget]| Vram { used, target: Some(target), budget, ..Vram::default() }),
+                    vram: self.card_memory,
                     shared: self.shared.filter(|&[used, _]| used >= SHARED_FROM).map(|[used, budget]| (used, budget)),
                     frame_warp: self.warp.map(|(text, problem)| FrameWarp::Note { text, problem }),
                     pipelines: Pipelines { ready: self.pipelines[0], making: self.pipelines[1], queued: self.pipelines[2] },
@@ -180,6 +191,31 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_system_total_keeps_the_game_reading_without_reporting_zero_free() {
+        let f = Figures { memory: Some([123, 0, 0]), ..Default::default() };
+        let full = f.view(true, None).full.unwrap();
+        assert_eq!((full.ram, full.ram_total, full.ram_free), (123, 0, None));
+    }
+
+    #[test]
+    fn local_pools_are_sorted_and_only_unclassified_bytes_become_other() {
+        const GB: u64 = 1 << 30;
+        let parts = [("Streamed", GB), ("Textures", 3 * GB), ("Buffers", 2 * GB), ("Bindings", 10), ("Ray tracing", 0)];
+        for used in [5 * GB, 8 * GB] {
+            let v = vram([used, 7 * GB, 9 * GB], Some(parts));
+            assert_eq!(v.used, used);
+            let names: Vec<_> = v.pools.iter().map(|p| p.name.as_str()).collect();
+            if used == 8 * GB {
+                assert_eq!(names, ["Textures", "Buffers", "Other", "Streamed"]);
+            } else {
+                assert_eq!(names, ["Textures", "Buffers", "Streamed", "Other"]);
+            }
+            assert_eq!(v.pools.iter().map(|p| p.bytes).sum::<u64>(), used.max(6 * GB + 10));
+        }
+        assert!(vram([GB, 7 * GB, 9 * GB], None).pools.is_empty());
+    }
+
+    #[test]
     fn it_feeds_the_normal_panel_with_native_readings() {
         let mut f = Figures::of_frames(&[20.0; 100]);
         f.sizes = Some(([2560, 1440], [3840, 2160]));
@@ -188,7 +224,8 @@ mod tests {
         assert!(small.full.is_none() && small.frame_generation.is_none() && small.lows.is_some());
         assert!(small.version.starts_with(|c: char| c.is_ascii_digit()) && small.version.contains('.'), "{}", small.version);
         f.shown = Some((3.0, "FSR"));
-        f.card_memory = Some([11 << 30, 10 << 30, 12 << 30]);
+        f.card_memory = Some(vram([11 << 30, 10 << 30, 12 << 30], None));
+        f.copied_mb = Some(12.5);
         f.processor = Some([41.6, 55.0]);
         f.thread = Some(88.0);
         f.memory = Some([13 << 30, 6 << 30, 32 << 30]);
@@ -201,6 +238,7 @@ mod tests {
         assert_eq!((full.ram, full.ram_total, full.shared), (13 << 30, 32 << 30, None), "a little shared memory is no news");
         assert_eq!(full.ram_free, Some(6 << 30));
         assert_eq!(full.generated_fps, Some(100.0));
+        assert_eq!(full.copied_mb, Some(12.5));
         let vram = full.vram.as_ref().unwrap();
         assert_eq!((vram.used, vram.target, vram.budget), (11 << 30, Some(10 << 30), 12 << 30));
         assert_eq!(full.cpu, Some(Cpu { own: 41.6, pc: 55.0, busiest_thread: Some(88.0) }));

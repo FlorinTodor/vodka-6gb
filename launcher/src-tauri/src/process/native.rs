@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor the saved Skip intro videos choice on hosted play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 //! The native renderer (`native/` in the repository): another program that draws
@@ -129,6 +130,9 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
     if kind == Kind::Play && launch.prepare_mode == "full" && !launch.lazy_pipelines {
         child.arg("--warmup-learned");
     }
+    if kind == Kind::Play && !launch.skip_intro {
+        child.args(["--intro", "show"]);
+    }
     child
 }
 
@@ -180,6 +184,24 @@ mod tests {
             assert_eq!(has("LARP_STREAM_BUDGET_MB"), "4096");
             assert_eq!(Path::new(&has("LARP_DATA_DIR")), config.paths.data_dir);
             assert_eq!(Path::new(&has("VODKA_NATIVE_ROOT")), config.paths.cache_dir.join("native"));
+        }
+    }
+
+    #[test]
+    fn intro_opt_out_only_reaches_hosted_play() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        let exe = root.join(FOLDER).join(EXE);
+        for skip in [true, false] {
+            config.launch.skip_intro = skip;
+            for kind in [Kind::Play, Kind::Shaders] {
+                let normal = prepare_command(&config, &root, kind).unwrap();
+                let child = command_for(&exe, &normal, &config, &root, kind, false);
+                let mut args = child.get_args();
+                let intro = args.find(|a| *a == "--intro").and_then(|_| args.next());
+                assert_eq!(intro, (!skip && kind == Kind::Play).then_some(std::ffi::OsStr::new("show")));
+            }
         }
     }
 

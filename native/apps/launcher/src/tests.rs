@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check the initial intro switch independently of validation and restart.
 // VODKA Continued, 2026-12-28. Check active and legacy Rain Fix defaults on both launch paths.
 // VODKA Continued, 2026-12-28. Check driver cache overrides in play and preparation.
 // VODKA Continued, 2026-12-28. Check raw reflections in the standalone NVIDIA launch environment.
@@ -1055,6 +1056,47 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
             );
         }
     }
+}
+
+#[test]
+fn intro_videos_follow_the_active_profile_and_explicit_options_win() {
+    let dir = Folder::new("intro");
+    let path = dir.0.join("profile.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let skips = |cmd: Command| cmd.get_args().eq([OsStr::new("-skipToIIS")]);
+    for action in ["plan", "play"] {
+        let runtime = |args: &[&str]| dir.session(action, args).unwrap().runtime(&dir.0, false);
+        assert!(skips(runtime(&[])));
+        assert!(skips(runtime(&["--intro", "skip"])));
+        assert_eq!(runtime(&["--hosted", "--intro", "show"]).get_args().count(), 0);
+        for text in [
+            r#"{"launch":{},"profiles":{"inactive":{"launch":{"skipIntro":false}}}}"#,
+            r#"{"launch":{"skipIntro":true}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(skips(runtime(&config)));
+            assert_eq!(runtime(&[config[0], config[1], "--intro", "show"]).get_args().count(), 0);
+        }
+        let text = r#"{"launch":{"skipIntro":false}}"#;
+        fs::write(&path, text).unwrap();
+        let session = dir.session(action, &config).unwrap();
+        assert_eq!(session.runtime(&dir.0, false).get_args().count(), 0);
+        assert!(skips(session.runtime(&dir.0, true)));
+        assert_eq!(session.configured(&dir.0, false).get_args().count(), 0);
+        for args in [
+            [config[0], config[1], "--intro", "skip"],
+            ["--intro", "skip", config[0], config[1]],
+        ] {
+            assert!(skips(runtime(&args)));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::write(&path, r#"{"launch":{"skipIntro":"false"}}"#).unwrap();
+        assert!(dir.session(action, &config).is_err());
+        for bad in [&["--intro"][..], &["--intro", "no"], &["--intro", "skip", "--intro", "show"]] {
+            assert!(dir.session(action, bad).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &["--intro", "show"]).is_err());
 }
 
 #[test]

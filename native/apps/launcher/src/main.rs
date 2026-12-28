@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match the launcher's intro movie choice on the initial play command.
 // VODKA Continued, 2026-12-28. Follow skuzadev's Rain Fix profile migration (def5a82c) without editing the file.
 // VODKA Continued, 2026-12-28. Keep driver cache controls on play regardless of the installed upscalers.
 // VODKA Continued, 2026-12-28. Honor the raw reflection override on standalone NVIDIA play.
@@ -46,7 +47,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -166,6 +167,7 @@ struct Session {
     hide_pipeline_banner: bool,
     rain_fix: Option<bool>,
     weather_fix: bool,
+    skip_intro: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_gb: u64,
@@ -194,6 +196,7 @@ struct Launch {
     hide_pipeline_banner: bool,
     rain_fix: bool,
     weather_fix: bool,
+    skip_intro: bool,
     dlss_preset: Option<String>,
     rr_preset: Option<String>,
     #[serde(flatten)]
@@ -211,6 +214,7 @@ impl Default for Launch {
             gpu_crash_diagnostics: false,
             rain_fix: true,
             weather_fix: false,
+            skip_intro: true,
             dlss_preset: None,
             rr_preset: None,
             pad_output: PadOutput::default(),
@@ -578,6 +582,7 @@ impl Session {
         let mut controller_only = None;
         let mut dred = None;
         let mut hide_pipeline_banner = None;
+        let mut skip_intro = None;
         let mut card_budget = None;
         let mut stream_budget = None;
         let mut dstorage_gb = None;
@@ -613,6 +618,13 @@ impl Session {
                 }
                 "--stream-budget" if stream_budget.is_none() && action != Action::Prepare => {
                     stream_budget = Some(number(args.next(), BUDGET_ERROR)?);
+                }
+                "--intro" if skip_intro.is_none() && action != Action::Prepare => {
+                    skip_intro = Some(match args.next() {
+                        Some("show") => false,
+                        Some("skip") => true,
+                        _ => return Err(USAGE.into()),
+                    });
                 }
                 "--shader-progress"
                     if hide_pipeline_banner.is_none() && action != Action::Prepare =>
@@ -794,6 +806,7 @@ impl Session {
             hide_pipeline_banner: hide_pipeline_banner.unwrap_or(saved.hide_pipeline_banner),
             rain_fix,
             weather_fix: saved.weather_fix,
+            skip_intro: skip_intro.unwrap_or(saved.skip_intro),
             card_budget,
             stream_budget,
             dstorage_gb,
@@ -888,7 +901,9 @@ impl Session {
 
     fn runtime(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = self.configured(dir, check);
-        cmd.arg("-skipToIIS");
+        if check || self.skip_intro {
+            cmd.arg("-skipToIIS");
+        }
         cmd
     }
 

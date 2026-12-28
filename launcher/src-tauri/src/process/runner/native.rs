@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Honor Skip intro videos on separate Native play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Rain Fix defaults and overrides (6cbc42c8, def5a82c).
 // VODKA Continued, 2026-12-28. Pass the active profile's driver cache controls to Play native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
@@ -137,6 +138,9 @@ fn play_command(
     }
     if launch.gpu_crash_diagnostics {
         cmd.args(["--dred", "full"]);
+    }
+    if !launch.skip_intro {
+        cmd.args(["--intro", "show"]);
     }
     let paths = &config.paths;
     let bindings =
@@ -937,6 +941,23 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn separate_play_can_show_the_intro_videos() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for skip in [true, false] {
+            saved.launch.skip_intro = skip;
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            let mut args = cmd.get_args();
+            let intro = args.find(|a| *a == "--intro").and_then(|_| args.next());
+            assert_eq!(intro, (!skip).then_some(std::ffi::OsStr::new("show")));
+        }
     }
 
     #[test]

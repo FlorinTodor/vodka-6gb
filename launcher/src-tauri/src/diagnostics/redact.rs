@@ -18,7 +18,15 @@ static PROFILE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static PRIVATE_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:wineprefix|wine|protonpath|pressure_vessel_filesystems_rw|xdg_[a-z_]+|larp_linux_data|larp_linux_cache|steam_compat_install_path|authorization|cookie|password|passwd|(?:access[_-]?)?token|secret|api[_-]?key|username|hostname|computername|machine[_-]?name|user|userprofile)\s*[:=]|(?:^|\s)host\s*[:=]|\bbearer\s+").unwrap()
+    // Accept quoted keys in structured logs. Keep the stricter boundary on
+    // host so a Rust module path ending in ::host: stays useful.
+    Regex::new(concat!(
+        r"(?i)(?:\b(?:wineprefix|wine|protonpath|pressure_vessel_filesystems_rw|xdg_[a-z_]+|",
+        r"larp_linux_data|larp_linux_cache|steam_compat_install_path|authorization|cookie|",
+        r"password|passwd|(?:access[_-]?)?token|secret|api[_-]?key|username|hostname|",
+        r#"computername|machine[_-]?name|user|userprofile)|(?:^|[\s"'])host)["']?\s*[:=]|\bbearer\s+"#,
+    ))
+    .unwrap()
 });
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[\w.+%-]+@[\w.-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
@@ -285,6 +293,22 @@ mod tests {
             "info std::thread::Builder video::decoder::ffmpeg",
             "0xC0000005 amdxc64.dll+0x1234",
         ] {
+            assert_eq!(s.line(line), line);
+        }
+    }
+
+    #[test]
+    fn quoted_private_fields_are_scrubbed_like_plain_assignments() {
+        let s = scrubber();
+        for line in [
+            r#"{"access_token":"sample"}"#,
+            r#"context={"Host" : "sample"}"#,
+            r#"'username' = 'sample'"#,
+            r#""API-Key": "sample""#,
+        ] {
+            assert_eq!(s.line(line), "<PRIVATE>");
+        }
+        for line in [r#"{"token_count":2}"#, "larp_gpu::host: device lost"] {
             assert_eq!(s.line(line), line);
         }
     }

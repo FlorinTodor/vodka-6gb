@@ -3364,6 +3364,24 @@ fn user_zero_wanted(stage: HwStage) -> bool {
     user_zero_for(host_nvidia(), stage)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: whether the rows of promoted constant views
+    /// add the host's zero ([`root_cbv_zero_wanted`]), whatever the stage.
+    pub(super) static TEST_ROOT_CBV_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a program of `stage` adds the host's zero to the rows of its
+/// promoted constant views (`b128` and up, space 1) too: the pixel programs of
+/// those that add it to their user-data rows ([`user_zero_wanted`]).
+fn root_cbv_zero_wanted(stage: HwStage) -> bool {
+    #[cfg(test)]
+    if let Some(wanted) = TEST_ROOT_CBV_ZERO.get() {
+        return wanted;
+    }
+    stage == HwStage::Ps && user_zero_wanted(stage)
+}
+
 /// [`user_zero_wanted`] on a host that is NVIDIA's (`nvidia`) or not.
 fn user_zero_for(nvidia: bool, stage: HwStage) -> bool {
     nvidia && stage != HwStage::Cs
@@ -5975,6 +5993,18 @@ impl<'a> Lower<'a> {
         self.user_at(index)
     }
 
+    /// The dword the host sets to 0 (`USER_ZERO`), loaded in the entry block.
+    fn user_zero(&mut self) -> V {
+        if let Some(zero) = self.user_zero {
+            return zero;
+        }
+        self.user_zero_loading = true;
+        let zero = self.host_word(RootType::Other(super::shader::USER_ZERO), 0, 0);
+        self.user_zero_loading = false;
+        self.user_zero = Some(zero);
+        zero
+    }
+
     /// User-data dword `index`, loaded in the entry block.
     fn user_at(&mut self, index: u32) -> V {
         self.s.user_data = self.s.user_data.max(index + 1);
@@ -5992,16 +6022,7 @@ impl<'a> Lower<'a> {
         let row = if self.user_zero_loading || !user_zero_wanted(self.x.native.stage) {
             row
         } else {
-            let zero = match self.user_zero {
-                Some(z) => z,
-                None => {
-                    self.user_zero_loading = true;
-                    let z = self.host_word(RootType::Other(super::shader::USER_ZERO), 0, 0);
-                    self.user_zero_loading = false;
-                    self.user_zero = Some(z);
-                    z
-                }
-            };
+            let zero = self.user_zero();
             self.s.m.bin(entry, Bin::Add, row, zero)
         };
         let r = self.s.op(
@@ -10851,8 +10872,14 @@ impl<'a> Lower<'a> {
         // A promoted static table constant view: native root CBV
         // (`b<b_reg>` in `ROOT_CBV_SPACE`, `cbufferLoadLegacy` -> hardware constant cache).
         // Otherwise a table's constant view reads through `SLOT_TABLES` (`t252`) + `heap_view_slot`.
+        // The host's zero, for a row the code names in a promoted view
+        // (`USER_ZERO` says why).
+        let mut zero = None;
         let h = if let Some(b_reg) = self.promoted_cbv_reg(src) {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+            if constant.is_some() && root_cbv_zero_wanted(self.x.native.stage) {
+                zero = Some(self.user_zero());
+            }
             self.s.root_cbv_handle(b_reg)
         } else if let Some((h, at)) = self.table_constants(src)? {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
@@ -10892,7 +10919,10 @@ impl<'a> Lower<'a> {
                     let row = match rows.get(&(byte >> 4)) {
                         Some(&r) => r,
                         None => {
-                            let ri = self.s.m.i32(byte >> 4);
+                            let mut ri = self.s.m.i32(byte >> 4);
+                            if let Some(zero) = zero {
+                                ri = self.s.m.bin(c, Bin::Add, ri, zero);
+                            }
                             let r = self.s.op(
                                 c,
                                 "cbufferLoadLegacy.i32",
@@ -21044,6 +21074,17 @@ mod user_zero_tests {
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
     }
+
+    #[test]
+    fn promoted_constant_views_follow_in_pixel_programs_alone() {
+        let wanted = |zero| {
+            crate::with_translation_setting(&super::TEST_USER_ZERO, Some(zero), || {
+                [HwStage::Ps, HwStage::Vs, HwStage::Cs].map(super::root_cbv_zero_wanted)
+            })
+        };
+        assert_eq!(wanted(true), [true, false, false]);
+        assert_eq!(wanted(false), [false; 3]);
+    }
 }
 
 // Adapted from hodenbaer's #1505 at bbc4959765855a2c1938f800e5d4c37eae6aa3af.
@@ -22529,6 +22570,40 @@ mod s_buffer_load_tests {
         // And the decode is code the listed form has none of.
         assert!(direct.dxil.len() > listed.dxil.len());
         assert_ne!(direct.dxil, listed.dxil);
+    }
+
+    /// The driver cannot know a row of a promoted constant view that the code
+    /// names (`USER_ZERO`); one the program works out it cannot know anyway. The
+    /// host binds the same either way.
+    #[test]
+    fn a_named_row_of_a_promoted_constant_view_adds_the_host_zero() {
+        use super::int_image_load_tests::emit_listed;
+        let read = |zero, soffset| {
+            let mut n = cbv_table_program();
+            let mut words = vec![s_mov_b32(5, 128), s_mov_b32(7, 128)];
+            words.extend(s_load_dwordx4(8, 4));
+            words.extend(s_load_dwordx4(16, 6));
+            words.extend(s_buffer_load(0x08, 32, 16, soffset, 32));
+            words.push(v_mov_b32(0, 32));
+            words.extend(buffer_store_dword(0, 8, 0));
+            words.push(S_ENDPGM);
+            n.code = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            crate::with_translation_setting(&super::TEST_USER_ZERO, Some(true), || {
+                crate::with_translation_setting(&super::TEST_ROOT_CBV_ZERO, Some(zero), || emit_listed(&n).unwrap())
+            })
+        };
+        const NULL: u8 = 125;
+        let (known, unknown) = (read(false, NULL), read(true, NULL));
+        assert!(!known.promoted_cbvs.is_empty());
+        assert_ne!(known.dxil, unknown.dxil);
+        // (The zero may be asked for before the other words, so they are compared in any order.)
+        let binds = |s: &super::super::HostShader| {
+            let mut words: Vec<_> = native_words(s).iter().map(|word| format!("{word:?}")).collect();
+            words.sort();
+            (words, s.promoted_cbvs.clone(), s.root_cbvs.clone(), s.root_srvs.clone(), s.root_uavs.clone())
+        };
+        assert_eq!(binds(&unknown), binds(&known));
+        assert_eq!(read(false, 0), read(true, 0), "s0 says which row");
     }
 
     #[test]

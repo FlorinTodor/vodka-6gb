@@ -56,6 +56,7 @@ mod speaker;
 pub mod sticks;
 pub mod touchpad;
 mod vehicle;
+pub use vehicle::fastermp_takes_f8;
 #[path = "../../../../crates/larp-hle/src/modules/gameinput/wheelpointer.rs"]
 mod wheelpointer;
 mod xinput;

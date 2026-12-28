@@ -225,6 +225,13 @@ fn set_up() -> Result<Option<usize>, String> {
     if let Some(started) = ultrawide {
         crate::ultrawide::settle_ultrawide(started);
     }
+    if hustler_input::fastermp_takes_f8() {
+        // SAFETY: none of the program's code has run.
+        match unsafe { larp_loader::show_as_mapped(&image) } {
+            Ok(()) => tracing::info!("FasterMP: its helper can find the title"),
+            Err(why) => tracing::warn!("FasterMP will not start: {why}"),
+        }
+    }
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
     crashes(&at, base);

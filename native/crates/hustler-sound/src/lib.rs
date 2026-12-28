@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Reuse S3RAPH-1M's shared-mode stereo bridge (086ac7e1).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Steadier sound controls (d0a59948, 5935fb30).
 //! The game's sound on a PC.
 //!
@@ -31,6 +32,10 @@ mod opus;
 mod program;
 mod record;
 mod reverb;
+#[path = "../../../../crates/larp-hle/src/modules/spatial.rs"]
+mod spatial;
+#[path = "../../../../crates/larp-hle/src/modules/spatial_core.rs"]
+mod spatial_core;
 mod xma;
 
 pub use imports::imports;

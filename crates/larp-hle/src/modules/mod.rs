@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep the Normal device enumerator separate from the shared mixer.
 //! Implementations, one module per area of the console API.
 //!
 //! Adding an API: write an `extern "system"` function named exactly like
@@ -23,6 +24,7 @@ pub mod net;
 pub mod placement;
 pub mod spatial;
 mod spatial_core;
+mod spatial_host;
 pub mod speech;
 pub mod storage;
 pub mod waits;
@@ -57,7 +59,7 @@ pub(crate) fn all() -> Vec<HleModule> {
         lifecycle::module(),
         net::module(),
         placement::module(),
-        spatial::module(),
+        spatial_host::module(),
         waits::module(),
         xmem::module(),
         xsystem::module(),

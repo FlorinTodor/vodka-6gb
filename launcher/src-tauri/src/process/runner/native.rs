@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Forward S3RAPH-1M's optional stereo controls on separate play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Steadier sound choices on separate play (d0a59948, 5935fb30).
 // VODKA Continued, 2026-12-28. Honor Skip intro videos on separate Native play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Rain Fix defaults and overrides (6cbc42c8, def5a82c).
@@ -95,7 +96,10 @@ fn play_command(
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
-            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_MMCSS" => cmd.env(key, value),
+            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
+            | "LARP_SPATIAL_FRAMES" | "LARP_SPATIAL_LATENCY_MS" | "LARP_SPATIAL_LOG"
+            | "LARP_SPATIAL_GAIN_DB" | "LARP_SPATIAL_BASS_DB" | "LARP_SPATIAL_BASS_HZ"
+            | "LARP_SPATIAL_LFE_DB" => cmd.env(key, value),
             "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY" if runner.is_ok() => cmd.env(key, value),
             _ => continue,
         };
@@ -946,6 +950,30 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn separate_play_carries_only_the_supported_stereo_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for stereo in ["0", "1"] {
+            let options = [
+                ("LARP_STEREO_AUDIO", stereo), ("LARP_SPATIAL_FRAMES", "480"), ("LARP_SPATIAL_LATENCY_MS", "40"),
+                ("LARP_SPATIAL_LOG", "1"), ("LARP_SPATIAL_GAIN_DB", "-3"), ("LARP_SPATIAL_BASS_DB", "2"),
+                ("LARP_SPATIAL_BASS_HZ", "95"), ("LARP_SPATIAL_LFE_DB", "0"),
+            ];
+            saved.launch.custom_env = format!("LARP_SPATIAL_UNLISTED=1;{}", options.map(|(k, v)| format!("{k}={v}")).join(";"));
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            for (name, value) in options {
+                let set = cmd.get_envs().find(|(key, _)| *key == name).and_then(|(_, v)| v?.to_str());
+                assert_eq!(set, Some(value));
+            }
+            assert!(!cmd.get_envs().any(|(key, value)| key == "LARP_SPATIAL_UNLISTED" && value.is_some()));
+        }
     }
 
     #[test]

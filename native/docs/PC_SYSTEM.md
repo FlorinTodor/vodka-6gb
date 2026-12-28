@@ -510,6 +510,22 @@ Steadier sound asks the workers to register for Windows Pro Audio scheduling. If
 It also sets the XMA queue target to 150 ms at each voice's decoder rate. Each queue has room for the last whole frame crossing the target.
 Without a buffer setting, each voice still holds four frames. The [launch options](../README.md#desktop-launch-options) describe the two overrides.
 
+With `LARP_STEREO_AUDIO=1`, Native uses the same shared-mode stereo mix as Normal on the default Windows output. This lets the endpoint's effects,
+including its equalizer, process the sound. If the engine rejects the stereo client, normal device recovery still applies. If shared output
+becomes unavailable, the mixer keeps time silently and retries every two seconds.
+
+The following optional overrides apply on restart. Invalid or out-of-range values use the same defaults as Normal.
+
+| Variable | Setting |
+| --- | --- |
+| `LARP_SPATIAL_GAIN_DB` | Overall gain from -24 to 12 dB |
+| `LARP_SPATIAL_LFE_DB` | Low-frequency effects gain from -24 to 12 dB |
+| `LARP_SPATIAL_BASS_DB` | Bass shelf gain from -12 to 18 dB |
+| `LARP_SPATIAL_BASS_HZ` | Shelf frequency from 40 to 500 Hz |
+| `LARP_SPATIAL_FRAMES` | Frames per pass from 120 to 4800 |
+| `LARP_SPATIAL_LATENCY_MS` | Buffer target from 10 to 200 ms, with room for at least two passes |
+| `LARP_SPATIAL_LOG` | Set to 1 for periodic mix diagnostics |
+
 The engine plays on the output Windows names, if that has spatial sound (`endpoint.rs`). If it has none, or another program has it for itself, the others
 are tried, each also in plain stereo. The engine looks again only when Windows reports another output, so somebody here tells it to, every two seconds
 while there is no sound at all, and when the right output can be had again.

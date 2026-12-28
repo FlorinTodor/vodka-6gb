@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Read S3RAPH-1M's stereo mix options independently of the decode buffer.
 // VODKA Continued, 2026-12-28. Match skuzadev's local Steadier sound setting (5935fb30).
 // VODKA Continued, 2026-12-28. Match the launcher's intro movie choice on the initial play command.
 // VODKA Continued, 2026-12-28. Follow skuzadev's Rain Fix profile migration (def5a82c) without editing the file.
@@ -229,13 +230,24 @@ impl Default for Launch {
     }
 }
 
-const AUDIO: [(&str, &str); 2] = [("LARP_AUDIO_BUFFER_MS", "150"), ("LARP_AUDIO_MMCSS", "1")];
+// Only the first two controls have Steadier sound defaults. Stereo always needs its own opt-in.
+const AUDIO: [(&str, Option<&str>); 10] = [
+    ("LARP_AUDIO_BUFFER_MS", Some("150")),
+    ("LARP_AUDIO_MMCSS", Some("1")),
+    ("LARP_STEREO_AUDIO", None),
+    ("LARP_SPATIAL_FRAMES", None),
+    ("LARP_SPATIAL_LATENCY_MS", None),
+    ("LARP_SPATIAL_LOG", None),
+    ("LARP_SPATIAL_GAIN_DB", None),
+    ("LARP_SPATIAL_BASS_DB", None),
+    ("LARP_SPATIAL_BASS_HZ", None),
+    ("LARP_SPATIAL_LFE_DB", None),
+];
 
-// Copy only these two audio choices. As on desktop, local custom values
-// win over inherited ones, and Steadier sound only fills missing values.
+// As on desktop, local custom values win over inherited ones.
 fn audio_options(saved: &Launch, inherited: impl Fn(&str) -> Option<OsString>) -> Result<[Option<OsString>; AUDIO.len()]> {
     let mut options = AUDIO.map(|(key, default)| {
-        inherited(key).or_else(|| saved.steadier_sound.then(|| OsString::from(default)))
+        inherited(key).or_else(|| default.filter(|_| saved.steadier_sound).map(OsString::from))
     });
     let mut seen = [false; AUDIO.len()];
     for entry in saved.custom_env.as_str().unwrap_or_default().split(';') {

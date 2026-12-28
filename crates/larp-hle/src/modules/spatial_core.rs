@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Flush shared stereo only through the frames submitted before reset.
 //! Pure parts of the spatial-audio bridge (`spatial.rs`): the activation
 //! block the title passes, the bed-to-stereo downmix, the low-shelf EQ, the
 //! single-producer ring between the title's render thread and the WASAPI
@@ -5,7 +6,7 @@
 //! COM, so it is unit-tested on its own.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const RATE: u32 = 48_000;
 pub const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -141,14 +142,13 @@ impl Biquad {
 }
 
 /// Single-producer, single-consumer ring of stereo frames. The producer is
-/// the title's render thread, the consumer the output thread. `flush` is a
-/// request the consumer honours before its next read.
+/// the title's render thread. The output thread and reset share the consumer
+/// under the stream's running lock.
 pub struct StereoRing {
     slots: Box<[UnsafeCell<[f32; 2]>]>,
     mask: usize,
     written: AtomicUsize,
     read: AtomicUsize,
-    flush: AtomicBool,
 }
 
 // SAFETY: each slot is written only by the producer before `written` is
@@ -165,7 +165,6 @@ impl StereoRing {
             mask: cap - 1,
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
-            flush: AtomicBool::new(false),
         }
     }
 
@@ -198,9 +197,6 @@ impl StereoRing {
 
     /// Consumer only. Returns how many frames were read.
     pub fn pop(&self, out: &mut [[f32; 2]]) -> usize {
-        if self.flush.swap(false, Ordering::AcqRel) {
-            self.read.store(self.written.load(Ordering::Acquire), Ordering::Release);
-        }
         let r = self.read.load(Ordering::Relaxed);
         let avail = self.written.load(Ordering::Acquire).wrapping_sub(r);
         let n = out.len().min(avail);
@@ -212,8 +208,9 @@ impl StereoRing {
         n
     }
 
-    pub fn request_flush(&self) {
-        self.flush.store(true, Ordering::Release);
+    /// Consumer only. Discard through this position, leaving later submissions intact.
+    pub fn clear(&self) {
+        self.read.store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
 }
 
@@ -437,12 +434,26 @@ mod tests {
     fn ring_flush_drops_pending() {
         let r = StereoRing::new(8);
         r.push(&[[1.0, 1.0]; 5]);
-        r.request_flush();
+        r.clear();
         let mut out = [[9.0; 2]; 4];
         assert_eq!(r.pop(&mut out), 0);
         assert_eq!(r.push(&[[2.0, 2.0]; 2]), 2);
         assert_eq!(r.pop(&mut out), 2);
         assert_eq!(out[0], [2.0, 2.0]);
+    }
+
+    #[test]
+    fn reset_keeps_audio_submitted_before_the_next_output_pass() {
+        let ring = StereoRing::new(8);
+        let mut out = [[0.0; 2]; 8];
+        for i in 1..=32 {
+            let after = [[i as f32, 1.0]; 2];
+            assert_eq!(ring.push(&[[0.0; 2]; 5]), 5);
+            ring.clear();
+            assert_eq!(ring.push(&after), 2);
+            assert_eq!(ring.pop(&mut out), 2);
+            assert_eq!(&out[..2], &after);
+        }
     }
 
     #[test]

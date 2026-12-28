@@ -186,6 +186,7 @@ dependencies = [
  "tracing",
  "windows",
  "windows-core",
+ "windows-sys",
 ]
 
 [[package]]

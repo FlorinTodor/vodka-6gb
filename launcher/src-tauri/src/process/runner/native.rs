@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-28. Carry the active mod profile into the separate play button.
@@ -11,7 +12,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, Channel, DUALSENSE, Defaults, EDGE, KEYS, STICKS, TOUCH, UNSET};
+use crate::native_shortcuts::{BUTTON_KEYS, Channel, DUALSENSE, Defaults, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -197,6 +198,11 @@ fn profile_defaults(data: &Path) -> Defaults {
         sticks: STICKS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         edge: EDGE.map(|key| choice(key, false, 1.0).unwrap_or(UNSET)),
         dualsense: DUALSENSE.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        hdr: HDR.map(|key| {
+            let def = settings::SETTINGS.iter().find(|def| def.key == key)?;
+            let index = def.choice_index(values.get(key)?)?;
+            Some(def.choices[index].value as u16)
+        }),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
@@ -389,6 +395,35 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn native_hdr_defaults_use_only_the_active_title_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).hdr, [None; HDR.len()]);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ini = "[picture]\nhdr=on\nhdr_peak_brightness=4000\nhdr_black_level=0\nhdr_brightness=75\nhdr_paper_white=500\n";
+        std::fs::write(&path, ini).unwrap();
+        assert_eq!(profile_defaults(dir).hdr, [Some(1), Some(4000), Some(0), Some(75), Some(500)]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        let next = "hdr=off\nhdr_peak_brightness=9999\nhdr_brightness=20\nhdr_brightness=default\nhdr_paper_white=203\n";
+        std::fs::write(&path, next).unwrap();
+        assert_eq!(profile_defaults(dir).hdr, [Some(0), None, None, None, Some(203)]);
+        for (i, key) in HDR.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|def| def.key == key).unwrap();
+            for c in def.choices {
+                let text = format!("{key} = {}\n", c.text);
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = [None; HDR.len()];
+                let value = c.value as u16;
+                assert_eq!(f64::from(value), c.value);
+                expected[i] = Some(value);
+                assert_eq!(profile_defaults(dir).hdr, expected, "{text}");
+            }
+        }
     }
 
     #[test]

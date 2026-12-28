@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
@@ -45,7 +46,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{DUALSENSE, EDGE, KEYS, STICKS, TOUCH, UNSET};
+use crate::start::desktop::shortcuts::{DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -484,6 +485,7 @@ pub fn load(path: PathBuf) {
     }
     if let Some(keys) = desktop::keys() {
         appearance_defaults(&mut opts, keys.appearance());
+        hdr_defaults(&mut opts, keys.hdr());
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
@@ -695,6 +697,16 @@ fn pad_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], value
     for ((key, unit), value) in fields.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
+        }
+    }
+}
+
+// Only choices offered by this runtime can become defaults. Saved Native picks
+// and environment overrides retain their usual precedence through Opt::value.
+fn hdr_defaults(opts: &mut [Opt], values: [Option<u16>; HDR.len()]) {
+    for (key, value) in HDR.into_iter().zip(values) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = value.and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
         }
     }
 }
@@ -2041,6 +2053,49 @@ right_stick_curve = default";
             assert_eq!(run_size((1920, 1080), Some(target)), output);
             assert_eq!(run_size(output, None), listed(output.0, output.1));
             assert_ne!(run_size(output, None), output);
+        }
+    }
+
+    #[test]
+    fn hdr_defaults_respect_native_selections_environment_and_reset() {
+        let mut all = opts("hdr=off\nhdr_peak_brightness=800\nhdr_black_level=55\nhdr_paper_white=150\n");
+        let defaults = [Some(1), Some(4000), Some(0), Some(75), Some(500)];
+        hdr_defaults(&mut all, defaults);
+        let values = |all: &mut [Opt]| HDR.map(|key| opt(all, key).value());
+        assert_eq!(values(&mut all), [Some(0.0), Some(800.0), Some(55.0), Some(75.0), Some(150.0)]);
+        for key in HDR {
+            opt(&mut all, key).pick = named(key, "default").unwrap();
+        }
+        assert_eq!(values(&mut all), defaults.map(|v| v.map(f64::from)));
+        assert_eq!(opt(&mut all, "hdr_peak_brightness").usual(), "4000");
+        assert!(shown_for(&all).iter().any(|o| o.def.key == "hdr_brightness"));
+        opt(&mut all, "hdr").env = Some(0.0);
+        opt(&mut all, "hdr_paper_white").env = Some(203.0);
+        assert_eq!(values(&mut all), [Some(0.0), Some(4000.0), Some(0.0), Some(75.0), Some(203.0)]);
+        assert!(!shown_for(&all).iter().any(|o| o.def.key == "hdr_brightness"));
+        hdr_defaults(&mut all, [Some(2), Some(65534), Some(101), Some(26), Some(79)]);
+        assert!(HDR.into_iter().all(|key| opt(&mut all, key).profile.is_none()));
+    }
+
+    #[test]
+    fn hdr_defaults_apply_at_start_and_return_after_a_live_reset() {
+        let mut storage = vec![0u8; BLOCK_SIZE];
+        let block = Block(storage.as_mut_ptr());
+        let mut s = State { path: PathBuf::new(), unread: None, opts: opts("hdr=on\nhdr_brightness=90"),
+            output: None, changed: Vec::new(), buttons: Default::default() };
+        hdr_defaults(&mut s.opts, [Some(1), Some(2500), Some(0), Some(75), Some(203)]);
+        // SAFETY: the test owns the entire synthetic title settings block.
+        unsafe {
+            block.put(0x488, Kind::U32, 50.0);
+            block.put(0x474, Kind::U32, 50.0);
+            applying(&mut s, block);
+            assert_eq!(block.get(0x484, Kind::U32), 2500.0);
+            assert_eq!(block.get(0x488, Kind::U32), 0.0);
+            assert_eq!(block.get(0x474, Kind::U32), 90.0);
+            opt(&mut s.opts, "hdr_brightness").pick = None;
+            s.changed.push("hdr_brightness");
+            changing(&mut s, block);
+            assert_eq!(block.get(0x474, Kind::U32), 75.0);
         }
     }
 

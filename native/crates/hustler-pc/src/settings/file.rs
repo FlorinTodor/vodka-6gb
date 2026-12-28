@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Explain profile defaults in new Native settings files.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 //! The settings file: an ini of `key = value` lines under `[section]`
@@ -168,15 +169,16 @@ pub(super) fn when(when: When) -> String {
 }
 
 /// The file as it is written when there is none: every option at its
-/// default, which leaves the title's own values.
+/// default, including any defaults supplied for this launch.
 pub(super) fn default_text() -> String {
     let mut out = String::from(
         "; The settings of this game's PC version: those of the game's own graphics that its console version has no menu
 ; for, and ours.
 ;
-; `default` leaves a setting as the game has it (or we do, for one of ours): with every one at default this file
-; changes nothing. Where a comment names an environment variable, that wins over this file. What nobody knows, and
-; values that are not among those listed, the log names.
+; `default` uses the launcher's saved preference when supplied, otherwise the game or Native default.
+; For example, Play native uses the active profile's HDR brightness. Without a saved value, the title sets it.
+; An explicit choice here overrides that preference. Named environment variables still take priority.
+; The log reports unknown keys and invalid values.
 ",
     );
     for page in [Page::Picture, Page::Untested, Page::Controller] {

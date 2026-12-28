@@ -118,6 +118,8 @@ In **Picture**, preview **Performance overlay position** in any corner or center
 
 For separate F10 and F9 values, set `menu_opacity` and `panel_opacity` in the `[picture]` section of Native `settings.ini`. For example, `menu_opacity=60%` changes only F10. The environment variables `LARP_MENU_OPACITY` and `LARP_PANEL_OPACITY` take precedence for their respective panels.
 
+The separate **Play native** command uses the active desktop profile’s HDR switch, peak brightness, black level, picture brightness and HUD brightness as defaults. An explicit Native choice takes priority. Select **Default** in F10 to follow the profile again. The runtime still honors `LARP_HDR` and `LARP_HDR_PAPER_WHITE` overrides. Starting directly without the desktop launcher keeps the standalone defaults.
+
 Native `settings.ini` stores `panel_position`, `panel_scale`, `menu_scale` and `overlay_opacity`. Desktop **Play native** takes the saved position, overlay size and opacity from the active title settings when native choices are Default. Desktop and direct native launches default to top left and 80% opacity. Both sizes default to 100%. An older native `panel_side` still selects a top corner until you pick a position. Returning to Default restores it.
 
 The runtime also accepts `LARP_PANEL_POSITION`, `LARP_PANEL_SCALE`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`. An explicit position override wins over the older `LARP_HUD_SIDE`. The native launcher clears inherited overrides. `--launcher-config` alone does not load the desktop title settings.

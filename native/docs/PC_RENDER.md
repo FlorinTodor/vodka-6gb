@@ -575,7 +575,9 @@ a restart to begin sending PQ pictures. The environment can fix either option wi
 
 With HDR requested, F10 shows the title's peak brightness (400 to 4000 nits), black level and picture brightness (both 0 to 100)
 alongside HUD brightness. Native reads `hdr_peak_brightness`, `hdr_black_level` and `hdr_brightness` from `[picture]`.
-These three controls update the title's settings immediately. Default restores the title's original value for that field.
+These three controls update the title's settings immediately. In **Play native**, **Default** restores the active desktop
+profile's saved value for that field. Without a profile value, it restores the title's original value. For example,
+if desktop picture brightness is 75 and the title starts at 50, resetting the Native choice returns it to 75.
 While the window is sending SDR, the calibration rows report that HDR10 is inactive. On active HDR10 output,
 the peak brightness row shows the display peak used by the game. Switching HDR off reveals Gamma and preserves the saved values.
 

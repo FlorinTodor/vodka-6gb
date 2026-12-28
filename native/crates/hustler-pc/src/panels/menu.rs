@@ -114,6 +114,7 @@ pub(super) enum Do {
 /// What comes of it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Act {
+    Camera,
     /// A setting gets another value: which one of [`Is::One`].
     Set { key: &'static str, to: usize },
     /// A control gets a key; none: it has none any more.
@@ -261,6 +262,17 @@ impl Menu {
     /// The next key is for a control.
     pub(super) fn listens(&self) -> bool {
         self.listening
+    }
+
+    pub(super) fn camera_shortcut(&mut self, key: u8, again: bool, configured: u8, acts: &mut Vec<Act>) -> bool {
+        if again || configured == 0 || key != configured || self.listens() || self.capturing() {
+            return false;
+        }
+        self.armed = false;
+        self.said = None;
+        acts.extend(self.settle());
+        acts.push(Act::Camera);
+        true
     }
 
     pub(super) fn suspend(&mut self, acts: &mut Vec<Act>) {
@@ -741,6 +753,22 @@ mod tests {
             assert_eq!(m.capture(1, cancel, time), None);
             assert!(!m.capturing());
         }
+    }
+
+    #[test]
+    fn camera_shortcut_finishes_the_pending_edit_once_and_respects_capture() {
+        let mut menu = Menu::new(vec![Leaf { name: "Display", items: vec![one("first_person", 4)] }]);
+        let mut acts = Vec::new();
+        let f7 = 0x76;
+        menu.act(Do::Right, Instant::now());
+        assert!(!menu.camera_shortcut(f7, true, f7, &mut acts));
+        assert!(!menu.camera_shortcut(f7, false, 0, &mut acts));
+        assert!(!menu.camera_shortcut(0x77, false, f7, &mut acts));
+        menu.listening = true;
+        assert!(!menu.camera_shortcut(f7, false, f7, &mut acts));
+        menu.listening = false;
+        assert!(menu.camera_shortcut(f7, false, f7, &mut acts));
+        assert_eq!(acts, [Act::Set { key: "first_person", to: 1 }, Act::Camera]);
     }
 
     #[test]

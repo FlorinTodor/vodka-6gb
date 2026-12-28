@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
@@ -1031,9 +1032,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "Switches to the character's view on foot and while driving. F7 toggles it by default. Game build 1.0.2.1 only.",
+        about: "Switches to the character's view everywhere or only in vehicles. F7 toggles your last choice by default. Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("on", 1.0), c("vehicles", 2.0)],
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
     },
@@ -1706,6 +1707,16 @@ pub const SETTINGS: &[Setting] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_first_person_modes_match_normal() {
+        let native = super::SETTINGS.iter().find(|d| d.key == "first_person").unwrap();
+        let normal = crate::normal::SETTINGS.iter().find(|d| d.key == native.key).unwrap();
+        assert_eq!(native.choices, normal.choices);
+        assert_eq!(native.target.layer_default(), Some("off"));
+        assert_eq!(native.choice_index("vehicles"), Some(2));
+        assert_eq!(native.choice_index("2"), Some(2));
+    }
+
     #[test]
     fn f10_scale_is_the_shared_host_setting() {
         let normal = &crate::normal::MENU_SCALE;

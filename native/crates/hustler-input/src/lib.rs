@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -202,6 +203,27 @@ pub fn pads_now() -> pad::PadState {
 /// never release a held button for F10's edge detector.
 pub fn menu_pad() -> Option<pad::PadState> {
     frame::focused_pad()
+}
+
+fn vehicle_camera(seat: vehicle::Seat) -> bool {
+    !matches!(seat, vehicle::Seat::None | vehicle::Seat::DronePilot)
+}
+
+#[test]
+fn vehicles_only_view_excludes_drone_and_on_foot() {
+    use vehicle::Seat::*;
+    for seat in [None, DronePilot] {
+        assert!(!vehicle_camera(seat));
+    }
+    for seat in [Driver, BoatDriver, AircraftPilot, Passenger] {
+        assert!(vehicle_camera(seat));
+    }
+}
+
+/// Called on the camera thread for the vehicles-only view. The controller
+/// route also works without keyboard hooks and never requires Frame Warp.
+pub fn vehicle_view() -> bool {
+    vehicle_camera(vehicle::controller_seat())
 }
 
 /// The local player's vehicle state at the last gameplay input sample, safe

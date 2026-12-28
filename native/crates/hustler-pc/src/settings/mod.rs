@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Adapt the Normal HDR startup refresh from skuzadev, somacoder and hodenbaer (1c0235c5).
@@ -50,7 +51,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -124,6 +125,8 @@ impl Opt {
 }
 
 struct State {
+    // What the first-person shortcut restores, even after getting out.
+    last_view: Option<usize>,
     buttons: controller::Buttons,
     path: PathBuf,
     /// Why nothing of what stands in the file counts.
@@ -498,6 +501,7 @@ pub fn load(path: PathBuf) {
         appearance_defaults(&mut opts, keys.appearance());
         hdr_defaults(&mut opts, keys.hdr());
         frame_rate_default(&mut opts, keys.frame_rate());
+        camera_defaults(&mut opts, keys.camera());
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
@@ -524,7 +528,7 @@ pub fn load(path: PathBuf) {
     hdr_refresh::STARTUP.start(hdr, std::env::var("LARP_HDR_REFRESH").ok().as_deref());
     let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
     buttons.publish();
-    *state() = Some(State { buttons, path, unread, opts, output: None, changed: Vec::new() });
+    *state() = Some(State { last_view: None, buttons, path, unread, opts, output: None, changed: Vec::new() });
 }
 
 /// What the player should know of the file.
@@ -586,7 +590,7 @@ fn tell(o: &Opt) {
         }
         Target::TextureSharpness => crate::render::samplers::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
         Target::TextureBias => crate::render::mip_bias::ask(value.unwrap_or(0.0)),
-        Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
+        Target::FirstPerson => engine::first_person::set(value.unwrap_or_default() as u8),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
@@ -723,6 +727,14 @@ fn pad_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], value
 fn frame_rate_default(opts: &mut [Opt], fps: Option<u16>) {
     if let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate") {
         o.profile = fps.and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
+    }
+}
+
+fn camera_defaults(opts: &mut [Opt], values: [Option<u8>; CAMERA.len()]) {
+    for (key, value) in CAMERA.into_iter().zip(values) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = value.and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
+        }
     }
 }
 
@@ -964,20 +976,35 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     Ok((s.path.clone(), def))
 }
 
-/// The player looks through the eyes of the person played, or does not any more; the file keeps it.
+/// F7 toggles the saved mode. A player on foot with Vehicles selected
+/// is still using that preference, even while the camera is third person.
+fn toggle_view(o: &mut Opt, last: &mut Option<usize>) -> Option<&'static str> {
+    if o.env.is_some() {
+        return None;
+    }
+    let current = o.pick.or(o.profile).unwrap_or(0);
+    let next = if current != 0 {
+        *last = Some(current);
+        0
+    } else {
+        last.unwrap_or(1)
+    };
+    o.pick = Some(next);
+    Some(o.def.choices[next].text)
+}
+
 pub fn change_first_person() {
-    let on = !engine::first_person::on();
-    engine::first_person::set(on);
     let path = state().as_mut().and_then(|s| {
         let o = s.opts.iter_mut().find(|o| o.def.target == Target::FirstPerson)?;
-        o.pick = choice(o.def, if on { "on" } else { "off" }).flatten();
-        Some((s.path.clone(), o.def))
+        let mode = toggle_view(o, &mut s.last_view)?;
+        tell(o);
+        Some((s.path.clone(), o.def, mode))
     });
-    let Some((path, def)) = path else { return };
+    let Some((path, def, mode)) = path else { return };
     // (Whoever presses the key is the thread the game runs on, and a disk may take its time.)
     let written = move || match keep_chosen(&path, def) {
-        Ok(()) => tracing::info!("settings: {} = {}", def.key, if on { "on" } else { "off" }),
-        Err(why) => tracing::warn!("settings: {} = {}: {why}", def.key, if on { "on" } else { "off" }),
+        Ok(()) => tracing::info!("settings: {} = {}", def.key, mode),
+        Err(why) => tracing::warn!("settings: {} = {}: {why}", def.key, mode),
     };
     if let Err(e) = std::thread::Builder::new().name("pc-settings".into()).spawn(written) {
         tracing::warn!("settings: what was changed is not kept: {e}");
@@ -1359,6 +1386,49 @@ mod tests {
             assert_eq!(opt(&mut opts(&reset), def.key).value(), None, "{}", def.key);
         }
         assert_eq!(count, 19);
+    }
+
+    #[test]
+    fn first_person_defaults_yield_to_the_native_file_and_environment() {
+        let mut all = opts("[picture]\nfirst_person = off\nfirst_person_fov = 100\n");
+        camera_defaults(&mut all, [Some(2), Some(91)]);
+        for (key, saved, profile) in [("first_person", 0.0, 2.0), ("first_person_fov", 100.0, 91.0)] {
+            let row = opt(&mut all, key);
+            assert_eq!(row.value(), Some(saved));
+            row.pick = None;
+            assert_eq!(row.value(), Some(profile));
+            row.env = Some(saved);
+            assert_eq!(row.value(), Some(saved));
+            row.env = None;
+        }
+        camera_defaults(&mut all, [Some(3), Some(121)]);
+        for key in CAMERA {
+            assert_eq!(opt(&mut all, key).value(), None);
+        }
+    }
+
+    #[test]
+    fn first_person_key_preserves_the_mode_and_respects_overrides() {
+        let mut all = opts("first_person = vehicles\n");
+        let row = opt(&mut all, "first_person");
+        assert_eq!(row.value(), Some(2.0));
+        for (text, value) in [("on", 1.0), ("vehicles", 2.0), ("2", 2.0), ("off", 0.0)] {
+            assert_eq!(meant(row.def, text), Some(value));
+        }
+        let mut last = None;
+        assert_eq!(toggle_view(row, &mut last), Some("off"));
+        assert_eq!(toggle_view(row, &mut last), Some("vehicles"));
+        row.pick = Some(1);
+        assert_eq!(toggle_view(row, &mut last), Some("off"));
+        assert_eq!(toggle_view(row, &mut last), Some("on"));
+        row.env = Some(2.0);
+        assert_eq!(toggle_view(row, &mut last), None);
+        assert_eq!(row.pick, Some(1));
+        row.env = None;
+        row.pick = None;
+        row.profile = Some(2);
+        assert_eq!(toggle_view(row, &mut last), Some("off"));
+        assert_eq!(toggle_view(row, &mut last), Some("vehicles"));
     }
 
     fn opts(text: &str) -> Vec<Opt> {
@@ -2025,7 +2095,7 @@ mod tests {
         let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
         let block = Block(storage.as_mut_ptr().cast());
         let key = "frame_rate";
-        let mut s = State { path: PathBuf::new(), unread: None, opts: opts(""),
+        let mut s = State { last_view: None, path: PathBuf::new(), unread: None, opts: opts(""),
             output: None, changed: Vec::new(), buttons: Default::default() };
         let rate = setting(key);
         let Target::Field { at, kind: Kind::U32 } = rate.target else { panic!("expected a frame cap") };
@@ -2215,7 +2285,7 @@ right_stick_curve = default";
     fn hdr_defaults_apply_at_start_and_return_after_a_live_reset() {
         let mut storage = vec![0u8; BLOCK_SIZE];
         let block = Block(storage.as_mut_ptr());
-        let mut s = State { path: PathBuf::new(), unread: None, opts: opts("hdr=on\nhdr_brightness=90"),
+        let mut s = State { last_view: None, path: PathBuf::new(), unread: None, opts: opts("hdr=on\nhdr_brightness=90"),
             output: None, changed: Vec::new(), buttons: Default::default() };
         hdr_defaults(&mut s.opts, [Some(1), Some(2500), Some(0), Some(75), Some(203)]);
         // SAFETY: the test owns the entire synthetic title settings block.
@@ -2263,7 +2333,7 @@ right_stick_curve = default";
         let block = Block(storage.as_mut_ptr().cast());
         let step = hdr_refresh::Refresh::new();
         let key = hdr_refresh::KEY;
-        let mut s = State { path: PathBuf::new(), unread: None, opts: opts("hdr=on"), output: None,
+        let mut s = State { last_view: None, path: PathBuf::new(), unread: None, opts: opts("hdr=on"), output: None,
             changed: Vec::new(), buttons: Default::default() };
         hdr_defaults(&mut s.opts, [Some(1), None, Some(100), None, None]);
         step.start(true, None);
@@ -2310,7 +2380,7 @@ right_stick_curve = default";
         }
         let text = "[picture]\n; keep\nhdr=on\nhdr_peak_brightness=2000\nhdr_black_level=20\nhdr_brightness=75\n";
         let mut file = file::File::parse(text);
-        let mut s = State { path: PathBuf::new(), unread: None, opts: opts(text), output: None,
+        let mut s = State { last_view: None, path: PathBuf::new(), unread: None, opts: opts(text), output: None,
             changed: Vec::new(), buttons: Default::default() };
         // SAFETY: all writes remain within the private block.
         unsafe { applying(&mut s, block) };
@@ -2366,7 +2436,7 @@ right_stick_curve = default";
                 b.put(0x638, Kind::Bool, 0.0);
             };
             fill();
-            let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\ngrass_lod = default\n"), output: None, changed: Vec::new() };
+            let mut s = State { last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\ngrass_lod = default\n"), output: None, changed: Vec::new() };
             opt(&mut s.opts, "draw_scale").env = Some(0.5);
             let said = applying(&mut s, b).unwrap();
             assert!(said.contains("frame_rate = 60 (it had 30)") && said.contains("the picture is 1920x1080"), "{said}");
@@ -2384,7 +2454,7 @@ right_stick_curve = default";
             near(b.get(lod.0, lod.1), 0.5);
             assert_eq!(b.get(height_at, Kind::U32), 1080.0);
             // As large as the interface's picture: it needs none.
-            let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts(""), output: None, changed: Vec::new() };
+            let mut s = State { last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts(""), output: None, changed: Vec::new() };
             b.put(width_at, Kind::U32, 3840.0);
             b.put(height_at, Kind::U32, 2160.0);
             assert!(applying(&mut s, b).unwrap().ends_with("the picture is 3840x2160"));
@@ -2407,7 +2477,7 @@ right_stick_curve = default";
         put("frame_rate", 30.0);
         put("lod_scale", 1.0);
         put("small_cull_threshold", 1.0);
-        let mut s = State { buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\n"), output: Some((2560, 1440)), changed: Vec::new() };
+        let mut s = State { last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None, opts: opts("frame_rate = 60\n"), output: Some((2560, 1440)), changed: Vec::new() };
         // SAFETY: as above.
         let turn = |s: &mut State| unsafe { changing(s, block) };
         // (What the engine had by itself is known from its first settings.)

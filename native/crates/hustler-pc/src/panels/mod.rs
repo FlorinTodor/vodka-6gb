@@ -740,7 +740,9 @@ impl Panels {
                         }
                     }
                     Some(Event::Key { vk, again, shift }) => {
-                        if let Some(what) = wanted(vk, again, shift) {
+                        if menu.camera_shortcut(vk, again, mnk::first_person_key(), &mut acts) {
+                            menu_changed = true;
+                        } else if let Some(what) = wanted(vk, again, shift) {
                             acts.extend(menu.act(what, now));
                             menu_changed = true;
                         }
@@ -927,6 +929,11 @@ impl Place {
 /// Does what the player wanted, and lets the menu say how it went.
 fn done(menu: &mut Menu, act: Act) {
     let (key, went) = match act {
+        Act::Camera => {
+            settings::change_first_person();
+            menu.renew(leaves());
+            return;
+        }
         Act::Close => return,
         Act::Listen(on) => return mnk::set_capturing_rebind(on),
         Act::Set { key, to } if controls::has(key) => (key, controls::set(key, to)),
@@ -1131,6 +1138,15 @@ mod tests {
         assert_eq!([(WM_KEYDOWN, 0x57), (WM_KEYUP, 0x57), (WM_SYSKEYDOWN, 0x73)].map(|(m, vk)| meant(m, vk, 0, false)), [For::Windows; 3]);
         // Without the thread nobody would close it again.
         assert!(!message(WM_KEYDOWN, 0x79, 0) && !open());
+    }
+
+    #[test]
+    fn overlay_and_capture_keep_priority_over_the_camera_shortcut() {
+        let f7 = 0x76;
+        assert_eq!(route(WM_KEYDOWN, f7, 0, true, 0x79, 0x78, false), For::Menu);
+        assert_eq!(route(WM_KEYDOWN, f7, 0, true, 0x79, f7 as u8, false), For::Figures);
+        assert_eq!(route(WM_KEYDOWN, f7, 0, true, 0x79, f7 as u8, true), For::Menu);
+        assert_eq!(route(WM_KEYDOWN, f7, 0, false, 0x79, 0x78, false), For::Windows);
     }
 
     #[test]

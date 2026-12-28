@@ -70,6 +70,15 @@ impl Item {
                 }
             }
             Is::Custom { value, next, .. } => choice(value.clone(), self.style.index(*next), self.style.order.len()),
+            Is::Fixed { value, .. } if matches!(self.key, "first_person" | "first_person_fov") => {
+                // Keep the stored spelling for conditional visibility and
+                // use the same choice labels as editable camera controls.
+                let text = super::super::catalog_source::definitions()
+                    .find(|d| d.key == self.key)
+                    .and_then(|d| d.choice_index(value).map(|i| catalog::choice(self.key, d.choices[i].text)))
+                    .map_or_else(|| value.clone(), |text| text.into_owned());
+                Control::Fixed(text)
+            }
             Is::Fixed { value, .. } => Control::Fixed(value.clone()),
             Is::Unavailable(reason) => Control::Fixed((*reason).into()),
             Is::Key(text) => Control::Key { text: if listening { "Press a key".into() } else { text.clone() }, listening },
@@ -491,6 +500,41 @@ mod tests {
                 assert!((0..2).all(|n| panel.at[n] + panel.size[n] <= size[n]));
                 assert!(panel.texels.iter().any(|&p| p >> 24 != 0));
             }
+        }
+    }
+
+    #[test]
+    fn fixed_camera_labels_use_the_catalog_and_still_control_fov_visibility() {
+        for (raw, label) in [("off", "Off"), ("on", "Everywhere"), ("vehicles", "In vehicles")] {
+            let mut camera = option("first_person", None);
+            camera.is = Is::Fixed { value: raw.into(), by: "LARP_FIRST_PERSON" };
+            let mut menu = Menu::new(arrange(vec![camera, option("first_person_fov", None)], controller::leaf(false).items, None, false));
+            menu.leaf = menu.leaves.iter().position(|page| page.name == "Display").unwrap();
+            let rows = &menu.leaves[menu.leaf].items;
+            assert_eq!(rows.iter().any(|item| item.key == "first_person_fov"), raw != "off");
+            menu.places[menu.leaf] = rows.iter().position(|item| item.key == "first_person").unwrap();
+            let panel = menu.build(None);
+            let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+            assert!(matches!(&row.control, Control::Fixed(text) if text == label));
+        }
+    }
+
+    #[test]
+    fn display_shows_all_three_camera_modes_and_only_relevant_field_of_view() {
+        for (pick, expected, visible) in [
+            (None, "Off", false), (Some(0), "Off", false),
+            (Some(1), "Everywhere", true), (Some(2), "In vehicles", true),
+        ] {
+            let options = vec![option("first_person", pick), option("first_person_fov", None)];
+            let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+            menu.leaf = menu.leaves.iter().position(|page| page.name == "Display").unwrap();
+            let rows = &menu.leaves[menu.leaf].items;
+            assert_eq!(rows.iter().any(|item| item.key == "first_person_fov"), visible);
+            let index = rows.iter().position(|item| item.key == "first_person").unwrap();
+            menu.places[menu.leaf] = index;
+            let panel = menu.build(None);
+            let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+            assert!(matches!(&row.control, Control::Stepper { value, count: 3, .. } if value == expected));
         }
     }
 

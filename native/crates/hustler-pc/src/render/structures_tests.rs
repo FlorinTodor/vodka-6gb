@@ -260,6 +260,19 @@ fn rays_hit_what_the_engine_described() {
     s.d.quiet();
 }
 
+#[test]
+fn a_radeon_waits_for_a_structure_to_be_built() {
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(mut s) = Scene::new() else { return };
+    let never = s.d.r.rays.take(0x1000).unwrap();
+    s.show(never);
+    assert_eq!(s.hits(), [MISS; 8]);
+    assert_eq!(s.d.count(|c| &c.left_out), u64::from(s.d.r.rays.waits_for_built));
+    s.top(&[]);
+    assert_eq!(s.hits(), [MISS; 8]);
+    assert_eq!(s.d.count(|c| &c.left_out), u64::from(s.d.r.rays.waits_for_built));
+}
+
 /// A ray into the structure each of five places of the view heap shows, as a light names its own: 1 where the shift list says that there is none,
 /// 2 for a miss, and what it hit (the instance's number behind a hundred).
 const NUMBERED: &str = "

@@ -625,6 +625,34 @@ fn plan_finds_preset_overrides_with_inherited_windows_key_casing() {
 }
 
 #[test]
+fn direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation() {
+    const KEY: &str = "LARP_REFLEX_CPU_SLEEP";
+    const CHILD: &str = "VODKA_TEST_NVAPI_REFLEX";
+    const PROFILE: &str = "VODKA_NATIVE_ALLOW_PROFILE";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation"])
+            .env(CHILD, "1").env(KEY, "never").env(PROFILE, "1").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("direct reflex");
+    let cleared = |cmd: &Command, key: &str| cmd.get_envs().any(|(k, v)| k == key && v.is_none());
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let play = dir.session("play", args).unwrap();
+        let cmd = play.runtime(&dir.0, false);
+        assert!(cleared(&cmd, PROFILE));
+        let cpu = cmd.get_envs().find(|(k, _)| *k == KEY).map_or(Some(OsStr::new("never")), |(_, v)| v);
+        assert_eq!(cpu, Some(OsStr::new("never")), "{args:?}");
+    }
+    let standalone = dir.session("play", &["--nvidia"]).unwrap();
+    for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &["--no-nvidia"]).unwrap().runtime(&dir.0, false)] {
+        assert!(cleared(&cmd, KEY) && cleared(&cmd, PROFILE));
+    }
+}
+
+#[test]
 fn standalone_forwards_only_the_streamline_reflex_diagnostics_for_nvidia() {
     const CHILD: &str = "VODKA_TEST_SL_REFLEX";
     let settings = [

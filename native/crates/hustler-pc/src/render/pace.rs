@@ -138,8 +138,13 @@ impl Pace {
             }
             held = pacer.arrived(now, every.as_micros() as u32).unwrap_or_default();
         }
-        let slept = remaining(event, left.max(held).min(limit), || now.elapsed(), super::reflex::before_pace);
-        sleep(slept);
+        let cap = left.min(limit);
+        let target = cap.max(held.min(limit));
+        let wait = remaining(event, target, || now.elapsed(), super::reflex::before_pace);
+        let started = Instant::now();
+        let elapsed = started.duration_since(now);
+        let slept = sleep_until(started, wait.min(target.saturating_sub(elapsed)));
+        super::reflex::nvapi::paced(cap_wait(cap, target, elapsed, slept).as_micros() as u64);
         if let Some((_, pacer)) = even.as_deref_mut() {
             pacer.released(Instant::now());
         }
@@ -183,17 +188,23 @@ fn remaining(event: u32, target: Duration, elapsed: impl Fn() -> Duration, befor
     target.saturating_sub(elapsed())
 }
 
-fn sleep(time: Duration) {
+// As in Normal, an adaptive hold (including its oversleep) says nothing about the engine's cap.
+fn cap_wait(cap: Duration, target: Duration, elapsed: Duration, blocked: Duration) -> Duration {
+    if target > cap { blocked.min(cap.saturating_sub(elapsed)) } else { blocked }
+}
+
+fn sleep_until(started: Instant, time: Duration) -> Duration {
     if time.is_zero() {
-        return;
+        return Duration::ZERO;
     }
-    let until = Instant::now() + time;
+    let until = started + time;
     if let Some(most) = time.checked_sub(AWAKE) {
         std::thread::sleep(most);
     }
     while Instant::now() < until {
         std::hint::spin_loop();
     }
+    started.elapsed()
 }
 
 #[cfg(test)]
@@ -201,6 +212,16 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn reflex_does_not_count_the_adaptive_hold_as_a_frame_cap() {
+        assert_eq!(cap_wait(Duration::ZERO, 3 * MS, Duration::ZERO, 3 * MS), Duration::ZERO);
+        assert_eq!(cap_wait(2 * MS, 5 * MS, MS, 6 * MS), MS);
+        assert_eq!(cap_wait(2 * MS, 5 * MS, 3 * MS, 2 * MS), Duration::ZERO);
+        assert_eq!(cap_wait(2 * MS, 5 * MS, 6 * MS, Duration::ZERO), Duration::ZERO);
+        assert_eq!(cap_wait(2 * MS, 2 * MS, MS, 3 * MS), 3 * MS);
+        assert_eq!(sleep_until(Instant::now(), Duration::ZERO), Duration::ZERO);
+    }
 
     #[test]
     fn the_submission_marker_cannot_extend_the_picture_deadline() {
@@ -298,7 +319,8 @@ mod tests {
         let mut ready = began;
         for n in 0..140 {
             ready = ready.max(Instant::now() - 8 * MS) + if n % 2 == 0 { 12 * MS } else { 20 * MS };
-            sleep(ready.saturating_duration_since(Instant::now()));
+            let start = Instant::now();
+            sleep_until(start, ready.saturating_duration_since(start));
             assert!(p.wait(PICTURE, u32::MAX, 0).0);
             shown.push(Instant::now());
         }

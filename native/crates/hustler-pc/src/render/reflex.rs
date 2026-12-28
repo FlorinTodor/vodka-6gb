@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use Normal's direct NVAPI Reflex path when Streamline cannot initialize.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Streamline frame limits (5080a450) to Native's pace clock.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Reflex opt-in and frame activation tracking (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -17,6 +18,33 @@ use windows::Win32::System::Threading::GetCurrentThread;
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 use super::streamline;
+
+pub(super) mod nvapi;
+
+fn direct(nvidia: bool, requested: bool, streamline: bool, play: bool) -> bool {
+    nvidia && requested && !streamline && play
+}
+
+/// Called once after selecting the device, before any title threads run.
+pub(crate) fn install() -> bool {
+    if streamline::reflex_ready() {
+        return true;
+    }
+    let Some(card) = super::card::get() else { return false };
+    let play = std::env::var_os("VODKA_NATIVE_VALIDATE").is_none() && super::only_compiles().is_none() && !super::only_collects();
+    if direct(card.nvidia, streamline::wanted(), streamline::reflex_ready(), play) {
+        nvapi::bind(&card.device);
+    }
+    nvapi::bound()
+}
+
+fn ready() -> bool {
+    streamline::reflex_ready() || nvapi::bound()
+}
+
+fn intel_pause() -> bool {
+    paused(super::xefg::presents() || (nvapi::bound() && super::framegen::plan().1))
+}
 
 /// Streamline's numbers for what a marker says.
 const SIMULATION: [u32; 2] = [0, 1];
@@ -97,6 +125,7 @@ fn timing(chosen: u32, requested: u32) -> (u32, Option<Output>) {
 #[derive(Default)]
 struct Row {
     active: bool,
+    raw: nvapi::Session,
     limit_us: u32,
     refused_output: Option<Output>,
     activation: u64,
@@ -130,7 +159,13 @@ impl Row {
         self.limit_us = limit_us;
         self.refused_output = if mode != 0 && said != 0 { output } else { None };
         given.store(attempt(mode, said), Relaxed);
-        tracing::info!(limit_us, markers_opt = streamline::markers_to_optimize(), "Reflex: {} (Streamline says {said})", ["off", "on", "on with boost"][mode.min(2) as usize]);
+        let name = ["off", "on", "on with boost"][mode.min(2) as usize];
+        if nvapi::bound() {
+            self.raw.start();
+            tracing::info!("Reflex: {name} (NVAPI says {said})");
+        } else {
+            tracing::info!(limit_us, markers_opt = streamline::markers_to_optimize(), "Reflex: {name} (Streamline says {said})");
+        }
     }
 
     fn begin(&mut self, activation: u64, frame: u64) -> bool {
@@ -253,7 +288,13 @@ fn attempt(mode: u32, code: i32) -> u64 {
 
 pub(crate) fn status() -> String {
     let (chosen, mode) = streamline::reflex_modes();
-    status_for(chosen, mode, paused(super::xefg::presents()), streamline::reflex_ready(), GIVEN.load(Relaxed)).into()
+    let mode = if nvapi::bound() { chosen } else { mode };
+    let notice = status_for(chosen, mode, intel_pause(), ready() && !nvapi::failed(), GIVEN.load(Relaxed));
+    if notice.is_empty() && chosen != 0 && nvapi::bound() {
+        "Using the NVIDIA driver directly (NVAPI).".into()
+    } else {
+        notice.into()
+    }
 }
 
 fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> &'static str {
@@ -261,7 +302,7 @@ fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> 
         return if chosen == 0 { "" } else { "Paused while XeSS owns presentation." };
     }
     if !ready {
-        return if chosen == 0 { "" } else { "Not available: NVIDIA Reflex needs Streamline." };
+        return if chosen == 0 { "" } else { "Not available: Reflex needs NVIDIA support through Streamline or NVAPI." };
     }
     if given as u32 != mode {
         return "Given to the driver at the title's next frame.";
@@ -274,8 +315,22 @@ fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> 
 
 /// Serialize the mode change with markers. Sleep and the engine run outside this lock.
 fn active() -> Option<MutexGuard<'static, Row>> {
-    if !streamline::reflex_ready() {
+    if !ready() {
         return None;
+    }
+    if nvapi::bound() {
+        loop {
+            let mut frames = row();
+            let mode = streamline::reflex_modes().0;
+            let paused = intel_pause();
+            if mode != 0 && !paused && !nvapi::initialized() {
+                drop(frames);
+                nvapi::initialize();
+                continue;
+            }
+            frames.apply(&GIVEN, mode, paused, 0, None, nvapi::mode);
+            return frames.active.then_some(frames);
+        }
     }
     let mut row = row();
     let (chosen, mode, requested) = streamline::reflex_request();
@@ -285,7 +340,8 @@ fn active() -> Option<MutexGuard<'static, Row>> {
 }
 
 fn mark(kind: u32, frame: u64) {
-    COUNTS[4].fetch_add((streamline::reflex_marker(kind, frame) != 0).into(), Relaxed);
+    let code = if nvapi::bound() { nvapi::mark(kind, frame) } else { streamline::reflex_marker(kind, frame) };
+    COUNTS[4].fetch_add((code != 0).into(), Relaxed);
 }
 
 /// The engine's functions as they were.
@@ -308,13 +364,17 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
         LATELY.set(Some(to));
         result
     };
-    let Some((activation, limit)) = active().map(|row| (row.activation, row.limit_us)) else {
+    let Some((activation, sleep)) = active().map(|mut row| {
+        let sleep = if nvapi::bound() { row.raw.before_tick() } else { streamline::should_sleep(row.limit_us != 0) };
+        (row.activation, sleep)
+    }) else {
         return engine(state);
     };
     let frame = number();
-    if streamline::should_sleep(limit != 0) {
+    if sleep {
         let began = Instant::now();
-        COUNTS[4].fetch_add((streamline::reflex_sleep(frame) != 0).into(), Relaxed);
+        let code = if nvapi::bound() { nvapi::sleep() } else { streamline::reflex_sleep(frame) };
+        COUNTS[4].fetch_add((code != 0).into(), Relaxed);
         COUNTS[0].fetch_add(1, Relaxed);
         COUNTS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     }
@@ -332,7 +392,7 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
 
 /// The frame heaps turn: the tick has a frame for the render thread.
 pub(super) fn built() {
-    if !streamline::reflex_ready() {
+    if !ready() {
         return;
     }
     let mut row = row();
@@ -351,7 +411,7 @@ pub(crate) extern "system" fn posted(token: u64) -> u64 {
     if let Some(last) = LATELY.replace(Some(now)) {
         DRAWN.add(last, now);
     }
-    if streamline::reflex_ready() && !paused(super::xefg::presents()) {
+    if ready() && !intel_pause() {
         row().post(token);
     }
     engine(token)
@@ -367,7 +427,7 @@ pub(super) fn submits() {
 }
 
 pub(super) fn before_pace() {
-    if streamline::reflex_ready() && let Some(frame) = row().end_submission(Some(std::thread::current().id())) {
+    if ready() && let Some(frame) = row().end_submission(Some(std::thread::current().id())) {
         mark(SUBMISSION[1], frame);
     }
 }
@@ -403,11 +463,14 @@ fn bracket<T>(frames: &Mutex<Row>, frame: u64, mut emit: impl FnMut(u32, u64), c
             None
         }
     };
+    let start = nvapi::bound().then(Instant::now);
     let result = call();
+    let took = start.map(|s| s.elapsed().as_micros() as u64);
     if let Some(activation) = activation {
-        let row = frames.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut row = frames.lock().unwrap_or_else(PoisonError::into_inner);
         if row.activation == activation {
             emit(PRESENT[1], frame);
+            if let Some(us) = took { row.raw.shown(frame, us); }
         }
     }
     result
@@ -415,7 +478,8 @@ fn bracket<T>(frames: &Mutex<Row>, frame: u64, mut emit: impl FnMut(u32, u64), c
 
 /// What the log says of it now and then.
 pub(super) fn line() -> Option<String> {
-    streamline::reflex_ready().then(|| {
+    ready().then(|| {
+        nvapi::auto_line();
         let [sleeps, slept, ticked, own, refused] = COUNTS.each_ref().map(|c| c.load(Relaxed));
         let clocks = clocks();
         let frame = format!(
@@ -434,6 +498,13 @@ pub(super) fn line() -> Option<String> {
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
+
+    #[test]
+    fn direct_fallback_requires_nvidia_play_and_a_missing_streamline_backend() {
+        for bits in 0..16 {
+            assert_eq!(direct(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0), bits == 11);
+        }
+    }
 
     #[test]
     fn the_limit_needs_a_clock_and_follows_only_accepted_dlss_extras() {

@@ -132,6 +132,18 @@ fn owner(choice: u32, dlss: bool, fsr: bool, intel: bool) -> bool {
     choice == 3 || (choice == 0 && !dlss && !fsr && intel)
 }
 
+/// Direct Reflex has no DLSS-G backend. Protect a runnable request even
+/// before the first upscale selects the title's active render path.
+pub(super) fn direct_pacing() -> bool {
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
+    direct_request(choice, count, fsrfg::there(), xess.available())
+}
+
+fn direct_request(choice: u32, count: u32, fsr: bool, intel: bool) -> bool {
+    select(choice, count, true, false, fsr, intel).is_some()
+}
+
 /// Take one decision for both presents. F10 can change it concurrently.
 pub(super) fn plan() -> (Option<Generator>, bool) {
     let xess = Xess::current();
@@ -942,6 +954,19 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direct_reflex_holds_sleep_before_the_first_usable_upscale() {
+        for choice in [0, 2] {
+            assert!(select(choice, 1, false, false, true, false).is_none());
+            assert!(direct_request(choice, 1, true, false));
+            assert!(!direct_request(choice, 0, true, false));
+            assert!(!direct_request(choice, 1, false, false));
+        }
+        assert!(!direct_request(1, 1, true, true));
+        assert!(!direct_request(3, 1, true, false));
+        assert!(direct_request(3, 1, false, true));
     }
 
     #[test]

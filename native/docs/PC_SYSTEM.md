@@ -69,7 +69,8 @@ Most options are fields of the engine's own settings, for which the console's ve
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, and the four effects of the screen that the engine has no setting
 for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
-(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. HDR10 needs a compatible display with Windows HDR enabled.
+(see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs NVIDIA support through Streamline or NVAPI.
+HDR10 needs a compatible display with Windows HDR enabled.
 
 **Play native** reads **Frame generation** and **Frame generation type** from the active desktop profile at launch.
 In **F10 > Graphics > Smoothness and response**, select Off to stop generation or Auto to let Native choose the
@@ -90,6 +91,17 @@ Reflex mode still applies, including Off. Remove the override and restart to res
 Anti-Lag 2 pauses during frame generation.
 Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`
 can lock the respective controls without overwriting the file.
+
+With NVIDIA support enabled, Native uses Streamline for Reflex when available. If Streamline cannot start,
+Native can use the selected NVIDIA device directly through NVAPI. F10 identifies this fallback. It supplies
+Reflex only. DLSS frame generation still requires Streamline. Turning Reflex off before the first tick avoids
+loading NVAPI for Reflex. The fallback never edits an NVIDIA application profile.
+
+For direct NVAPI, set `LARP_REFLEX_CPU_SLEEP` before launch. The default `auto` pauses the driver's low latency
+mode and sleep while sustained GPU reports show that the CPU limits the frame rate. Markers continue.
+Missing or stale measurements keep sleep enabled. Use `always` to keep the sleep or `never` to skip it.
+Frame generation that needs the sleep takes priority, and XeSS still follows the opt-in above.
+Remove the override and restart for automatic pacing.
 
 For Streamline diagnostics, set these variables before launching with NVIDIA support. Restart after changing them.
 

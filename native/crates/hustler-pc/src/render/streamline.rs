@@ -94,12 +94,12 @@ pub(crate) fn hold_back(mode: Option<f64>) {
     MODE.store(mode.map_or(1, |n| n.clamp(0.0, 2.0) as u32), Relaxed);
 }
 
-fn wanted() -> bool {
+pub(super) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
     *WANTED.get_or_init(|| std::env::var("LARP_PC_STREAMLINE").is_ok_and(|v| v.trim() == "1"))
 }
 
-/// Whether the option `reflex` does something: asked for, and nothing has failed (so far).
+/// Whether Streamline is requested and nothing has failed so far.
 pub(crate) fn there() -> bool {
     wanted() && MISSING.get().is_none()
 }
@@ -582,7 +582,7 @@ pub(crate) fn init(card: LUID) {
         chosen_runtime();
     }
     if let Err(why) = load_and_init(card, intel) {
-        tracing::warn!(folder = %folder().display(), "Streamline: {why}; no frame generation and no Reflex");
+        tracing::warn!(folder = %folder().display(), "Streamline: {why}; DLSS frame generation and Streamline Reflex unavailable");
         let _ = MISSING.set(why);
     }
 }

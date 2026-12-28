@@ -241,7 +241,7 @@ fn picture_size_rejects_empty_or_truncated_surfaces() {
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
         super::sharpen::trim_disabled();
-        let (generator, intel) = framegen::plan();
+        let ((generator, intel), _pair) = reflex::nvapi::plan();
         self.show_with(planes, generator, framegen::take(), intel)
     }
 
@@ -484,6 +484,7 @@ impl State {
         }
         retired?;
         done?;
+        reflex::nvapi::presented(number, generator.is_some());
         self.covered += u64::from(over.is_some());
         self.shown += 1;
         // Use the same completed frame for both overlays. Read the accepted
@@ -757,7 +758,9 @@ impl Air {
         // SAFETY: a fence of ours. (Without an event the call itself waits.)
         unsafe {
             if self.fence.GetCompletedValue() < n {
+                let since = Instant::now();
                 self.fence.SetEventOnCompletion(n, Default::default()).map_err(err("a present"))?;
+                reflex::nvapi::waited(since.elapsed().as_micros() as u64);
             }
         }
         Ok(())

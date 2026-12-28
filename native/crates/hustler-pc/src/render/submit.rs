@@ -121,7 +121,9 @@ impl Word {
             // SAFETY: the word, and what it was, for as long as the call takes. (It comes back at once if that is not what is there any more.)
             late = unsafe { WaitOnAddress(self.value.as_ptr().cast(), (&raw const now).cast(), 8, Some(ASLEEP)) }.is_err();
         }
-        SLEPT.fetch_add(since.elapsed().as_micros() as u64, Relaxed);
+        let waited = since.elapsed().as_micros() as u64;
+        SLEPT.fetch_add(waited, Relaxed);
+        super::reflex::nvapi::waited(waited);
         slow::spent(On::Card, since.elapsed());
         over(if late { 3 } else { 2 });
     }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the active profile's driver cache controls to Play native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
@@ -81,17 +82,18 @@ fn play_command(
     // The separate Play button uses the standalone cache but the same
     // installed mods as Renderer. Only forward folders the Mods page accepts.
     cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
-    if let Ok(root) = crate::mods::runner(config) {
+    let runner = crate::mods::runner(config);
+    for (key, value) in config::custom_env(&launch.custom_env)? {
+        match key.as_str() {
+            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
+            "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY" if runner.is_ok() => cmd.env(key, value),
+            _ => continue,
+        };
+    }
+    if let Ok(root) = runner {
         cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
         if let Some(identity) = crate::mods::native_vise_identity(root) {
             cmd.env("VODKA_NATIVE_VISE", identity);
-        }
-        // Keep the standalone environment isolated except for these two
-        // mod restrictions from the active profile.
-        for (key, value) in config::custom_env(&launch.custom_env)? {
-            if matches!(key.as_str(), "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY") {
-                cmd.env(key, value);
-            }
         }
         if launch.disable_native_mods || crate::mods::inherited_mod_opt_out() {
             cmd.env("LARP_NO_MODS", "1");
@@ -926,6 +928,23 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn native_cache_controls_do_not_require_a_mod_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        assert!(crate::mods::runner(&saved).is_err());
+        saved.launch.custom_env = "larp_driver_cache_warm = off; LARP_DRIVER_CACHE_TRIM=pressure; LARP_DRIVER_CACHE_OTHER=1".into();
+        let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+        let value = |key: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v?.to_str());
+        assert_eq!(value("LARP_DRIVER_CACHE_WARM"), Some("off"));
+        assert_eq!(value("LARP_DRIVER_CACHE_TRIM"), Some("pressure"));
+        assert_eq!(value("LARP_DRIVER_CACHE_OTHER"), None);
     }
 
     #[test]

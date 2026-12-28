@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check driver cache overrides in play and preparation.
 // VODKA Continued, 2026-12-28. Check raw reflections in the standalone NVIDIA launch environment.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
@@ -650,6 +651,41 @@ fn direct_reflex_sleep_does_not_grant_profile_access_or_reach_validation() {
     let standalone = dir.session("play", &["--nvidia"]).unwrap();
     for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &["--no-nvidia"]).unwrap().runtime(&dir.0, false)] {
         assert!(cleared(&cmd, KEY) && cleared(&cmd, PROFILE));
+    }
+}
+
+#[test]
+fn driver_cache_controls_reach_only_play_even_without_dlss() {
+    const CHILD: &str = "VODKA_TEST_CACHE_CONTROLS";
+    let settings = [("LARP_DRIVER_CACHE_WARM", " OFF "), ("LARP_DRIVER_CACHE_TRIM", "pressure")];
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::driver_cache_controls_reach_only_play_even_without_dlss"])
+            .env(CHILD, "1").envs(settings).env("LARP_DRIVER_CACHE_OTHER", "1").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("driver cache");
+    let preview = dir.session("plan", &["--no-nvidia"]).unwrap().runtime(&dir.0, false);
+    for (key, value) in settings {
+        assert_eq!(preset_request(&preview, key), Some(OsStr::new(value)));
+    }
+    for args in [&["--no-nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", args).unwrap();
+        let play = session.runtime(&dir.0, false);
+        let check = session.runtime(&dir.0, true);
+        for (key, value) in settings {
+            assert_eq!(preset_request(&play, key), Some(OsStr::new(value)));
+            assert!(check.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none()));
+        }
+        if !session.hosted {
+            assert!(play.get_envs().any(|(k, v)| k == "LARP_DRIVER_CACHE_OTHER" && v.is_none()));
+        }
+    }
+    let prepare = dir.session("prepare", &["--nvidia"]).unwrap().runtime(&dir.0, false);
+    for (key, _) in settings {
+        assert!(prepare.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none()));
     }
 }
 

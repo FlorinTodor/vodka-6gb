@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep driver cache controls on play regardless of the installed upscalers.
 // VODKA Continued, 2026-12-28. Honor the raw reflection override on standalone NVIDIA play.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
@@ -871,6 +872,13 @@ impl Session {
 
     fn configured(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
+        for key in ["LARP_DRIVER_CACHE_WARM", "LARP_DRIVER_CACHE_TRIM"] {
+            if check || self.action == Action::Prepare {
+                cmd.env_remove(key);
+            } else if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
             .env("LARP_CACHE_DIR", self.root.join("cache"));

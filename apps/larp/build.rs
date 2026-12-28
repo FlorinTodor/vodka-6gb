@@ -133,24 +133,12 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
-/// Replacement compute shaders that also build an NVAPI op98 sidecar variant.
-const NVAPI_OP98_SHADERS: [&str; 6] = [
-    "08e50a381bf0a55d.compute",
-    "0fa0a1fcb90a8d21.compute",
-    "381ef16494cc782d.compute",
-    "41d9434155880e8a.compute",
-    "6d7fe7745ab9c6d8.compute",
-    "8e5d070d8d4793ea.compute",
-];
-
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, flags: &[&str]) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021"])
-        .args(flags)
-        .arg("-Qstrip_reflect")
+        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"])
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -190,21 +178,13 @@ fn stage_replacements(out: &Path, built: &[PathBuf]) {
         if sidecar.is_file() {
             stage(&dir.join("nvidia-od"), &[sidecar]);
         }
-        let op98: Vec<PathBuf> = NVAPI_OP98_SHADERS
-            .iter()
-            .map(|name| out.join("nvidia-op98").join(format!("{name}.dxil")))
-            .filter(|p| p.is_file())
-            .collect();
-        if !op98.is_empty() {
-            stage(&dir.join("nvidia-op98"), &op98);
-        }
     }
 }
 
 // The output directory is locked across builds. Within a build every job
 // owns a distinct destination (and staging file). Limit parallel DXC memory
 // use even on large machines, and keep cargo -j1 serial.
-fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &[&str])>, failed: &mut Vec<String>) {
+fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<String>) {
     if jobs.is_empty() {
         return;
     }
@@ -218,7 +198,7 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &[&str])>, failed: &mut Vec<
     let queue = std::sync::Mutex::new(jobs.into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
-            .filter_map(|(from, to, profile, flags)| compile(&compiler, from, &to, profile, flags).err())
+            .filter_map(|(from, to, profile, opt)| compile(&compiler, from, &to, profile, opt).err())
             .collect::<Vec<_>>()
     };
     std::thread::scope(|scope| {
@@ -284,7 +264,7 @@ fn replacements() {
         }
         let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         if !fresh(&to) {
-            jobs.push((path.as_path(), to, profile, &["-O3"][..]));
+            jobs.push((path.as_path(), to, profile, "-O3"));
         }
         if name == "191ecaed66eea3b1.compute" {
             let dir = out.join("nvidia-od");
@@ -292,16 +272,7 @@ fn replacements() {
             println!("cargo:rerun-if-changed={}", dir.display());
             let od = dir.join(format!("{name}.dxil"));
             if !fresh(&od) {
-                jobs.push((path.as_path(), od, profile, &["-Od"][..]));
-            }
-        }
-        if NVAPI_OP98_SHADERS.contains(&name) {
-            let dir = out.join("nvidia-op98");
-            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-            println!("cargo:rerun-if-changed={}", dir.display());
-            let op98 = dir.join(format!("{name}.dxil"));
-            if !fresh(&op98) {
-                jobs.push((path.as_path(), op98, profile, &["-O3", "-D", "LARP_NVAPI_OP98=1"][..]));
+                jobs.push((path.as_path(), od, profile, "-Od"));
             }
         }
     }

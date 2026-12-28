@@ -175,7 +175,7 @@ fn pipeline_keys() {
                 "fn folder()",
             )),
         ],
-        "816245c47c120cd4c33719851d9d9cd1e21fe8f2742905479cd1dcd47e51702b",
+        "2e907ba86cacda9d97b7773c93b73997076e1b01cc0fb788f06551921789b738",
     );
     pin(
         "pipeline keys",
@@ -204,7 +204,7 @@ fn pipeline_keys() {
         ],
         // With the path tracing's buffer in host.rs: a root parameter that only its passes get,
         // and only with VODKA_PT_FULL=1 (`full_pt::takes_world`). Without it the keys are the same.
-        "2c2fdc9a7a9f1cd6df42cc4065c16432a8cab403a9c1bf0740b5b19ae16e1464",
+        "eb170b5a1d38aa145b6ce9de22f245557c1839e9bd06f9c3e3f1beac44879b69",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.
@@ -257,7 +257,7 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        "c94b4aaedde5ef7fab3735ffeecc3c26178a88159bd47be64ed94c35787da27a",
+        "469369d8fff264542f53971d750ad0006700ee722baa91244cb31cf17c167fd3",
     );
 }
 
@@ -319,7 +319,7 @@ fn shipped_replacements() {
             (name, digest)
         })
         .collect();
-    assert_eq!(expected.len(), 190);
+    assert_eq!(expected.len(), 184);
     let mut names = Vec::new();
     for path in files(&dir) {
         let name = path
@@ -563,10 +563,4 @@ bd80b02ebb430507d2e48411f2ffac5aadf8275dbed9c41a9017690730448902  fb515ca95d694c
 6607ca2d6fe7a3a68511d8937510fff7b8edcbf689046a33ab72275a9dc9ffd3  ffd9788ba9fec033.compute.dxil
 b062bcbae0784633e844c091168ccc1a0abd39a49ced1e243ce3b8761eae179e  ffd9788ba9fec033.compute.views
 bf9e3fb3ce0fd55641827a7511dd027b68774deb2af7d50894310cbc66a2332b  nvidia-od/191ecaed66eea3b1.compute.dxil
-dfab88d19bbff3078428cf7cedfdd07732051c570dd5c651ff42662bdac91a34  nvidia-op98/08e50a381bf0a55d.compute.dxil
-6692e042379dd6eee57fcdd30ef2f85a630b8b32e7af09d5ae22d2b37abb80e8  nvidia-op98/0fa0a1fcb90a8d21.compute.dxil
-4c58f9a5127b06eba29285403be7e0cf7992af500f2d54c7d070cd37c7d52981  nvidia-op98/381ef16494cc782d.compute.dxil
-ca69f56bfb578769e95a9636cfac9d897888f40a1b701ed0e224906d0ffba3c4  nvidia-op98/41d9434155880e8a.compute.dxil
-12c7dc4881dccb454437746d847eeca9fd8dc259e249be47f21da1fe36c590f1  nvidia-op98/6d7fe7745ab9c6d8.compute.dxil
-427aa778f6b386f39762407c43f12448d04b243d72ec1d7f5bca78a21b0ae65b  nvidia-op98/8e5d070d8d4793ea.compute.dxil
 ";

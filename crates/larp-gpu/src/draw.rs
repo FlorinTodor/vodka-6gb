@@ -9894,26 +9894,6 @@ impl State {
                 #[cfg(feature = "diagnostics")]
                 crate::nullviews::root_made(stage.shader.stage, &stage.shader.hash);
             }
-            if let Some(param) = stage.nvapi_extn_param {
-                let Some((_, host, heap_key, ..)) = list_ctx else {
-                    once!("dispatch: dropped, NVAPI op98 extension table without a bound view heap");
-                    return false;
-                };
-                let key = (heap_key, 0xFF);
-                let slot = if let Some(&slot) = self.null_shape_slots.get(&key) {
-                    slot
-                } else {
-                    let Some(slot) = self.single(heap_key, host) else {
-                        once!("dispatch: dropped, no free dynamic slot for NVAPI op98 extension table");
-                        return false;
-                    };
-                    crate::rt::nvapi::null_extn_view(host, slot);
-                    self.null_shape_slots.insert(key, slot);
-                    slot
-                };
-                // SAFETY: an open list; `slot` holds a null 256-byte structured UAV in the bound view heap.
-                unsafe { self.sent.set(list, compute, param, Arg::Table, host.gpu_handle(slot).ptr) };
-            }
         }
         self.sent.sync_epochs(compute, epochs(), p.static_data_params, p.rtas_params);
         self.sent.finish(list, compute);
@@ -15633,7 +15613,6 @@ impl State {
         self.host_views.retain(|key, index| keep(key.heap(), *index));
         self.const_raw_srv.retain(|&(heap, ..), index| keep(heap, *index));
         self.table_srv_slot_cache.retain(|&(heap, ..), binding| keep(heap, binding.slot));
-        self.null_shape_slots.retain(|&(heap, _), index| keep(heap, *index));
         self.last_list_view = (0, 0, 0);
         self.singles = singles;
         self.bundle_slots = bundle_slots;

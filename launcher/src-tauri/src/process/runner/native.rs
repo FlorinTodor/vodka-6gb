@@ -57,7 +57,7 @@ fn desktop_packages(cmd: &mut Command, launch: &config::LaunchOptions, arch: &st
     let hook = nvidia_hook(launch, Some(arch));
     if matches!(hook, NvidiaHook::MfgFrom2x | NvidiaHook::MfgFrom3x) {
         cmd.args(["--desktop-mfg-from", if hook == NvidiaHook::MfgFrom2x { "2" } else { "3" }]);
-        if !launch.mfg_unlocker.as_os_str().is_empty() {
+        if launch.mfg_unlocker.is_file() {
             cmd.arg("--desktop-mfg-file").arg(&launch.mfg_unlocker);
         }
     }
@@ -512,6 +512,8 @@ mod tests {
         let custom = tempfile::tempdir().unwrap();
         config.launch.mfg_unlocker = custom.path().join("custom path.dll");
         config.launch.dlss_int8 = "off".into();
+        assert_eq!(options(&config, rtx, "ada"), ["--desktop-mfg-from", "3"], "a file that is gone is left out");
+        fs::write(&config.launch.mfg_unlocker, []).unwrap();
         assert_eq!(options(&config, rtx, "ada"), [
             "--desktop-mfg-from", "3", "--desktop-mfg-file", config.launch.mfg_unlocker.to_str().unwrap(),
         ]);

@@ -2084,7 +2084,7 @@ export default {
   "Measure frame rates with VIrage and compare runs.": "VIrage ile kare hızını ölç ve çalıştırmaları karşılaştır.",
   "Choose the game, VODKA and data folders in Settings first.": "Önce Ayarlar’da oyun, VODKA ve veri klasörlerini seç.",
   "Close the game before starting VIrage.": "VIrage’i başlatmadan önce oyunu kapat.",
-  "First run downloads VIrage (~6.4 MB) from GitHub.": "İlk çalıştırmada VIrage (yaklaşık 6,4 MB) GitHub’dan indirilir.",
+  "First run downloads VIrage (~9.5 MB) from GitHub.": "İlk çalıştırmada VIrage (yaklaşık 9,5 MB) GitHub’dan indirilir.",
   "Downloading VIrage…": "VIrage indiriliyor…",
   "Delete": "Sil",
   "Delete this run and its files?": "Bu test ve dosyaları silinsin mi?",
@@ -2418,4 +2418,5 @@ export default {
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "3 ila 16 İngilizce harf veya rakam kullan. Arada boşluk, _ ve - kullanılabilir.",
   "This server cannot be joined from here.": "Bu sunucuya buradan katılamazsın.",
   "FasterMP": "FasterMP",
+  "This run was measured with another version of VIrage.": "Bu çalıştırma başka bir VIrage sürümüyle ölçüldü.",
 } satisfies Record<string, string>

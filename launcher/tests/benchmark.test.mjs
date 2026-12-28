@@ -14,7 +14,7 @@ function load(file, bindings, result) {
 
 function fixture(overrides = {}) {
   const calls = []
-  const idle = { active: false, cacheReady: false, downloading: false, virageInstalled: false, virageVersion: '0.7.3', runs: [] }
+  const idle = { active: false, cacheReady: false, downloading: false, virageInstalled: false, virageVersion: '1.0.0', runs: [] }
   const options = modules.find(module => module.fileName === 'render.ts').statements
     .find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'resolutionOptions')
   const resolutionOptions = runInNewContext(launcherScript(options.getText() + '\n;resolutionOptions'), {
@@ -31,7 +31,7 @@ function fixture(overrides = {}) {
     benchmarkHistory: async () => idle, updateChrome() {}, definitions: new Map(),
     flushPendingWrites: async () => calls.push('flush'), startBenchmark: async () => calls.push('start'),
     ...overrides,
-  }, '({ page, renderBenchmark, renderDetail, manageRun, refresh, start })')
+  }, '({ page, renderBenchmark, renderDetail, manageRun, refresh, start, selectable, unavailableReason, reportRuns })')
   api.page.history = { ...idle }
   return { ...api, calls }
 }
@@ -153,6 +153,23 @@ test('Runs show their peak video memory, and older ones without a record a dash'
   assert.doesNotMatch(renderDetail(page.history.runs[1]), /Peak VRAM/)
   page.history.runs = [run('b', null)]
   assert.doesNotMatch(renderBenchmark(), / GB<\/td>/)
+})
+
+test('Runs are compared only if the same generation of VIrage measured them', () => {
+  const { page, selectable, unavailableReason, reportRuns } = fixture()
+  const run = (id, virage) => ({
+    id, virage, batch: 'b', variant: 0, repeat: 1, warmup: false, started: 1, track: 'atlantic', trackHash: 't', status: 'complete',
+    passes: [], settings: {}, summary: { fps_mean: 60, frametime_p95_ms: 20, frametime_p99_ms: 25 },
+  })
+  const [old, one, next] = page.history.runs = [run('a', '0.7.3'), run('b', '1.0.0'), run('c', '1.0.1')]
+  page.selected = ['b']
+  assert.equal(selectable(next), true)
+  assert.equal(selectable(old), false)
+  assert.match(unavailableReason(old), /another version of VIrage/)
+  page.selected = ['b', 'c']
+  assert.equal(reportRuns().length, 2)
+  page.selected = ['a', one.id]
+  assert.equal(reportRuns(), undefined)
 })
 
 test('Missing load counters explain how to rebuild them, other failures do not', () => {

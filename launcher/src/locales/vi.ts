@@ -2012,7 +2012,7 @@ export default {
   "Measure frame rates with VIrage and compare runs.": "Đo tốc độ khung hình bằng VIrage và so sánh các lần chạy.",
   "Choose the game, VODKA and data folders in Settings first.": "Trước tiên, hãy chọn thư mục game, VODKA và dữ liệu trong Cài đặt.",
   "Close the game before starting VIrage.": "Hãy đóng game trước khi khởi động VIrage.",
-  "First run downloads VIrage (~6.4 MB) from GitHub.": "Lần chạy đầu sẽ tải VIrage (~6.4 MB) từ GitHub.",
+  "First run downloads VIrage (~9.5 MB) from GitHub.": "Lần chạy đầu sẽ tải VIrage (~9.5 MB) từ GitHub.",
   "Downloading VIrage…": "Đang tải VIrage…",
   "Delete": "Xóa",
   "Delete this run and its files?": "Xóa lần chạy này và các tệp của nó?",
@@ -2589,4 +2589,5 @@ export default {
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "Dùng 3 đến 16 chữ cái tiếng Anh hoặc chữ số. Cho phép dấu cách, _ và - ở giữa.",
   "This server cannot be joined from here.": "Không thể tham gia máy chủ này từ đây.",
   "FasterMP": "FasterMP",
+  "This run was measured with another version of VIrage.": "Lượt này được đo bằng phiên bản VIrage khác.",
 } satisfies Record<string, string>

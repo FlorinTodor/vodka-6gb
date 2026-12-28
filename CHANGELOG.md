@@ -6,7 +6,7 @@ This beta includes everything from the two betas below.
 
 - **Native is the new default renderer, and Normal is now called Legacy.** New installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once and changes nothing without your yes. Its first start prepares shaders for several minutes. You can switch at any time under **Settings → Graphics → Renderer**.
 - **Stay on Legacy** for path tracing, on Linux, and on other graphics cards. With 8 GB of video memory or less it can also be the better choice, because Native needs about 0.4 GB more.
-- **The benchmark** in the launcher still measures Legacy, and now says so.
+- **The benchmark uses VIrage 1.0.0** by the **VIrage team**. The next benchmark downloads it (9.5 MB). It still measures Legacy, and the page now says so. Results of VIrage 0.7.3 stay visible but are not compared with new ones, because 1.0 measures frames in another way and two tracks changed. VIrage no longer records program names, so the launcher cannot name the programs that kept the PC busy.
 
 **NVIDIA with DLSS frame generation:** please use driver **617.42**. In our reports of the last day, 29 % of the crashes with 621.47 were one fault inside that driver, and none with 617.42. The change against it in Beta 1 did not help.
 

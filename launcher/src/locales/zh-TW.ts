@@ -2313,7 +2313,7 @@ export default {
   "Measure frame rates with VIrage and compare runs.": "使用 VIrage 測量影格率並比較各次執行。",
   "Choose the game, VODKA and data folders in Settings first.": "請先在設定中選擇遊戲、VODKA 和資料資料夾。",
   "Close the game before starting VIrage.": "啟動 VIrage 前請先關閉遊戲。",
-  "First run downloads VIrage (~6.4 MB) from GitHub.": "首次執行時會從 GitHub 下載 VIrage（約 6.4 MB）。",
+  "First run downloads VIrage (~9.5 MB) from GitHub.": "首次執行時會從 GitHub 下載 VIrage（約 9.5 MB）。",
   "Downloading VIrage…": "正在下載 VIrage…",
   "Delete": "刪除",
   "Delete this run and its files?": "要刪除這次執行紀錄及其檔案嗎？",
@@ -2643,4 +2643,5 @@ export default {
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "請使用 3 到 16 個英文字母或數字，中間可使用空格、_ 和 -。",
   "This server cannot be joined from here.": "無法從這裡加入此伺服器。",
   "FasterMP": "FasterMP",
+  "This run was measured with another version of VIrage.": "此次執行由其他版本的 VIrage 測量。",
 } satisfies Record<string, string>

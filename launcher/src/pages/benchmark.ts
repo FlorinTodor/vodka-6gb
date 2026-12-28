@@ -194,6 +194,11 @@ function comparable(run: BenchmarkRun): run is Measured {
   return run.status === 'complete' && !run.warmup && !!run.trackHash && run.summary !== null
 }
 
+/** VIrage 1.0 measures the game's own frames, and earlier versions what was presented. */
+function sameMeasure(a: BenchmarkRun, b: BenchmarkRun): boolean {
+  return a.virage.split('.')[0] === b.virage.split('.')[0]
+}
+
 function selectedRuns(): BenchmarkRun[] {
   return page.selected.flatMap(id => page.history.runs.find(run => run.id === id) ?? [])
 }
@@ -201,12 +206,14 @@ function selectedRuns(): BenchmarkRun[] {
 function selectable(run: BenchmarkRun): boolean {
   const first = selectedRuns()[0]
   return page.selected.includes(run.id) ||
-    (comparable(run) && page.selected.length < MAX_SELECTION && (!first || first.trackHash === run.trackHash))
+    (comparable(run) && page.selected.length < MAX_SELECTION && (!first || (first.trackHash === run.trackHash && sameMeasure(first, run))))
 }
 
 function unavailableReason(run: BenchmarkRun): string {
   if (!comparable(run)) return t('Only finished runs can be compared.')
   if (page.selected.length >= MAX_SELECTION) return t('Select at most 3 runs.')
+  const first = selectedRuns()[0]
+  if (first && !sameMeasure(first, run)) return t('This run was measured with another version of VIrage.')
   return t('This run used another track.')
 }
 
@@ -215,7 +222,7 @@ function reportRuns(): Measured[] | undefined {
   const chosen = selectedRuns()
   const runs = chosen.filter(comparable)
   const first = runs[0]
-  return first && runs.length >= 1 && runs.length === chosen.length && runs.every(run => run.trackHash === first.trackHash)
+  return first && runs.length >= 1 && runs.length === chosen.length && runs.every(run => run.trackHash === first.trackHash && sameMeasure(first, run))
     ? runs
     : undefined
 }
@@ -468,7 +475,7 @@ function renderBenchmark(): string {
       <div><h1 id="bench-title">${tx('Benchmark')}</h1><button type="button" class="bench-link" data-bench-link>${brand} · The VIrage Team · GPLv3+</button></div>
       <div class="bench-actions">${head}</div>
     </div>
-    ${version && !busy && !page.history.virageInstalled ? `<p class="setting-desc">${tx('First run downloads VIrage (~6.4 MB) from GitHub.')}</p>` : ''}
+    ${version && !busy && !page.history.virageInstalled ? `<p class="setting-desc">${tx('First run downloads VIrage (~9.5 MB) from GitHub.')}</p>` : ''}
     ${status ? `<div class="page-cols"><div class="page-main bench-main">${options}</div><div class="bench-aside">${status}</div></div>` : `<div class="bench-main">${options}</div>`}
     ${renderLatest()}
     ${renderHistory()}

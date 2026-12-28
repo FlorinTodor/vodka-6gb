@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep skuza-oss's restart rule (ad61e457) and tomk134's raw reflection level (3417f477).
 // VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
@@ -139,9 +140,21 @@ impl Opt {
         if self.by_screen() { Some(auto_frame_rate(refresh).into()) } else { self.value().or_else(|| self.default_limit()) }
     }
 
+    /// Raw tracing needs Ultra for the whole run, even after filtering returns.
+    fn launch_choice(&self, raw: bool) -> Option<usize> {
+        if raw && self.def.key == "reflection_quality" {
+            return self.def.choice_index("ultra");
+        }
+        self.started
+    }
+
     /// Override only the title's block, never the saved TAA choice. A live
     /// block may still contain our zero from the previous TAAU frame.
     fn block_value(&self, refresh: Option<u32>, sync: Option<u32>, protect: bool) -> Option<f64> {
+        // Reapplying another setting must not submit a pending restart choice.
+        if matches!(self.def.when, When::Start(_)) && matches!(self.def.target, Target::Field { .. }) {
+            return self.env.or_else(|| self.launch_choice(raw::armed()).or(self.profile).map(|i| self.def.choices[i].value));
+        }
         if self.def.key == crate::scale::KEY {
             if crate::scale::held().is_some() { return None; }
             if self.value() == Some(0.0) && crate::scale::full_limited() {
@@ -1106,7 +1119,7 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
             def: o.def,
             usual,
             pick: o.pick,
-            started: o.started,
+            started: o.launch_choice(raw::armed()),
             custom: o.custom.map(|v| (o.text(v), o.def.choices.partition_point(|c| c.value < v))),
             fixed,
         })
@@ -1770,6 +1783,46 @@ mod tests {
             let rows = shown_for(&all);
             let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
             assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
+        }
+    }
+
+    #[test]
+    fn reflection_quality_waits_for_restart_across_other_settings_changes() {
+        let key = "reflection_quality";
+        let def = setting(key);
+        assert!(matches!(def.when, When::Start(_)));
+        let ultra = def.choice_index("ultra").unwrap();
+        assert_eq!(def.choices[ultra].value, 3.0);
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let block = Block(bytes.as_mut_ptr());
+        for original in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut s = State {
+                last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None,
+                opts: opts(""), output: None, changed: Vec::new(),
+            };
+            let quality = opt(&mut s.opts, key);
+            quality.pick = original;
+            quality.started = original;
+            let expected = original.map_or(1.0, |i| def.choices[i].value);
+            let startup = hdr_refresh::Refresh::new();
+            // SAFETY: private settings block with the title's field layout.
+            unsafe {
+                block.takes(def.target, 1.0);
+                apply_for_display(&mut s, block, &startup, false, Some(120));
+                assert_eq!(block.has(def.target), Some(expected));
+                for next in [Some(0), Some(1), Some(2), Some(3), None] {
+                    let quality = opt(&mut s.opts, key);
+                    quality.pick = next;
+                    assert_eq!(quality.launch_choice(false), original);
+                    assert_eq!(quality.launch_choice(true), Some(ultra));
+                    assert_eq!(quality.pick, next);
+                    s.changed.push("motion_blur");
+                    change_for_display(&mut s, block, false, Some(120));
+                    apply_for_display(&mut s, block, &startup, false, Some(120));
+                    assert_eq!(block.has(def.target), Some(expected));
+                    assert_eq!(opt(&mut s.opts, key).pick, next);
+                }
+            }
         }
     }
 

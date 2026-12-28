@@ -837,6 +837,8 @@ A list of 70,000 or more counts as whole without that file. Closed in the menu, 
   bindings as its original. During validation with NVIDIA support enabled, Native checks all five pairs and asks the driver to create
   the five pipeline states. Prepare a new Native pack to make those programs available.
   In F10, select DLSS, enable Ray Reconstruction and turn on Raw reflections, then restart. The setting is off by default.
+  **Advanced → Reflections** (`reflection_quality`) changes on restart. If raw tracing starts, the game uses Ultra
+  for the rest of that run, even if the original filters return. Your saved level applies on a launch without raw tracing.
   The active desktop profile supplies the initial choice. Native's saved `raw_reflections` choice takes precedence.
   `LARP_RR_RAW=on` or `off` overrides both. If the pack, driver, game version or reset hook fails a startup check,
   the game keeps filtering reflections. F10 shows why.

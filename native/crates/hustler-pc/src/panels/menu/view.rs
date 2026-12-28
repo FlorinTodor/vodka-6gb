@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report tomk134's raw reflection quality requirement (3417f477).
 // VODKA Continued, 2026-12-28. Report TAAU overrides for Normal's Render scale (ce75e9b6).
 // VODKA Continued, 2026-12-28. Cover the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
@@ -52,7 +53,8 @@ fn driver_feedback(key: &str) -> String {
     match key {
         "raw_reflections" => settings::raw_notice().unwrap_or_default().into(),
         "full_reflections" if settings::raw_armed() => "Raw reflections keep full detail until the next start.".into(),
-        "full_reflections" => String::new(),
+        "reflection_quality" if settings::raw_armed() => "Raw reflections keep Reflections at Ultra for this run. Your choice is saved.".into(),
+        "full_reflections" | "reflection_quality" => String::new(),
         "scaling_mode" => crate::render::dlss::taau_status().into(),
         "reflex" => crate::render::reflex::status(),
         "anti_lag" => crate::render::antilag::status(),
@@ -350,7 +352,7 @@ impl Menu {
                     status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
                 }
                 if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "scaling_mode" | "upscaler_sharpening"
-                    | "upscaler_sharpener" | "ray_reconstruction" | "raw_reflections" | "full_reflections")
+                    | "upscaler_sharpener" | "ray_reconstruction" | "raw_reflections" | "full_reflections" | "reflection_quality")
                     && !matches!(item.is, Is::Unavailable(_)) && !confirm
                     && !matches!(self.said, Some((_, Notice::Failed(_)))) {
                     let message = driver_feedback(item.key);

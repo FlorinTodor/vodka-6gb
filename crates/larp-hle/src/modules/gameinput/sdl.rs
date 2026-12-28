@@ -30,9 +30,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoUninitialize,
-};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -424,6 +421,22 @@ fn ask_directinput() -> Question {
 /// Windows waits without a limit for one that does not answer.
 fn directinput() -> i32 {
     use windows_sys::core::GUID;
+    // Declared here: another windows-sys feature would give this crate a new
+    // identity, and the release's recorded speed profile would not match it.
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *const c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            class: *const GUID,
+            outer: *mut c_void,
+            context: u32,
+            interface: *const GUID,
+            object: *mut *mut c_void,
+        ) -> i32;
+    }
+    const APARTMENT_WITHOUT_OLE1: u32 = 2 | 4; // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+    const IN_PROCESS: u32 = 1; // CLSCTX_INPROC_SERVER
     const CLSID_DIRECT_INPUT8: GUID = GUID::from_u128(0x25e609e4_b259_11cf_bfc7_444553540000);
     const IID_IDIRECT_INPUT8W: GUID = GUID::from_u128(0xbf798031_483a_4da2_aa99_5d64ed369700);
     const VERSION: u32 = 0x0800;
@@ -448,12 +461,12 @@ fn directinput() -> i32 {
     // SAFETY: COM started and ended on this thread, around the one object made
     // here, which is called through its interface's own table and released once.
     unsafe {
-        let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        let com = CoInitializeEx(std::ptr::null(), APARTMENT_WITHOUT_OLE1);
         let mut object: *mut c_void = std::ptr::null_mut();
         let mut result = CoCreateInstance(
             &CLSID_DIRECT_INPUT8,
             std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
+            IN_PROCESS,
             &IID_IDIRECT_INPUT8W,
             &mut object,
         );

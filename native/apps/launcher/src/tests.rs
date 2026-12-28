@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check standalone VISE consent and supervised restarts with inert files.
 // VODKA Continued, 2026-12-28. Check inherited and saved stereo settings on launch and restart.
 // VODKA Continued, 2026-12-28. Verify audio defaults, overrides and preparation isolation.
 // VODKA Continued, 2026-12-28. Check the initial intro switch independently of validation and restart.
@@ -1562,6 +1563,157 @@ fn changed_helper_stops_a_supervised_replacement_before_spawn() {
     assert!(!contents.contains("test game ok"));
 }
 
+// Inert files, as in the desktop Mods tests. No adapter runs in these tests.
+fn vise_fixture(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let mut adapter = b"MZ...vise_core_bootstrap\0".to_vec();
+    adapter.extend("VISE_XINPUT_NO_BOOTSTRAP\0".encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(dir.join(installed::PROXY), adapter).unwrap();
+    fs::write(dir.join("vise_core.dll"), b"fixture").unwrap();
+}
+
+#[test]
+fn vise_requires_one_active_installation_and_explicit_standalone_consent() {
+    let dir = Folder::new("vise");
+    let install = dir.0.join("selected folder");
+    let path = install.to_str().unwrap();
+    let args = ["--vise-dir", path];
+    assert!(dir.session("play", &args).is_err());
+    vise_fixture(&install);
+    let adapter = install.join(installed::PROXY);
+    let parked = install.join(installed::PROXY_OFF);
+    assert!(dir.session("prepare", &args).is_err());
+    for invalid in [
+        &["--vise-dir"][..], &["--vise-dir", "."], &["--vise-dir", path, "--vise-dir", path],
+        &["--hosted", "--vise-dir", path], &["--vise-dir", path, "--desktop-stop", "0123456789abcdef0123456789abcdef"],
+    ] {
+        assert!(dir.session("play", invalid).is_err());
+    }
+    for action in ["plan", "play"] {
+        fs::rename(&adapter, &parked).unwrap();
+        assert!(dir.session(action, &args).is_err());
+        fs::copy(&parked, &adapter).unwrap();
+        assert!(dir.session(action, &args).is_err());
+        fs::remove_file(&parked).unwrap();
+        let manifest = install.join(".vise-manage-manifest.json");
+        fs::write(&manifest, br#"{"schema":"vise.manage-manifest.v1","files":[{"path":"xinput1_4.dll","sha256":"wrong"}]}"#).unwrap();
+        assert!(dir.session(action, &args).is_err());
+        fs::remove_file(manifest).unwrap();
+        fs::remove_file(install.join("vise_core.dll")).unwrap();
+        assert!(dir.session(action, &args).is_err());
+        vise_fixture(&install);
+    }
+    fs::write(&adapter, b"unrecognized").unwrap();
+    assert!(dir.session("play", &args).is_err());
+    assert_eq!(fs::read(&adapter).unwrap(), b"unrecognized");
+}
+
+#[test]
+fn vise_selection_is_independent_and_stays_out_of_preparation_and_validation() {
+    const CHILD: &str = "VODKA_TEST_VISE";
+    if env::var_os(CHILD).is_none() {
+        for mode in ["both", "no-mods", "no-vise", "exclusive"] {
+            let result = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::vise_selection_is_independent_and_stays_out_of_preparation_and_validation"])
+                .env(CHILD, mode)
+                .env("VODKA_NATIVE_VISE", "stale")
+                .env("VODKA_NATIVE_VISE_DIR", "stale")
+                .env("LARP_NO_MODS", if mode == "no-mods" { "1" } else { "0" })
+                .env("LARP_MODS_DIR_ONLY", if mode == "exclusive" { "1" } else { "0" })
+                .env("VISE_XINPUT_NO_BOOTSTRAP", if mode == "no-vise" { "1" } else { "0" })
+                .output().unwrap();
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && report.contains("1 passed"), "{mode}: {report}");
+        }
+        return;
+    }
+    let mode = env::var(CHILD).unwrap();
+    let dir = Folder::new("vise-selection");
+    let install = dir.0.join("selected");
+    vise_fixture(&install);
+    let path = install.to_str().unwrap();
+    let extra = dir.0.to_str().unwrap();
+    let read = |cmd: &Command, name: &str| cmd.get_envs()
+        .find(|(k, _)| k.eq_ignore_ascii_case(OsStr::new(name))).and_then(|(_, v)| v.map(OsStr::to_owned));
+    let isolated = |cmd: Command| {
+        for key in ["VODKA_NATIVE_VISE", "VODKA_NATIVE_VISE_DIR"] {
+            assert!(cmd.get_envs().any(|(name, value)| name == key && value.is_none()));
+        }
+    };
+    isolated(dir.session("play", &[]).unwrap().runtime(&dir.0, false));
+    isolated(dir.session("prepare", &[]).unwrap().runtime(&dir.0, false));
+    let both = ["--mods", "--mods-dir", extra, "--vise-dir", path];
+    if mode == "exclusive" {
+        assert!(dir.session("play", &both).is_err());
+        let cmd = dir.session("play", &both[..3]).unwrap().runtime(&dir.0, false);
+        assert_eq!(read(&cmd, "LARP_MODS_DIR_ONLY"), Some("1".into()));
+        return;
+    }
+    if mode == "no-vise" {
+        assert!(dir.session("play", &both).is_err());
+        return;
+    }
+    let script = install.join("scripts").join("test.luau.off");
+    fs::create_dir(script.parent().unwrap()).unwrap();
+    fs::write(&script, b"disabled").unwrap();
+    for args in [&both[..], &both[3..]] {
+        let session = dir.session("play", args).unwrap();
+        isolated(session.runtime(&dir.0, true));
+        isolated(session.tool("shadermaker.exe"));
+        for cmd in [session.runtime(&dir.0, false), session.configured(&dir.0, false)] {
+            assert_eq!(read(&cmd, "VODKA_NATIVE_VISE_DIR"), Some(install.clone().into_os_string()));
+            assert_eq!(read(&cmd, "VODKA_NATIVE_VISE"), Some(installed::native_vise_identity(&install).unwrap().into()));
+            let ordinary = mode != "no-mods" && args == both;
+            assert_eq!(read(&cmd, "LARP_NO_MODS"), (!ordinary).then(|| "1".into()));
+            assert_eq!(read(&cmd, "VODKA_NATIVE_INSTALL_DIR"), ordinary.then(|| session.root.clone().into_os_string()));
+            assert_eq!(read(&cmd, "LARP_MODS_DIR"), ordinary.then(|| extra.into()));
+        }
+    }
+    for file in [PROGRAM, "shaders.rpf"].into_iter().chain(TOOLS) {
+        fs::write(dir.0.join(file), []).unwrap();
+    }
+    let plan = dir.session("plan", &both).unwrap();
+    let root = plan.root.clone();
+    plan.execute().unwrap();
+    assert!(!root.exists());
+    assert_eq!(fs::read(script).unwrap(), b"disabled");
+}
+
+#[cfg(windows)]
+#[test]
+fn vise_is_rechecked_before_a_supervised_replacement() {
+    let dir = Folder::new("vise-restart");
+    let installation = dir.0.join("selected");
+    vise_fixture(&installation);
+    let args = ["--vise-dir", installation.to_str().unwrap()];
+    if enabled("VISE_XINPUT_NO_BOOTSTRAP") {
+        assert!(dir.session("play", &args).is_err());
+        return;
+    }
+    let session = dir.session("play", &args).unwrap();
+    let (name, log) = play_log(&dir.0).unwrap();
+    let err = play(
+        |args| {
+            if args.is_some() {
+                fs::write(installation.join("vise_core.dll"), b"changed").unwrap();
+            }
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            cmd.args(["--exact", "tests::restart_child", "--nocapture"])
+                .env("TEST_RESTART_ACTION", if args.is_some() { "ok" } else { "again" });
+            cmd
+        },
+        Some((name.clone(), log)),
+        || session.verify_play(),
+    ).unwrap_err();
+    assert!(err.to_string().contains("VISE changed"));
+    let contents = fs::read_to_string(dir.0.join(name)).unwrap();
+    assert!(contents.contains("test game again") && !contents.contains("test game ok"));
+    let refreshed = dir.session("play", &args).unwrap();
+    refreshed.verify_play().unwrap();
+    fs::rename(installation.join(installed::PROXY), installation.join(installed::PROXY_DISABLED)).unwrap();
+    assert!(refreshed.verify_play().is_err());
+}
+
 #[test]
 fn standalone_mods_require_consent_and_validation_always_disables_them() {
     let dir = Folder::new("mods");
@@ -1600,6 +1752,7 @@ fn inherited_mod_settings_are_isolated_except_for_an_explicit_stop() {
             .env("LARP_MODS_DIR_ONLY", "1")
             .env("LARP_ULTRAWIDE", "1")
             .env("VODKA_NATIVE_VISE", "selected-identity")
+            .env("VODKA_NATIVE_VISE_DIR", "stale")
             .env("VODKA_NATIVE_INSTALL_DIR", env::temp_dir())
             .output().unwrap();
         let log = String::from_utf8_lossy(&result.stdout);
@@ -1620,6 +1773,7 @@ fn inherited_mod_settings_are_isolated_except_for_an_explicit_stop() {
     assert_eq!(root, Some(env::temp_dir().as_os_str()));
     assert!(standalone.get_envs().any(|(k, v)| k == "VODKA_NATIVE_INSTALL_DIR" && v.is_none()));
     for (cmd, enabled) in [(&hosted, true), (&shortcut, true), (&standalone, false), (&check, false)] {
+        assert!(cmd.get_envs().any(|(key, value)| key == "VODKA_NATIVE_VISE_DIR" && value.is_none()));
         let actual = cmd.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_VISE").unwrap().1;
         assert_eq!(actual, enabled.then_some(OsStr::new("selected-identity")));
     }

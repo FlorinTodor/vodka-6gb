@@ -171,7 +171,11 @@ For optional NVIDIA support, add --nvidia to prepare. A successful preparation r
 
 Standalone play leaves DLL and ASI mods off by default. Use `--mods` to load trusted files from `mods` in the standalone working folder. Add `--mods-dir` with an existing absolute folder to search it first. The first occurrence of a file name wins. Use `plan` with the same switches to check the folders without running the game. Omit `--mods` or set `LARP_NO_MODS=1` to disable these mods.
 
-The desktop launcher uses the [Mods page](../docs/vodka-guide.md#mods) instead. Its separate VISE switch controls the installed adapter, including plugins, scripts and packages. Shader preparation and validation skip mod loading. A mod may rely on details specific to Normal.
+To use a trusted VISE installation with standalone `plan` or `play`, add `--vise-dir` followed by the absolute local folder containing the enabled VISE adapter and core. Select the profile, plugins, scripts and packages on the [Mods page](../docs/vodka-guide.md#mods) before starting. The helper uses the active files without changing them. It does not install VISE or enable disabled files. If the adapter or core changes before a restart, check the installation and start again.
+
+VISE and ordinary mods have separate switches. Omit `--vise-dir` for no VISE. Omit `--mods` for no DLL or ASI folder search. With both, the extra and default mod folders stay the same. Setting `LARP_MODS_DIR_ONLY=1` with `--mods-dir` limits the search to the extra folder and excludes VISE. Leave out `--vise-dir` in that case or when `VISE_XINPUT_NO_BOOTSTRAP=1` is set.
+
+Desktop launches use the Mods page directly. Shader preparation and validation skip mod loading. A mod may rely on details specific to Normal.
 
 ### Optional NVIDIA packages
 

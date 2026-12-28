@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Opt into a trusted VISE installation independently of standalone mods.
 // VODKA Continued, 2026-12-28. Read S3RAPH-1M's stereo mix options independently of the decode buffer.
 // VODKA Continued, 2026-12-28. Match skuzadev's local Steadier sound setting (5935fb30).
 // VODKA Continued, 2026-12-28. Match the launcher's intro movie choice on the initial play command.
@@ -40,6 +41,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 mod family;
+#[path = "../../../../launcher/src-tauri/src/mods/installed.rs"]
+mod installed;
 #[path = "../../../restart.rs"]
 pub mod restart;
 
@@ -49,7 +52,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -157,6 +160,7 @@ struct Session {
     warmup: bool,
     mods: bool,
     mods_dir: Option<PathBuf>,
+    vise: Option<Vise>,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
     desktop_stop: Option<String>,
@@ -174,6 +178,39 @@ struct Session {
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_gb: u64,
+}
+
+// Keep the original selection across supervised restarts. A changed installation requires a new launch.
+struct Vise {
+    dir: PathBuf,
+    identity: String,
+}
+
+impl Vise {
+    fn identity(dir: &Path) -> Option<String> {
+        if !installed::check_dir(dir).ok()? || enabled("VISE_XINPUT_NO_BOOTSTRAP") {
+            return None;
+        }
+        installed::native_vise_identity(dir)
+    }
+
+    fn select(dir: PathBuf) -> Result<Self> {
+        let identity = Self::identity(&dir).ok_or(
+            "Use --vise-dir with a trusted, absolute local folder containing one active VISE installation. Check the Mods page and VISE_XINPUT_NO_BOOTSTRAP.",
+        )?;
+        Ok(Self { dir, identity })
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        if Self::identity(&self.dir).as_ref() != Some(&self.identity) {
+            return Err(io::Error::other("VISE changed or was disabled. Check the Mods page and start again."));
+        }
+        Ok(())
+    }
+}
+
+fn enabled(key: &str) -> bool {
+    env::var(key).is_ok_and(|v| v.trim() == "1")
 }
 
 // The active profile lives in launch. The profiles map only holds inactive
@@ -435,7 +472,7 @@ fn play(
 ) -> Result<()> {
     let mut log_error = None;
     let status = restart::supervise(command, |mut cmd| {
-        // A replacement starts a new process against the same mutable SDK.
+        // A replacement uses the same selection, but its files can change while the game runs.
         verify()?;
         match log.as_mut() {
             Some((_, log)) => play_once(cmd, log, &mut log_error),
@@ -617,6 +654,7 @@ impl Session {
         let mut warmup = false;
         let mut mods = false;
         let mut mods_dir = None;
+        let mut vise_dir = None;
         let mut desktop_stop = None;
         let mut bindings = None;
         let mut controller_only = None;
@@ -639,6 +677,9 @@ impl Session {
                 }
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
                 "--mods" if !mods && action != Action::Prepare => mods = true,
+                "--vise-dir" if vise_dir.is_none() && action != Action::Prepare => {
+                    vise_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
                 "--mods-dir" if mods_dir.is_none() && action != Action::Prepare => {
                     let dir = PathBuf::from(args.next().ok_or(USAGE)?);
                     if !dir.is_absolute() || !dir.is_dir() {
@@ -762,6 +803,7 @@ impl Session {
                 || config.is_some() || hosted || skip_nvidia || !desktop_packages.valid()))
             || (profile && !nvidia)
             || (hosted && (fetch || mods))
+            || (vise_dir.is_some() && (hosted || desktop_stop.is_some()))
             || (mods_dir.is_some() && !mods)
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
@@ -770,6 +812,10 @@ impl Session {
         {
             return Err(USAGE.into());
         }
+        if vise_dir.is_some() && mods_dir.is_some() && enabled("LARP_MODS_DIR_ONLY") {
+            return Err("An exclusive mod folder excludes VISE. Omit --vise-dir or disable LARP_MODS_DIR_ONLY.".into());
+        }
+        let vise = vise_dir.map(Vise::select).transpose()?;
         // Merge once so explicit options always win, in either order. Apply
         // the same native range checks to saved and command-line values.
         let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
@@ -841,6 +887,7 @@ impl Session {
             warmup,
             mods,
             mods_dir,
+            vise,
             bindings,
             controller_only,
             pad_output: saved.pad_output,
@@ -974,16 +1021,16 @@ impl Session {
             .env("LARP_CACHE_DIR", self.root.join("cache"));
         // Preparation never runs third-party code. Standalone sessions do
         // not inherit player folders or consent from a desktop launch.
-        let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+        let disabled = enabled("LARP_NO_MODS");
         let installation = self.bin.parent().filter(|_| self.hosted);
         if check || self.action == Action::Prepare || (!self.hosted && (!self.mods || disabled)) {
             cmd.env("LARP_NO_MODS", "1");
         } else if !self.hosted {
             // Keep the player's mods outside the disposable generation.
             cmd.env("VODKA_NATIVE_INSTALL_DIR", &self.root);
-            if let Some(dir) = &self.mods_dir {
-                cmd.env("LARP_MODS_DIR", dir);
-            }
+        }
+        if !check && self.action == Action::Play && let Some(vise) = &self.vise {
+            cmd.env("VODKA_NATIVE_VISE_DIR", &vise.dir).env("VODKA_NATIVE_VISE", &vise.identity);
         }
         // The desktop's separate Play button points to the verified runner
         // while keeping its own standalone cache and ultrawide configuration.
@@ -997,14 +1044,13 @@ impl Session {
                 if let Some(identity) = env::var_os("VODKA_NATIVE_VISE") {
                     cmd.env("VODKA_NATIVE_VISE", identity);
                 }
-                if !self.hosted && self.mods && let Some(extra) = &self.mods_dir {
-                    // Keep an exclusive folder exclusive even if DLL loading
-                    // is off, so the adapter stays excluded as well.
-                    cmd.env("LARP_MODS_DIR", extra);
-                    if env::var("LARP_MODS_DIR_ONLY").is_ok_and(|v| v.trim() == "1") {
-                        cmd.env("LARP_MODS_DIR_ONLY", "1");
-                    }
-                }
+            }
+        }
+        // On separate desktop play an exclusive folder must still exclude VISE when DLLs are off.
+        if !check && self.mods && (!disabled || shortcut.is_some()) && let Some(extra) = &self.mods_dir {
+            cmd.env("LARP_MODS_DIR", extra);
+            if enabled("LARP_MODS_DIR_ONLY") {
+                cmd.env("LARP_MODS_DIR_ONLY", "1");
             }
         }
         cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
@@ -1198,6 +1244,21 @@ impl Session {
         publish(&self.root, &id, key, &output_hash(&dir)?, self.nvidia)
     }
 
+    fn verify_play(&self) -> io::Result<()> {
+        if let Some(vise) = &self.vise {
+            vise.verify()?;
+        }
+        if let Some(helper) = &self.helper {
+            let name = helper.package();
+            if !self.has(&self.sdk(), name) {
+                return Err(io::Error::other(format!(
+                    "Missing or changed {name} files. Install the matching package in the standalone sdk folder."
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn execute(mut self) -> Result<()> {
         for path in [self.game.join(PROGRAM), self.game.join("shaders.rpf")]
             .into_iter()
@@ -1257,13 +1318,20 @@ impl Session {
         if self.action == Action::Plan {
             println!("Native Series X resolution: {}", self.resolution);
             if !self.hosted {
-                if self.mods && !env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+                if self.mods && !enabled("LARP_NO_MODS") {
                     if let Some(dir) = &self.mods_dir {
                         println!("First mod folder: {}", dir.display());
                     }
-                    println!("Default mod folder: {}", self.root.join("mods").display());
+                    if self.mods_dir.is_none() || !enabled("LARP_MODS_DIR_ONLY") {
+                        println!("Default mod folder: {}", self.root.join("mods").display());
+                    }
                 } else {
                     println!("Native mods: off");
+                }
+                if self.vise.is_some() {
+                    println!("VISE: active installation selected");
+                } else {
+                    println!("VISE: off");
                 }
             }
             if self.dstorage_gb == 0 {
@@ -1366,17 +1434,7 @@ impl Session {
                 cmd
             },
             log,
-            || {
-                if let Some(helper) = &self.helper {
-                    let name = helper.package();
-                    if !self.has(&self.sdk(), name) {
-                        return Err(io::Error::other(format!(
-                            "Missing or changed {name} files. Install the matching package in the standalone sdk folder."
-                        )));
-                    }
-                }
-                Ok(())
-            },
+            || self.verify_play(),
         );
         #[cfg(windows)]
         if let Some(family) = family::ours() {

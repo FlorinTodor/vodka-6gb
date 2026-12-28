@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -209,6 +210,7 @@ pub(crate) fn next() -> Keys {
     FOCUSED.store(focused, Relaxed);
     THE_GAMES.store(focused && !out, Relaxed);
     crate::touchpad::frame(focused, out);
+    crate::seat::sample(|| focused && !out && world && mouselook::pad_gameplay());
     if !focused || out {
         suspend_warp();
     }
@@ -221,6 +223,7 @@ pub(crate) fn next() -> Keys {
     xinput::read(&mut reader.pads);
     let now = reader.began.elapsed().as_micros() as u64;
     let pads = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
+    playstation::select_output(pads.mode, &reader.motors);
     rumble::route(&reader.motors);
     for_game(reader, window, out, pads)
 }
@@ -374,9 +377,12 @@ mod tests {
     #[test]
     fn a_touch_counts_when_the_window_is_in_front() {
         FOCUSED.store(false, Relaxed);
+        assert_eq!(crate::haptics::focused_stream(Some(42)), None);
         touched();
         assert_eq!(untouched_for(), None, "in another window");
         FOCUSED.store(true, Relaxed);
+        assert_eq!(crate::haptics::focused_stream(Some(42)), Some(42));
+        assert_eq!(crate::haptics::focused_stream(None), None);
         assert_eq!(untouched_for(), None, "the window in front is no touch");
         touched();
         let at_once = untouched_for().expect("a touch");

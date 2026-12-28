@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -14,8 +15,14 @@
 //! No reading waits: whatever can take time (a pad that has gone, motors, looking for new pads) is a thread's of its own.
 
 mod aircraft;
+pub mod dualsense;
 pub mod edge;
 mod engine;
+// Share Normal's endpoint identity checks. The default audio output is
+// selected outside this crate, so only its DualSense output path is used.
+#[allow(dead_code)]
+#[path = "../../../../crates/larp-hle/src/modules/gameinput/endpoint.rs"]
+mod endpoint;
 mod feedback;
 mod frame;
 mod haptics;
@@ -34,6 +41,15 @@ mod prompts;
 mod ps5_trigger;
 mod rumble;
 mod script;
+mod seat;
+// VODKA Continued, 2026-12-27. Share skuzadev's controller speaker mixer
+// and routing, including the USB ownership and headphone checks.
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/de3a1dfa6d1deb649a5637aabf7b395628b3e4c7
+use dualsense as options;
+#[cfg(test)]
+use larp_game::normal as speaker_settings;
+#[path = "../../../../crates/larp-hle/src/modules/gameinput/speaker.rs"]
+mod speaker;
 pub mod sticks;
 pub mod touchpad;
 mod vehicle;
@@ -102,6 +118,18 @@ fn warp_callbacks() -> Option<&'static WarpCallbacks> {
     WARP_CALLBACKS.get()
 }
 
+fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn playstation_aside() -> bool {
+    match pad::last_input() {
+        Some(pad::LastInput::KeyboardMouse) => true,
+        Some(pad::LastInput::Pad) => xinput::connected(),
+        _ => false,
+    }
+}
+
 fn held_out() -> bool {
     HOST.get().is_some_and(|host| (host.held_out)())
 }
@@ -133,7 +161,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     unsafe {
         prompts::install(&image);
         playstation::install_hook(base, image.info().size_of_image as usize);
-        haptics::install(base);
+        haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
         vehicle::install(base);
         native_actions::install(base);

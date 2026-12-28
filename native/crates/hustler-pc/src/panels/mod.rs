@@ -319,7 +319,7 @@ fn leaves() -> Vec<Leaf> {
             } else if key == TouchOption::Touchpad && !hustler_input::touchpad::zoom_ready() {
                 row.about = "One finger moves the map. Pinch zoom unavailable this launch. Swipes work outside the map.".into();
             }
-        } else if let Some(reason) = status {
+        } else if matches!(option.def.target, Target::EdgeButton(_)) && let Some(reason) = status {
             row.is = Is::Unavailable(reason);
             row.about = "Connect a DualSense Edge with native HID input enabled. Full reports unlock these choices. Saved assignments stay intact.".into();
         }

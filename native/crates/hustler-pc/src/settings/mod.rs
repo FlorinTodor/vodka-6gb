@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
@@ -533,6 +534,7 @@ fn tell(o: &Opt) {
         Target::StickCurve(stick) => hustler_input::sticks::set_quadratic(stick, value == Some(1.0)),
         Target::EdgeButton(button) => hustler_input::edge::set(button, value.unwrap_or(0.0) as u8),
         Target::Touch(key) => hustler_input::touchpad::set(key, value.map(|v| v as f32)),
+        Target::DualSense(key) => hustler_input::dualsense::set(key, value.map(|v| v as f32)),
         Target::PerfOverlay => crate::panels::set_overlay(value.unwrap_or(0.0) as u8),
         Target::PerfAlerts => crate::panels::set_alerts(value.unwrap_or(1.0) as u8),
         Target::PanelKey(_) => {
@@ -777,6 +779,24 @@ pub(crate) fn shown() -> Vec<Shown> {
             return None;
         }
         let mut usual = o.usual();
+        if let Target::DualSense(key) = o.def.target {
+            use hustler_input::dualsense;
+            use larp_game::normal::ControllerOption as C;
+            let value = match key {
+                C::Connection => Some(f64::from(dualsense::default_connection())),
+                C::VibrationStrength => Some(f64::from(dualsense::default_vibration_strength())),
+                C::TriggerStrength => Some(f64::from(dualsense::default_trigger_strength())),
+                C::AimTrigger | C::ShootTrigger | C::BrakeTrigger | C::GasTrigger => {
+                    let shared = guard.iter().flat_map(|s| &s.opts)
+                        .find(|o| o.def.target == Target::DualSense(C::TriggerStrength)).and_then(Opt::value);
+                    Some(shared.unwrap_or_else(|| f64::from(dualsense::default_trigger_strength())))
+                }
+                _ => None,
+            };
+            if let Some(v) = value {
+                usual = o.text(v);
+            }
+        }
         let mut fixed = o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default()));
         if o.def.target == Target::PanelPosition && let Some(side) = side {
             if let Some(v) = side.value() {
@@ -1153,6 +1173,33 @@ mod tests {
 
     use super::*;
     use std::os::windows::fs::OpenOptionsExt as _;
+
+    #[test]
+    fn dualsense_choices_match_normal_and_round_trip_through_the_controller_section() {
+        let mut count = 0;
+        for def in SETTINGS {
+            let Target::DualSense(option) = def.target else { continue };
+            count += 1;
+            let normal = larp_game::normal::SETTINGS.iter().find(|other| other.key == def.key).unwrap();
+            assert_eq!(normal.target, larp_game::normal::Target::Controller(option));
+            assert_eq!(def.target.layer_default(), normal.target.layer_default(), "{}", def.key);
+            assert!(!idle(def) && !def.ini_only() && !def.target.in_block(), "{}", def.key);
+            assert!(matches!(def.when, When::Now));
+            assert_eq!(def.choices.len(), normal.choices.len());
+            for (index, item) in normal.choices.iter().enumerate() {
+                let text = format!("[controller]\n{} = {}\n", def.key, item.text);
+                let mut all = opts(&text);
+                let selected = opt(&mut all, def.key);
+                assert_eq!(selected.pick, Some(index), "{text}");
+                assert_eq!(selected.value(), Some(item.value), "{text}");
+                assert_eq!(selected.text(item.value), item.text, "{text}");
+                assert!(not_yet(&file::File::parse(&text)).is_empty(), "{text}");
+            }
+            let reset = format!("[controller]\n{0} = {1}\n{0} = default\n", def.key, def.choices[0].text);
+            assert_eq!(opt(&mut opts(&reset), def.key).value(), None, "{}", def.key);
+        }
+        assert_eq!(count, 19);
+    }
 
     fn opts(text: &str) -> Vec<Opt> {
         let mut all = options(Path::new("settings.ini"), &file::File::parse(text));

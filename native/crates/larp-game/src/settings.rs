@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
@@ -127,6 +128,7 @@ pub enum Target {
     StickCurve(Stick),
     EdgeButton(EdgeButton),
     Touch(TouchOption),
+    DualSense(crate::normal::ControllerOption),
     MenuScale,
     OverlayOpacity,
     /// Which top corner the performance overlay sits in
@@ -211,6 +213,7 @@ impl Target {
             // Direct native launches retain their original geometry and coverage.
             // Desktop Play supplies the launcher's defaults instead.
             Target::PanelPosition => Some("top-right"),
+            Target::DualSense(key) => crate::normal::Target::Controller(key).layer_default(),
             Target::Touch(key) => Some(match key {
                 TouchOption::Touchpad => "map and swipes",
                 TouchOption::TouchSpeed => "5",
@@ -274,6 +277,7 @@ impl Target {
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::EdgeButton(_)
+            | Target::DualSense(_)
             | Target::Touch(_)
             | Target::MenuScale
             | Target::OverlayOpacity
@@ -659,7 +663,26 @@ const fn untested(
     Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
-pub use crate::normal::RESOLUTIONS;
+/// Take controller choices and their text from the same version as Normal.
+/// Native still dispatches through its own input worker.
+const fn dualsense(option: crate::normal::ControllerOption) -> Setting {
+    let mut i = 0;
+    while i < crate::normal::SETTINGS.len() {
+        let def = &crate::normal::SETTINGS[i];
+        if let crate::normal::Target::Controller(key) = def.target
+            && key as usize == option as usize
+        {
+            return Setting {
+                key: def.key, page: Page::Controller, label: def.label, about: def.about,
+                target: Target::DualSense(option), choices: def.choices, when: When::Now, env: def.env,
+            };
+        }
+        i += 1;
+    }
+    panic!("missing controller definition")
+}
+
+pub use crate::normal::{ControllerOption, HAPTICS_BOOSTS, RESOLUTIONS};
 
 /// Every option: those of the file and the menu in their order there, and
 /// the one given at the launch alone. Left out of the
@@ -1325,6 +1348,25 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_MENU_SCALE"),
     },
+    dualsense(ControllerOption::Connection),
+    dualsense(ControllerOption::VibrationStrength),
+    dualsense(ControllerOption::HapticsBoost),
+    dualsense(ControllerOption::TriggerStrength),
+    dualsense(ControllerOption::AimTrigger),
+    dualsense(ControllerOption::ShootTrigger),
+    dualsense(ControllerOption::BrakeTrigger),
+    dualsense(ControllerOption::GasTrigger),
+    dualsense(ControllerOption::AlwaysOnStiffness),
+    dualsense(ControllerOption::Speaker),
+    dualsense(ControllerOption::SpeakerVolume),
+    dualsense(ControllerOption::MuteButton),
+    dualsense(ControllerOption::PhoneSpeaker),
+    dualsense(ControllerOption::CopScanner),
+    dualsense(ControllerOption::LightBar),
+    dualsense(ControllerOption::LightBarColor),
+    dualsense(ControllerOption::JasonLightBar),
+    dualsense(ControllerOption::LuciaLightBar),
+    dualsense(ControllerOption::WantedStars),
     Setting {
         key: "controller_touchpad",
         page: Page::Controller,

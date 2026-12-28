@@ -45,6 +45,10 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
 
+### New in 1.1.4 Beta 2
+
+- **Native renderer:** HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods and ultrawide work now. It also runs on Radeon RX 9000 and on Windows 10 22H2, tried by two players. It is still experimental, and **Normal** stays the default.
+
 ### New in 1.1.4 Beta 1
 
 - **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, and heavy. By `@noasden`.

@@ -454,7 +454,7 @@ if ($SkipBuild) {
     # and stops without them; it never fetches. Fetch them first unless LARP_FFX_DIR names them.
     if (-not $env:LARP_FFX_DIR) {
         $ffxStock = Join-Path $repo 'target\ffx-fg-v2.4.0\stock'
-        $ffxFiles = [regex]::Matches((Get-Content -Raw (Join-Path $repo 'crates\larp-gpu\build.rs')),
+        $ffxFiles = [regex]::Matches((Get-Content -Raw -LiteralPath (Join-Path $repo 'crates\larp-gpu\build.rs')),
             '// sha256: [0-9a-f]{64}\s*\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
         if (@($ffxFiles).Count -eq 0) { throw 'crates\larp-gpu\build.rs: no FidelityFX SDK file list' }
         $ffxMissing = @($ffxFiles | Where-Object {
@@ -668,9 +668,6 @@ if (-not $NativeBuild -and -not $SkipBuild) {
         CXXFLAGS_x86_64_pc_windows_msvc = $trim
     } { cargo build --release --locked --target $targetTriple -p hustler-game -p hustler-shadermaker -p hustler-packtool -p vodka-native }
 }
-foreach ($name in $nativePrograms) {
-    if (-not (Test-Path -LiteralPath (Join-Path $nativeOut $name) -PathType Leaf)) { throw "Missing native program '$name' in '$nativeOut'." }
-}
 
 $package = 'vodka-continued-win64'
 $zipName = "$package.zip"
@@ -708,6 +705,30 @@ $copies = [ordered]@{
     'native/NOTICE.md' = 'native\NOTICE.md'
     'native/CREDITS.md' = 'native\CREDITS.md'
     'native/THIRD-PARTY-LICENSES.txt' = 'native\THIRD-PARTY-LICENSES.txt'
+}
+
+# Match MAX_RELEASE_MEMBER and MAX_RELEASE_ZIP in the desktop updater.
+$maxMember = 128MB
+$maxZip = 256MB
+function Assert-ReleaseSize($Length, $Entries) {
+    if ($Length -gt $maxZip) { throw 'Release ZIP exceeds the updater size limit.' }
+    $remaining = $maxZip
+    foreach ($entry in $Entries) {
+        if ($entry.Length -gt $maxMember -or $entry.Length -gt $remaining -or
+            ($entry.FullName -like 'native/*' -and !$entry.Length)) {
+            throw "Unexpected size for zipped '$($entry.FullName)'."
+        }
+        $remaining -= $entry.Length
+    }
+}
+
+foreach ($name in $nativePrograms + @($copies.Keys -like 'native/*')) {
+    $path = if ($copies.Contains($name)) { Join-Path $repo $copies[$name] } else { Join-Path $nativeOut $name }
+    $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (!$file -or $file.PSIsContainer -or !$file.Length -or $file.Length -gt $maxMember -or
+        ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Missing or invalid native package file '$name'."
+    }
 }
 
 # A release folder where someone installed runtimes or copied personal data is in use.
@@ -798,6 +819,7 @@ try {
     # nothing naming this PC's user.
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
+        Assert-ReleaseSize (Get-Item -LiteralPath $zip).Length $archive.Entries
         $entries = @{}
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })

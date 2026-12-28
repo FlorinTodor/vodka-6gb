@@ -132,6 +132,22 @@ version = "1.2.3"
     $symbols = "Cs1234Abcd_8larp_hle`0Cs0123456789abcdef_11larp_loader"
     Set-FixtureFile $pdb $symbols
     Set-FixtureFile $runtime $id
+    $nativeBin = 'native/target/x86_64-pc-windows-msvc/release'
+    $programs = @('vodka-native.exe', 'hustler.exe', 'hustler_game.dll', 'shadermaker.exe', 'packtool.exe')
+    $documents = @('README.md', 'NOTICE.md', 'CREDITS.md', 'THIRD-PARTY-LICENSES.txt')
+    foreach ($file in $programs) { Set-FixtureFile "$nativeBin/$file" $file }
+    foreach ($file in $documents) { Set-FixtureFile "native/$file" $file }
+    $sdkFile = 'target/ffx-fg-v2.4.0/stock/fixture.h'
+    $sdkPath = Join-Path $fixture $sdkFile
+    Set-FixtureFile $sdkFile 'fixture'
+    $sdkHash = (Get-FileHash -LiteralPath $sdkPath).Hash.ToLowerInvariant()
+    $sdkLine = 'const SDK: &str = "' + ('a' * 40) + '";'
+    Set-FixtureFile 'crates/larp-gpu/build.rs' ($sdkLine + "`n// sha256: " + $sdkHash + ' ("fixture.h",)')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\fetch-ffx.ps1') -Destination (Join-Path $fixture 'scripts')
+    function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {
+        if ($Uri -notlike '*/fixture.h' -or $OutFile -ne "$sdkPath.part") { throw 'Unexpected SDK request.' }
+        [IO.File]::WriteAllText($OutFile, $sdkResponse)
+    }
     $mark = 'VODKA-CONTINUED-RELEASE:1.2.3;'
     Set-FixtureFile 'target/launcher/release/larp-launcher.exe' ($id + $mark)
     $native = Join-Path $target 'linux launcher'
@@ -261,8 +277,20 @@ public class ManifestFixture {
             $oldPath = $env:PATH
             $oldDxc = $env:DXC
             $oldCargoHome = $env:CARGO_HOME
+            $oldSdk = $env:LARP_FFX_DIR
             Push-Location -LiteralPath $bin
             try {
+                $env:LARP_FFX_DIR = $null
+                Remove-Item -LiteralPath $sdkPath
+                $sdkResponse = 'corrupt'
+                try {
+                    & (Join-Path $fixture 'scripts/fetch-ffx.ps1')
+                    throw 'Accepted a corrupt SDK input.'
+                } catch {
+                    if ($_.Exception.Message -notmatch 'files did not match') { throw }
+                }
+                if ([IO.File]::Exists("$sdkPath.part") -or [IO.File]::Exists($sdkPath)) { throw 'Kept a corrupt SDK input.' }
+                $sdkResponse = 'fixture'
                 $env:PATH = $bin
                 $env:DXC = 'dxc.cmd'
                 $env:CARGO_HOME = Join-Path $bin 'cargo home'
@@ -369,12 +397,14 @@ public class ManifestFixture {
                 }
             } finally {
                 Pop-Location
+                $env:LARP_FFX_DIR = $oldSdk
                 $env:PATH = $oldPath
                 $env:DXC = $oldDxc
                 if ($null -eq $oldCargoHome) { Remove-Item -LiteralPath Env:CARGO_HOME -ErrorAction SilentlyContinue }
                 else { $env:CARGO_HOME = $oldCargoHome }
             }
         }
+        if ([IO.File]::ReadAllText($sdkPath) -cne 'fixture') { throw 'Missing SDK fixture.' }
         # A successful check with redirected stderr must reach the next gate.
         Set-FixtureFile 'dist/valid-key' 'ok'
         $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
@@ -390,6 +420,19 @@ public class ManifestFixture {
     }
 
     if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published zip with locked installer.' }
+    $tool = "$nativeBin/packtool.exe"
+    Remove-Item -LiteralPath (Join-Path $fixture $tool)
+    Assert-PackageFailure "Missing or invalid native package file 'packtool.exe'"
+    Set-FixtureFile $tool ''
+    Assert-PackageFailure "Missing or invalid native package file 'packtool.exe'"
+    $oversize = [IO.File]::OpenWrite((Join-Path $fixture $tool))
+    try { $oversize.SetLength(128MB + 1) } finally { $oversize.Dispose() }
+    Assert-PackageFailure "Missing or invalid native package file 'packtool.exe'"
+    Set-FixtureFile $tool 'packtool.exe'
+    Set-FixtureFile 'native/NOTICE.md' ''
+    Assert-PackageFailure "Missing or invalid native package file 'native/NOTICE.md'"
+    Set-FixtureFile 'native/NOTICE.md' 'NOTICE.md'
+    if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published an incomplete native package.' }
     if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\vodka-continued-win64\README.md')) -ne 'old folder') {
         throw 'Did not restore the previous folder with locked installer.'
     }
@@ -397,6 +440,21 @@ public class ManifestFixture {
         # Dot-source only the fixture copy, in an isolated scope, to exercise
         # the real environment helper without invoking cargo, pnpm or NSIS.
         . $packager -TargetDir $target -SkipBuild -SkipInstaller -SkipManifestCheck
+        $program = @{ FullName = 'native/hustler.exe'; Length = 128MB }
+        $library = @{ FullName = 'native/hustler_game.dll'; Length = 128MB }
+        Assert-ReleaseSize 256MB @($program, $library)
+        try {
+            Assert-ReleaseSize (256MB + 1) @($program)
+            throw 'Accepted an oversized ZIP.'
+        } catch { if ($_.Exception.Message -notmatch 'ZIP exceeds the updater size limit') { throw } }
+        foreach ($length in @(0, (128MB + 1), 1)) {
+            $extra = @{ FullName = 'native/NOTICE.md'; Length = $length }
+            $items = if ($length -eq 1) { @($program, $library, $extra) } else { @($extra) }
+            try {
+                Assert-ReleaseSize 1 $items
+                throw 'Accepted invalid member sizes.'
+            } catch { if ($_.Exception.Message -notmatch 'Unexpected size for zipped') { throw } }
+        }
         $key = 'VODKA_FIXTURE_' + [guid]::NewGuid().ToString('N')
         try {
             Invoke-Build $fixture @{ $key = '1' } {
@@ -424,6 +482,15 @@ public class ManifestFixture {
     if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-continued-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
+        $expectedNative = @($programs + $documents | ForEach-Object { "native/$_" })
+        $entries = @($archive.Entries | Where-Object { $_.FullName -like 'native/*' })
+        if (Compare-Object $expectedNative @($entries.FullName) -CaseSensitive) { throw 'Unexpected native ZIP contents.' }
+        foreach ($entry in $entries) {
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try {
+                if ($reader.ReadToEnd() -cne $entry.Name) { throw "Wrong payload for $($entry.FullName)." }
+            } finally { $reader.Dispose() }
+        }
         $reader = [IO.StreamReader]::new($archive.GetEntry('licenses/Outfit-OFL.txt').Open())
         try {
             if ($reader.ReadToEnd() -cne $outfitLicense) { throw 'Changed standalone Outfit license.' }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Separate saved and fixed settings as in Normal's startup report (ce75e9b6).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
@@ -977,6 +978,7 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
         // Availability affects the current session, not the preference.
         // Keep Off and reset accessible. The catalog handles conditional rows.
         let preference = matches!(o.def.target, Target::FrameGenerator | Target::FrameGeneration
+            | Target::Reflex | Target::AntiLag
             | Target::Upscaler | Target::UpscalerScale | Target::Sharpener | Target::Sharpening | Target::RayReconstruction);
         if o.def.at_launch() || o.def.ini_only() || (!preference && idle(o.def)) {
             return None;
@@ -1668,6 +1670,25 @@ mod tests {
             let rows = shown_for(&all);
             let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
             assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
+        }
+    }
+
+    #[test]
+    fn latency_preferences_stay_editable_unless_fixed_by_the_environment() {
+        for (key, saved, default) in [("reflex", "boost", "on"), ("anti_lag", "on", "off")] {
+            let mut all = opts(&format!("{key} = {saved}\n"));
+            for locked in [false, true] {
+                let o = opt(&mut all, key);
+                o.env = locked.then_some(0.0);
+                let rows = shown_for(&all);
+                let mut matches = rows.iter().filter(|o| o.def.key == key);
+                let row = matches.next().unwrap();
+                assert!(matches.next().is_none());
+                assert_eq!(row.usual, default);
+                assert_eq!(row.def.choices[row.pick.unwrap()].text, saved);
+                assert_eq!(row.fixed.as_ref().map(|(value, by)| (value.as_str(), *by)),
+                    locked.then_some(("off", row.def.env.unwrap())));
+            }
         }
     }
 

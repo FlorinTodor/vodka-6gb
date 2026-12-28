@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! AMD Radeon Anti-Lag 2. Pace the game tick before input, and suspend pacing during frame generation.
 //! Adapted from crates/larp-gpu/src/antilag.rs (upstream revisions 09023980 and 9ef8e0d3).
@@ -230,13 +231,16 @@ fn enable_refusal_reason(hr: HRESULT) -> String {
 /// For the settings menu: how Anti-Lag 2 stands now. Empty while it runs;
 /// otherwise why it cannot, or where the last change went.
 pub(crate) fn status() -> String {
-    if !wanted() {
-        return String::new();
-    }
-    let api_state = API
-        .get()
-        .map(|res| res.as_ref().map(|_| ()).map_err(String::as_str));
-    status_for(true, api_state, fg_enabled(), GIVEN.load(Relaxed), &REFUSAL)
+    let wanted = wanted();
+    let given = GIVEN.load(Relaxed);
+    let api_state = API.get().map(|res| res.as_ref().map(|_| ()).map_err(String::as_str));
+    // Only inspect the live device here. Without an AMD adapter there
+    // may be no tick hook to discover a missing driver.
+    let api_state = match api_state {
+        None if wanted && !super::card::is_amd() => Some(Err("Anti-Lag 2 needs an AMD GPU.")),
+        state => state,
+    };
+    status_for(wanted, api_state, wanted && fg_enabled(), given, &REFUSAL)
 }
 
 fn status_for(
@@ -246,6 +250,10 @@ fn status_for(
     given: u32,
     refusal: &Mutex<RefusalState>,
 ) -> String {
+    // A refused disable is retried until accepted, even during generation.
+    if given == MODE_ON && (!wanted || fg_enabled) {
+        return "Waiting for the driver to turn Anti-Lag 2 off.".to_owned();
+    }
     if !wanted {
         return String::new();
     }
@@ -1060,4 +1068,18 @@ mod tests {
         assert!(should_run(true, false));
         assert!(!should_run(true, true));
     }
+}
+
+#[test]
+fn feedback_waits_for_disable_and_explains_absence_before_a_pause() {
+    let refusals = Mutex::new(RefusalState::default());
+    for fg in [false, true] {
+        let message = status_for(true, Some(Err("No adapter")), fg, NONE, &refusals);
+        assert_eq!(message, "Not available: No adapter");
+        assert_eq!(status_for(false, None, fg, NONE, &refusals), "");
+        assert_eq!(status_for(false, Some(Ok(())), fg, MODE_OFF, &refusals), "");
+        assert!(status_for(false, Some(Ok(())), fg, MODE_ON, &refusals).contains("Waiting"));
+    }
+    assert!(status_for(true, Some(Ok(())), true, MODE_ON, &refusals).contains("Waiting"));
+    assert!(status_for(true, Some(Ok(())), true, MODE_OFF, &refusals).contains("frame generation"));
 }

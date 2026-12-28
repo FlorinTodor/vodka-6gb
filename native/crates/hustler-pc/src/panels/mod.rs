@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
@@ -483,7 +484,7 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                         }
                         row.label = words.label;
                         if !matches!(row.is, Is::Unavailable(_)) && !key.starts_with("controller_touchpad")
-                            && !matches!(key, "anti_lag" | "frame_generator") {
+                            && key != "frame_generator" {
                             row.about = if key == "upscaler_sharpener" {
                                 "RCAS, CAS and NIS work with DLSS, FSR and XeSS. Set Sharpness to Off to disable the filter."
                             } else if key == "taa" {
@@ -614,14 +615,7 @@ fn native_item(o: &settings::Shown) -> Item {
             Is::One { of, at }
         }
     };
-    let mut about = o.def.about.to_owned();
-    if o.def.target == larp_game::settings::Target::AntiLag {
-        let status = crate::render::antilag::status();
-        if !status.is_empty() {
-            about = status;
-        }
-    }
-    Item { style: Default::default(), key: o.def.key, label: o.def.label, about, when, is }
+    Item { style: Default::default(), key: o.def.key, label: o.def.label, about: o.def.about.into(), when, is }
 }
 
 fn theme() -> &'static larp_overlay::Theme {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -68,11 +69,20 @@ pub(crate) fn generate(count: Option<f64>) {
 
 /// Reflex's mode: 0 off, 1 on, 2 with boost. While frames are generated it is never off: NVIDIA's frame generation does not run without.
 pub(crate) fn low_latency() -> u32 {
-    mode_with(MODE.load(Relaxed), count())
+    reflex_modes().1
 }
 
-fn mode_with(chosen: u32, count: u32) -> u32 {
-    chosen.max(u32::from(count > 0))
+/// Read the player's choice once so the panel can explain a DLSS-G override.
+pub(super) fn reflex_modes() -> (u32, u32) {
+    let chosen = MODE.load(Relaxed);
+    (chosen, mode_with(chosen, count(), generating))
+}
+
+fn mode_with(chosen: u32, requested: u32, accepted: impl FnOnce() -> u32) -> u32 {
+    // A provider switch can clear the request before DLSS-G accepts Off.
+    // Only consult the accepted options when about to drop Reflex.
+    if chosen != 0 { return chosen; }
+    u32::from(requested != 0 || accepted() != 0)
 }
 
 /// The option `reflex`; from the next frame on.
@@ -1992,7 +2002,19 @@ mod tests {
 
     #[test]
     fn reflex_stays_on_while_frames_are_generated() {
-        assert_eq!([(0, 0), (0, 2), (1, 2), (2, 0), (2, 3)].map(|(chosen, count)| mode_with(chosen, count)), [0, 1, 1, 2, 2]);
+        let mut g = Given::OFF;
+        assert_eq!(mode_with(0, 0, || g.applied), 0);
+        assert_eq!(mode_with(0, 2, || unreachable!()), 1);
+        assert!(g.accepted(2, 2, abi::RESULT_OK));
+        assert_eq!(mode_with(1, 2, || unreachable!()), 1);
+        assert_eq!(mode_with(2, 2, || unreachable!()), 2);
+        // Disabled or switched providers. Keep Reflex through a refused Off.
+        assert_eq!(mode_with(0, 0, || g.applied), 1);
+        assert!(!g.accepted(0, 0, abi::RESULT_INVALID_PARAMETER));
+        assert_eq!(mode_with(0, 0, || g.applied), 1);
+        assert!(g.accepted(0, 0, abi::RESULT_OK));
+        assert_eq!(mode_with(0, 0, || g.applied), 0);
+        assert_eq!(mode_with(2, 0, || unreachable!()), 2);
     }
 
     #[test]

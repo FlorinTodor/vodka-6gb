@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Reflex: the driver holds the engine's update at the beginning of a frame until the card can take what it makes, so that the player's input is
 //! read as late as it can be. It has to hear where each frame's simulation, submission and present begin and end, under one number; frame
@@ -106,20 +107,47 @@ thread_local! {
     static LATELY: std::cell::Cell<Option<Moment>> = const { std::cell::Cell::new(None) };
 }
 
+/// Last attempt. Publish mode and result together so F10 never pairs a
+/// rejection with another mode. Only a new mode makes another driver call.
+static GIVEN: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn attempt(mode: u32, code: i32) -> u64 {
+    u64::from(mode) | (u64::from(code as u32) << 32)
+}
+
+pub(crate) fn status() -> String {
+    let (chosen, mode) = streamline::reflex_modes();
+    status_for(chosen, mode, super::xefg::presents(), streamline::reflex_ready(), GIVEN.load(Relaxed)).into()
+}
+
+fn status_for(chosen: u32, mode: u32, paused: bool, ready: bool, given: u64) -> &'static str {
+    if paused {
+        return if chosen == 0 { "" } else { "Paused while XeSS owns presentation." };
+    }
+    if !ready {
+        return if chosen == 0 { "" } else { "Not available: NVIDIA Reflex needs Streamline." };
+    }
+    if given as u32 != mode {
+        return "Given to the driver at the title's next frame.";
+    }
+    if given >> 32 != 0 {
+        return "The driver refused the mode.";
+    }
+    if chosen != mode { "DLSS frame generation requires Reflex On." } else { "" }
+}
+
 /// Whether Streamline is there; it hears the mode first.
 fn on() -> bool {
     if super::xefg::presents() || !streamline::reflex_ready() {
         return false;
     }
-    // The mode Streamline heard last. (Several threads come here.)
-    static GIVEN: AtomicU64 = AtomicU64::new(u64::MAX);
     static TELLS: Mutex<()> = Mutex::new(());
-    if GIVEN.load(Relaxed) != u64::from(streamline::low_latency()) {
+    if GIVEN.load(Relaxed) as u32 != streamline::low_latency() {
         let _one = TELLS.lock().unwrap_or_else(PoisonError::into_inner);
         let mode = streamline::low_latency();
-        if GIVEN.load(Relaxed) != u64::from(mode) {
+        if GIVEN.load(Relaxed) as u32 != mode {
             let said = streamline::reflex_mode(mode);
-            GIVEN.store(mode.into(), Relaxed);
+            GIVEN.store(attempt(mode, said), Relaxed);
             tracing::info!("Reflex: {} (Streamline says {said})", ["off, only its markers are given", "on", "on with boost"][mode.min(2) as usize]);
         }
     }
@@ -245,4 +273,28 @@ pub(super) fn line() -> Option<String> {
             slept as f64 / 1000.0 / sleeps.max(1) as f64
         )
     })
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+
+    #[test]
+    fn feedback_tracks_the_last_attempt_including_refused_off_and_forced_on() {
+        for mode in 0..=2 {
+            let message = |last| status_for(mode, mode, false, true, last);
+            assert!(message(u64::MAX).contains("next frame"));
+            assert_eq!(message(attempt(mode, 0)), "");
+            for code in [-1, 1, i32::MAX] {
+                let last = attempt(mode, code);
+                assert_eq!(last as u32, mode);
+                assert!(message(last).contains("refused"));
+                assert!(status_for(2, 2, false, true, attempt(1, code)).contains("next frame"));
+            }
+            assert_eq!(status_for(mode, mode, false, false, u64::MAX).contains("Streamline"), mode != 0);
+            assert_eq!(status_for(mode, mode, true, false, u64::MAX).contains("XeSS"), mode != 0);
+        }
+        assert!(status_for(0, 1, false, true, attempt(1, 0)).contains("requires Reflex"));
+        assert!(status_for(0, 1, false, true, attempt(1, 2)).contains("refused"));
+    }
 }

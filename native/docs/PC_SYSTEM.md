@@ -71,6 +71,13 @@ window, `texture_detail`, `first_person` (F7), the people and cars in the street
 for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depend on the installed runtimes
 (see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. HDR10 needs a compatible display with Windows HDR enabled.
 
+In **F10 > Graphics > Smoothness and response**, you can save NVIDIA Reflex (Off, On or Boost) and AMD Anti-Lag 2
+(Off or On) even when the current GPU cannot run them. Reset restores On for Reflex and Off for Anti-Lag 2.
+The notice reports missing support, pending changes and mode refusals. DLSS frame generation requires at least
+Reflex On. Native pauses Reflex while XeSS owns presentation. Anti-Lag 2 pauses during frame generation.
+Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`
+can lock the respective controls without overwriting the file.
+
 The startup log lists saved preferences before the launcher defaults and environment overrides. The desktop section
 shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
 environment variable. The resolution line shows the resolved size and includes the request if Native

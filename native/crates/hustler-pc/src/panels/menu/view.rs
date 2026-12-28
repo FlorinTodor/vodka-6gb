@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
@@ -27,7 +28,7 @@ pub(super) struct Visual {
     drag: Option<Drag>,
     sampled: Option<Instant>,
     neural: Option<String>,
-    quality: Option<(&'static str, String)>,
+    feedback: Option<(&'static str, String)>,
     playstation: bool,
     stats: (Option<f32>, Option<Vram>),
     fps_sample: Option<(Instant, u64)>,
@@ -39,13 +40,21 @@ fn settings_fps(last: &mut Option<(Instant, u64)>, now: Instant, frames: u64) ->
     (seconds > 0.0 && seconds <= 2.0).then(|| frames.saturating_sub(count) as f32 / seconds)
 }
 
+fn driver_feedback(key: &str) -> String {
+    match key {
+        "reflex" => crate::render::reflex::status(),
+        "anti_lag" => crate::render::antilag::status(),
+        _ => crate::render::dlss::feedback::status(key),
+    }
+}
+
 impl Visual {
     fn neural_changed(&self, read: impl FnOnce() -> String) -> bool {
         self.neural.as_ref().is_some_and(|drawn| *drawn != read())
     }
 
-    fn quality_changed(&self, read: impl FnOnce(&str) -> String) -> bool {
-        self.quality.as_ref().is_some_and(|(key, drawn)| *drawn != read(key))
+    fn feedback_changed(&self, read: impl FnOnce(&str) -> String) -> bool {
+        self.feedback.as_ref().is_some_and(|(key, drawn)| *drawn != read(key))
     }
 
     // Hit targets refer to the last painted rows. A save or hotplug
@@ -205,7 +214,7 @@ impl Menu {
         let changed = std::mem::replace(&mut v.playstation, look) != look;
         std::mem::replace(&mut v.stats, stats.clone()) != stats || changed
             || v.neural_changed(crate::render::nr::status)
-            || v.quality_changed(crate::render::dlss::feedback::status)
+            || v.feedback_changed(driver_feedback)
     }
 
     pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
@@ -236,7 +245,7 @@ impl Menu {
         let mut selected = 0;
         self.visual.mapping.clear();
         self.visual.neural = None;
-        self.visual.quality = None;
+        self.visual.feedback = None;
         let confirm = self.unconfirmed.is_some();
         let capturing = self.capturing();
         let mut status = self.said.as_ref().map(|(text, what)| Status { text: text.clone(), problem: !matches!(what, Notice::Good) });
@@ -286,12 +295,12 @@ impl Menu {
                     status = Some(Status { text: text.into(), problem: false });
                 }
                 info = item.info(&snapshot, changed, report);
-                if matches!(item.key, "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction")
+                if matches!(item.key, "reflex" | "anti_lag" | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction")
                     && !matches!(item.is, Is::Unavailable(_)) && !confirm
                     && !matches!(self.said, Some((_, Notice::Failed(_)))) {
-                    let message = crate::render::dlss::feedback::status(item.key);
-                    info.notice = Some(message.clone());
-                    self.visual.quality = Some((item.key, message));
+                    let message = driver_feedback(item.key);
+                    if !message.is_empty() { info.notice = Some(message.clone()); }
+                    self.visual.feedback = Some((item.key, message));
                 }
                 if item.key.starts_with("neural_rendering") {
                     // Compare against the last painted value, including
@@ -653,6 +662,44 @@ mod tests {
     }
 
     #[test]
+    fn latency_controls_keep_normal_help_and_follow_driver_changes() {
+        for key in ["reflex", "anti_lag"] {
+            let def = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let default = def.choice_index(def.target.layer_default().unwrap()).unwrap();
+            for pick in std::iter::once(None).chain((0..def.choices.len()).map(Some)) {
+                let mut menu = Menu::new(arrange(vec![option(key, pick)], controller::leaf(false).items, None, false));
+                menu.places[0] = menu.leaves[0].items.iter().position(|i| i.key == key).unwrap();
+                let panel = menu.build(None);
+                let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                assert_eq!(row.label, catalog::words(key).label);
+                assert_eq!(panel.info.about, catalog::words(key).about);
+                let index = pick.unwrap_or(default);
+                match (&row.control, key) {
+                    (Control::Switch(on), "anti_lag") => assert_eq!(*on, index == 1),
+                    (Control::Stepper { index: at, value, count }, "reflex") => {
+                        assert_eq!((*at, *count), (index, 3));
+                        assert_eq!(*value, catalog::choice(key, def.choices[index].text));
+                    }
+                    _ => panic!("wrong control for {key}"),
+                }
+                let message = panel.info.notice.unwrap_or_default();
+                assert!(!menu.visual.feedback_changed(|k| { assert_eq!(k, key); message.clone() }));
+                assert!(menu.visual.feedback_changed(|_| "Driver changed".into()));
+                assert_eq!(menu.resetting(), Some(Act::Set { key, to: 0 }));
+            }
+
+            let mut row = option(key, None);
+            row.is = Is::Fixed { value: "on".into(), by: def.env.unwrap() };
+            let mut menu = Menu::new(arrange(vec![row], controller::leaf(false).items, None, false));
+            menu.places[0] = menu.leaves[0].items.iter().position(|i| i.key == key).unwrap();
+            assert!(menu.build(None).info.about.contains(def.env.unwrap()));
+            assert!(menu.act(Do::Right, Instant::now()).is_empty());
+            assert!(menu.unconfirmed.is_none());
+            assert!(menu.resetting().is_none());
+        }
+    }
+
+    #[test]
     fn quality_notices_refresh_while_environment_locks_and_pending_edits_survive() {
         let mut row = option("upscaler", Some(4));
         row.is = Is::Fixed { value: "auto".into(), by: "LARP_UPSCALER" };
@@ -665,8 +712,8 @@ mod tests {
         assert!(view.info.about.contains("LARP_UPSCALER"));
         let message = view.info.notice.unwrap();
         assert!(!message.is_empty());
-        assert!(!m.visual.quality_changed(|key| { assert_eq!(key, "upscaler"); message.clone() }));
-        assert!(m.visual.quality_changed(|_| String::new()));
+        assert!(!m.visual.feedback_changed(|key| { assert_eq!(key, "upscaler"); message.clone() }));
+        assert!(m.visual.feedback_changed(|_| String::new()));
         assert!(m.act(Do::Right, Instant::now()).is_empty());
         assert!(m.unconfirmed.is_none());
 
@@ -676,7 +723,7 @@ mod tests {
         assert!(m.unconfirmed.is_some());
         assert!(!m.auto_changed(|| panic!("no rebuild during preview")));
         assert!(m.build(None).info.notice.is_none());
-        assert!(m.visual.quality.is_none());
+        assert!(m.visual.feedback.is_none());
         m.act(Do::Down, Instant::now());
         assert!(m.unconfirmed.is_none());
         assert!(m.auto_changed(|| shown ^ 1));

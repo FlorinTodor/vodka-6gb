@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Notify the adaptive cache worker of uncached builds, pressure and long waits.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Sample successful cache loads and new builds for skuzadev's progress card (9ae1b881).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -47,8 +48,13 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 mod admission;
+use super::driver::warm::adaptive;
 use admission::{Admission, POLL};
 pub(crate) use admission::{Pressure, headroom, pressure};
+
+pub(crate) fn reclaiming() -> bool {
+    adaptive::reclaiming()
+}
 
 mod rr_raw;
 pub(super) use rr_raw::RawReflections;
@@ -237,7 +243,11 @@ impl Made {
     /// [`Self::state`], after waiting for it up to `most`. None when it failed or takes longer.
     pub fn wait(&self, most: Duration) -> Option<&ID3D12PipelineState> {
         let done = lock(&self.done);
-        drop(self.told.wait_timeout_while(done, most, |done| !*done));
+        let waited = self.told.wait_timeout_while(done, most, |done| !*done);
+        if most >= Duration::from_secs(1) && waited.as_ref().is_ok_and(|(_, wait)| wait.timed_out()) {
+            adaptive::long_wait();
+        }
+        drop(waited);
         self.state()
     }
 
@@ -482,6 +492,13 @@ struct Queues {
 }
 
 impl Queues {
+    fn report_waiting(warning: &AtomicU32, pressure: Option<Pressure>) {
+        let next = pressure.map_or(0, Pressure::encode);
+        if warning.swap(next, Ordering::Release) != next && pressure.is_some_and(|p| !p.commit && p.slots == 1) {
+            adaptive::critical();
+        }
+    }
+
     // A draw can promote a request while its original entry is still here.
     // Only unclaimed background jobs can be waiting for a memory slot.
     fn skip_promoted(&mut self) {
@@ -510,14 +527,14 @@ impl Queues {
         // A pool constructed without workers is drained by hand in tests.
         let (slots, pressure) = if ceiling == usize::MAX { (ceiling, None) } else { self.admission.budget(ceiling, now, read) };
         if self.at_ahead >= slots {
-            warning.store(pressure.map_or(0, Pressure::encode), Ordering::Release);
+            Self::report_waiting(warning, pressure);
             return None;
         }
         let made = self.ahead.pop_front()?;
         self.at_ahead += 1;
         self.skip_promoted();
         let waiting = pressure.filter(|_| !self.ahead.is_empty() && self.at_ahead >= slots);
-        warning.store(waiting.map_or(0, Pressure::encode), Ordering::Release);
+        Self::report_waiting(warning, waiting);
         Some((made, true))
     }
 
@@ -974,7 +991,12 @@ impl Shared {
             // A prevalidated smooth state above was made before this batch.
             // A rejected cache blob that had to be rebuilt counts as a build.
             recipe.make(&self.device, &self.pack, self.compiled.as_ref())
-                .inspect(|(_, from_disk)| self.activity.record(*from_disk))
+                .inspect(|(_, from_disk)| {
+                    self.activity.record(*from_disk);
+                    if !from_disk {
+                        adaptive::created();
+                    }
+                })
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| Err("its making panicked".to_owned()));
         let micros = began.elapsed().as_micros() as u64;

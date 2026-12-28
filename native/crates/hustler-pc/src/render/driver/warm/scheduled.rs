@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-28. Reuse the verified DXCache view checks for adaptive passes.
 // VODKA Continued, 2026-12-28. Explicit NVIDIA cache schedules from Normal's larp-gpu drivercache.rs.
 // skuza-oss b7669275, skuzadev 0585b408 and 3b8f25be. Relocated caches from #3816.
 //! The diagnostic schedule measures residency. An interval requests a pass
@@ -10,7 +11,7 @@ use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
 
 use super::{PAGE, View, mapped_path, query};
 
-const LOOKS: u32 = 5;
+pub(super) const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
 const MAPPED_DATA_FILE: u32 = 1 << 1;
 
@@ -49,25 +50,40 @@ pub(in crate::render) fn start(pipelines: &Path) {
         unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE); }
         let mut done = Vec::new();
         schedule.run(std::thread::sleep, |look| {
-            let Some(dir) = super::cache_dir().filter(|d| d.is_absolute()) else { return };
-            let Some(root) = super::final_nt_path(&dir) else {
-                tracing::debug!(look, "PC renderer: driver cache directory unavailable");
-                return;
-            };
-            let mut views = super::find(Some(&root));
-            views.retain(|view| eligible(&dir, &root, &view.path));
-            super::list::record(&dir, &pipelines, &views);
-            let stats = inspect(schedule, &mut done, &views, resident, take_out);
-            tracing::info!(
-                look, looks = LOOKS, views = views.len(), mapped_mb = stats.mapped >> 20,
-                report = schedule == Schedule::Report, resident_mb = ?stats.resident.map(|bytes| bytes >> 20),
-                trimmed = stats.trimmed, skipped = stats.skipped, "PC renderer: driver shader cache (LARP_DRIVER_CACHE_TRIM)"
-            );
+            let pass = if schedule == Schedule::Report { Pass::Report } else { Pass::Fresh };
+            check(&pipelines, pass, &mut done, Some(look));
         });
     };
     if let Err(error) = std::thread::Builder::new().name("pc-driver-cache".into()).spawn(worker) {
         tracing::warn!(%error, "PC renderer: could not start the driver cache worker");
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pass {
+    Report,
+    Fresh,
+    Recheck,
+}
+
+pub(super) fn check(pipelines: &Path, pass: Pass, done: &mut Vec<View>, look: Option<u32>) -> Option<Stats> {
+    let dir = super::cache_dir().filter(|d| d.is_absolute())?;
+    let Some(root) = super::final_nt_path(&dir) else {
+        tracing::debug!(look, "PC renderer: driver cache directory unavailable");
+        return None;
+    };
+    let mut views = super::find(Some(&root));
+    views.retain(|view| eligible(&dir, &root, &view.path));
+    super::list::record(&dir, pipelines, &views);
+    let stats = inspect(pass, done, &views, resident, take_out);
+    if look.is_some() || stats.attempted() {
+        tracing::info!(
+            look, looks = LOOKS, views = views.len(), mapped_mb = stats.mapped >> 20,
+            report = pass == Pass::Report, resident_mb = ?stats.resident.map(|bytes| bytes >> 20),
+            trimmed = stats.trimmed, skipped = stats.skipped, "PC renderer: driver shader cache (LARP_DRIVER_CACHE_TRIM)"
+        );
+    }
+    Some(stats)
 }
 
 // The startup matcher can see a shared junction, or another folder with
@@ -77,15 +93,21 @@ fn eligible(dir: &Path, root: &str, path: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Stats {
-    mapped: u64,
+pub(super) struct Stats {
+    pub(super) mapped: u64,
     resident: Option<u64>,
     trimmed: usize,
     skipped: usize,
 }
 
+impl Stats {
+    pub(super) fn attempted(&self) -> bool {
+        self.trimmed != 0 || self.skipped != 0
+    }
+}
+
 fn inspect(
-    schedule: Schedule,
+    pass: Pass,
     done: &mut Vec<View>,
     views: &[View],
     mut measure: impl FnMut(&View) -> Option<u64>,
@@ -93,11 +115,11 @@ fn inspect(
 ) -> Stats {
     let mut stats = Stats::default();
     stats.mapped = views.iter().map(|view| view.len as u64).sum();
-    if schedule == Schedule::Report {
+    if pass == Pass::Report {
         stats.resident = views.iter().try_fold(0u64, |bytes, view| bytes.checked_add(measure(view)?));
         return stats;
     }
-    done.retain(|view| views.contains(view));
+    done.retain(|view| pass == Pass::Fresh && views.contains(view));
     for view in views {
         if !done.contains(view) {
             if trim(view) {
@@ -283,7 +305,7 @@ mod tests {
         let v = view();
         let mut done = Vec::new();
         for measured in [Some(0), Some(PAGE as u64), None] {
-            let stats = inspect(Schedule::Report, &mut done, std::slice::from_ref(&v), |_| measured, |_| panic!());
+            let stats = inspect(Pass::Report, &mut done, std::slice::from_ref(&v), |_| measured, |_| panic!());
             assert_eq!((stats.resident, stats.mapped, stats.trimmed), (measured, v.len as u64, 0));
             assert!(done.is_empty());
         }
@@ -293,7 +315,7 @@ mod tests {
     fn retry_skipped_views_but_never_repeat_a_completed_view_until_it_changes() {
         let mut done = Vec::new();
         let mut run = |views: &[View], accept| {
-            let stats = inspect(Schedule::Seconds(2), &mut done, views, |_| panic!(), |_| accept);
+            let stats = inspect(Pass::Fresh, &mut done, views, |_| panic!(), |_| accept);
             (stats.trimmed, stats.skipped)
         };
         assert_eq!(run(&[view()], false), (0, 1));
@@ -302,6 +324,32 @@ mod tests {
         assert_eq!(run(&[View { path: "new".into(), ..view() }], true), (1, 0));
         assert_eq!(run(&[], false), (0, 0));
         assert_eq!(run(&[view()], true), (1, 0));
+    }
+
+    #[test]
+    fn an_explicit_recheck_includes_returning_views() {
+        let mut done = vec![view()];
+        let stats = inspect(Pass::Recheck, &mut done, &[view()], |_| panic!(), |_| true);
+        assert_eq!(stats.trimmed, 1);
+        assert_eq!(done, [view()]);
+    }
+
+    #[test]
+    fn failed_recheck_keeps_the_mapping_and_partly_processed_views_count_for_cooldown() {
+        let mut done = vec![view()];
+        let mut calls = 0;
+        let stats = inspect(Pass::Recheck, &mut done, &[view()], |_| panic!(), |v| {
+            pieces(v, |_, _| true, |_, _| { calls += 1; calls == 1 })
+        });
+        assert_eq!(calls, 2);
+        assert!(stats.attempted());
+        assert_eq!(stats.mapped, view().len as u64);
+        assert_eq!((stats.trimmed, stats.skipped), (0, 1));
+        assert!(done.is_empty());
+        assert!(inspect(Pass::Fresh, &mut done, &[view()], |_| panic!(), |_| true).attempted());
+        let seen = inspect(Pass::Fresh, &mut done, &[view()], |_| panic!(), |_| panic!());
+        assert!(!seen.attempted());
+        assert_eq!(seen.mapped, stats.mapped);
     }
 
     #[test]

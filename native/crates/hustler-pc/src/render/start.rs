@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Start adaptive cache checks after the optional probe has returned.
 // VODKA Continued, 2026-12-28. Start explicit NVIDIA cache checks independently of pipeline work.
 // VODKA Continued, 2026-12-28. Record observed NVIDIA mappings after startup work for the System page.
 // VODKA Continued, 2026-12-28. Honor the NVIDIA startup cache controls without skipping pipeline work.
@@ -182,6 +183,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         let turns = move || {
             loop {
                 std::thread::sleep(TURN);
+                driver::warm::adaptive::second(|| r.programs.progress().1 >= 10);
                 if let Some(Err(why)) = tell.as_ref().map(driver::learnt_nothing) {
                     tracing::warn!(why, "PC renderer: the driver goes on learning");
                     tell = None;
@@ -207,11 +209,19 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
                     Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
                 }
             }
+            let weak = Arc::downgrade(&r);
+            let adaptive = nvidia && driver::warm::adaptive::start(&folder, move || {
+                // The Native progress card counts ten queued pipelines as a batch.
+                weak.upgrade().map(|renderer| renderer.programs.progress().1 >= 10)
+            });
             let new = r.programs.keep(&own);
             if new > 0 {
+                if adaptive {
+                    driver::warm::adaptive::created();
+                }
                 tracing::info!("PC renderer: {new} pipelines the last runs met are compiled and kept");
             }
-            if nvidia {
+            if nvidia && !adaptive {
                 driver::warm::observe(&folder);
             }
         };

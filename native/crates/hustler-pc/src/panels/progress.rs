@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Only show cache reclamation while a physical-memory pass is outstanding.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's two-sample activity window and text (9ae1b881, 47fa12ac).
 // VODKA Continued, 2026-12-28. Use the shared notice panels from ClemEsBot1 (6ada08ad).
@@ -17,6 +18,7 @@ struct Batch {
     loading: bool,
     detail: bool,
     pressure: Option<Pressure>,
+    reclaiming: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +81,7 @@ impl Progress {
             loading,
             detail: loading && building,
             pressure: work.pressure,
+            reclaiming: work.pressure.is_some_and(|p| !p.commit) && crate::render::pipelines::reclaiming(),
         });
         std::mem::replace(&mut self.visible, batch) != batch
     }
@@ -90,7 +93,13 @@ impl Progress {
             headline: if batch.loading { "Loading shaders from the cache" } else { "Preparing shaders" }.into(),
             detail: batch.detail.then(|| "Preparing shaders".into()),
             done: Some(batch.count),
-            warning: batch.pressure.map(Pressure::warning),
+            warning: batch.pressure.map(|p| {
+                if batch.reclaiming && !p.commit {
+                    format!("Freeing shader cache memory, {} of {} workers for now", p.slots, p.workers)
+                } else {
+                    p.warning()
+                }
+            }),
         })
     }
 }
@@ -98,6 +107,22 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclamation_never_claims_to_relieve_commit_pressure() {
+        let mut p = Progress::default();
+        for (commit, reclaiming, expected) in [
+            (false, true, "Freeing shader cache memory, 1 of 6 workers for now"),
+            (true, true, "Low on virtual memory, 1 of 6 workers"),
+            (false, false, "Low on free RAM, 1 of 6 workers"),
+        ] {
+            p.visible = Some(Batch {
+                count: (5, 10), loading: false, detail: false,
+                pressure: Some(Pressure { commit, slots: 1, workers: 6 }), reclaiming,
+            });
+            assert!(matches!(p.notice(), Some(Notice::Progress { warning: Some(text), .. }) if text == expected));
+        }
+    }
 
     #[test]
     fn quiet_launches_do_not_poll_or_schedule_a_timer() {
@@ -196,7 +221,7 @@ mod tests {
         assert!(!p.visible.unwrap().loading);
         assert!(p.tick(t + TICK * 6, || (58, 6, LOAD)));
         assert!(p.tick(t + TICK * 7, || (55, 10, IDLE)));
-        assert_eq!(p.visible.unwrap(), Batch { count: (0, 10), loading: false, detail: false, pressure: None });
+        assert_eq!(p.visible.unwrap(), Batch { count: (0, 10), loading: false, detail: false, pressure: None, reclaiming: false });
     }
 
     #[test]

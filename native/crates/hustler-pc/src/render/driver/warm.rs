@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// VODKA Continued, 2026-12-28. Let the live pipeline queue request pressure checks after the probe.
 // VODKA Continued, 2026-12-28. Retain the allocation identity for explicit DXCache checks.
 // VODKA Continued, 2026-12-28. Share the startup schedule with the launcher's cache estimate.
 // VODKA Continued, 2026-12-28. Adapted from Normal's larp-gpu drivercache.rs.
@@ -9,6 +10,7 @@
 
 use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
 
+pub(in crate::render) mod adaptive;
 mod list;
 mod scheduled;
 pub(in crate::render) use list::observe;

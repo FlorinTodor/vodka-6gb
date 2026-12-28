@@ -2295,6 +2295,23 @@ mod native_capabilities {
     }
 }
 
+/// A device from the Direct3D runtime in `folder`. `vodka-native.exe` names one on Windows 10, whose own has no shader model 6.6 and no enhanced
+/// barriers. (As the launcher does it, `dxr.rs`. The exports `D3D12SDKVersion` and `D3D12SDKPath` would take one folder, on every Windows.)
+#[cfg(feature = "packmaker")]
+fn device_from(folder: &str, adapter: &IDXGIAdapter1) -> windows::core::Result<Option<ID3D12Device>> {
+    let folder = std::ffi::CString::new(folder).map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+    let mut device = None;
+    // SAFETY: owned COM objects; the path is a string of ours that lives through the call.
+    unsafe {
+        let mut config: Option<ID3D12SDKConfiguration1> = None;
+        D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut config)?;
+        let config = config.ok_or_else(windows::core::Error::empty)?;
+        let factory: ID3D12DeviceFactory = config.CreateDeviceFactory(620, windows::core::PCSTR(folder.as_ptr().cast()))?;
+        factory.CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+    }
+    Ok(device)
+}
+
 fn checked_device(
     adapter: &IDXGIAdapter1,
     vendor: u32,
@@ -2306,8 +2323,15 @@ fn checked_device(
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
     unsafe {
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
-            .inspect_err(|error| tracing::warn!(%error, "host device: D3D12CreateDevice failed"))?;
+        #[cfg(feature = "packmaker")]
+        if let Some(folder) = (usage == HostUse::ShaderPreparation).then(|| std::env::var("VODKA_NATIVE_D3D12").ok()).flatten() {
+            device = device_from(&folder, adapter)
+                .inspect_err(|error| tracing::warn!(%error, "host device: no device from the Direct3D runtime in {folder}"))?;
+        }
+        if device.is_none() {
+            D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
+                .inspect_err(|error| tracing::warn!(%error, "host device: D3D12CreateDevice failed"))?;
+        }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
         device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32)

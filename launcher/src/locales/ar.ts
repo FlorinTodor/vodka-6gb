@@ -710,6 +710,8 @@ export default {
   "Could not download {0}. {1}": "تعذّر تنزيل {0}. {1}",
   "HTTP error {0}.": "خطأ HTTP {0}.",
   "Certificate verification failed.": "تعذّر التحقق من الشهادة.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "تحقّق مما إذا كان عامل تصفية الشبكة أو برنامج مكافحة الفيروسات يحظر الاتصال الآمن.",
+  "release metadata": "بيانات الإصدار",
   "Connection timed out.": "انتهت مهلة الاتصال.",
   "DNS lookup failed.": "فشل البحث عبر DNS.",
   "Connection failed.": "تعذّر الاتصال.",

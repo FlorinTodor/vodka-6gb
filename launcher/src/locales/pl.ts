@@ -710,6 +710,8 @@ export default {
   "Could not download {0}. {1}": "Nie udało się pobrać pakietu {0}. {1}",
   "HTTP error {0}.": "Błąd HTTP {0}.",
   "Certificate verification failed.": "Nie udało się zweryfikować certyfikatu.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Sprawdź, czy filtr sieciowy lub program antywirusowy blokuje bezpieczne połączenie.",
+  "release metadata": "metadanych wydania",
   "Connection timed out.": "Upłynął limit czasu połączenia.",
   "DNS lookup failed.": "Błąd wyszukiwania DNS.",
   "Connection failed.": "Nie udało się połączyć.",

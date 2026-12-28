@@ -684,6 +684,8 @@ export default {
   "Could not download {0}. {1}": "Không thể tải {0}. {1}",
   "HTTP error {0}.": "Lỗi HTTP {0}.",
   "Certificate verification failed.": "Xác minh chứng chỉ thất bại.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Hãy kiểm tra xem bộ lọc mạng hoặc phần mềm diệt virus có chặn kết nối an toàn hay không.",
+  "release metadata": "thông tin bản phát hành",
   "Connection timed out.": "Kết nối quá thời gian chờ.",
   "DNS lookup failed.": "Tra cứu DNS thất bại.",
   "Connection failed.": "Kết nối thất bại.",

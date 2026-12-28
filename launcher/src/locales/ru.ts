@@ -705,6 +705,8 @@ export default {
   "Could not download {0}. {1}": "Не удалось скачать {0}. {1}",
   "HTTP error {0}.": "Ошибка HTTP {0}.",
   "Certificate verification failed.": "Не удалось проверить сертификат.",
+  "Check whether your network filter or antivirus is blocking the secure connection.": "Проверьте, не блокирует ли сетевой фильтр или антивирус защищённое соединение.",
+  "release metadata": "метаданные выпуска",
   "Connection timed out.": "Истекло время ожидания подключения.",
   "DNS lookup failed.": "Ошибка поиска DNS.",
   "Connection failed.": "Не удалось подключиться.",

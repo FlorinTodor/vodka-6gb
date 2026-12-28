@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -16,7 +17,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -211,6 +212,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        effects: EFFECTS.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         warp: WARP.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
@@ -404,6 +406,27 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn native_screen_effects_only_inherit_explicit_desktop_choices() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; EFFECTS.len()];
+        assert_eq!(profile_defaults(dir).effects, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (index, (key, _)) in EFFECTS.into_iter().enumerate() {
+            for (value, want) in [("off", 0), ("on", 1), ("default", UNSET), ("invalid", UNSET)] {
+                let text = format!("[picture]\n{key} = {value}\n");
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = empty;
+                expected[index] = want;
+                assert_eq!(profile_defaults(dir).effects, expected, "{key} = {value}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
     }
 
     #[test]

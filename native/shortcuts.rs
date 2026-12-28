@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -112,7 +113,16 @@ const WITH_CAMERA: usize = WITH_RATE + CAMERA.len();
 pub(crate) const WARP: [(&str, u8); 2] = [("frame_warp", 1), ("frame_warp_reach", 10)];
 const WITH_WARP: usize = WITH_CAMERA + WARP.len();
 // Append the optional lamp filter. Older mappings leave this byte zero.
-const SIZE: usize = WITH_WARP + 1;
+const WITH_LAMPS: usize = WITH_WARP + 1;
+// Leave every earlier byte in place. A zeroed tail carries no preferences.
+pub(crate) const EFFECTS: [(&str, u8); 5] = [
+    ("depth_of_field", 1),
+    ("vignette", 1),
+    ("aim_vignette", 1),
+    ("dark_edges", 1),
+    ("heat_haze", 1),
+];
+const SIZE: usize = WITH_LAMPS + EFFECTS.len();
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -167,6 +177,7 @@ pub(crate) struct Defaults {
     pub(crate) camera: [Option<u8>; CAMERA.len()],
     pub(crate) warp: [u8; WARP.len()],
     pub(crate) shadow_smoothing: Option<bool>,
+    pub(crate) effects: [u8; EFFECTS.len()],
 }
 
 impl Default for Defaults {
@@ -189,6 +200,7 @@ impl Default for Defaults {
             camera: [None; CAMERA.len()],
             warp: [UNSET; WARP.len()],
             shadow_smoothing: None,
+            effects: [UNSET; EFFECTS.len()],
         }
     }
 }
@@ -259,6 +271,7 @@ impl Channel {
             camera,
             warp,
             shadow_smoothing,
+            effects,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -300,6 +313,9 @@ impl Channel {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 bytes[WITH_WARP].store(shadow_smoothing.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
+                for (byte, value) in bytes[WITH_LAMPS..].iter().zip(effects) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -397,8 +413,14 @@ impl Channel {
         }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
+    pub(crate) fn effects(&self) -> [u8; EFFECTS.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_LAMPS + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; EFFECTS.len()])
+    }
+
     pub(crate) fn shadow_smoothing(&self) -> Option<bool> {
-        match self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_WARP].load(Ordering::Acquire)).ok()? {
+        match self.with_bytes::<WITH_LAMPS, _>(|bytes| bytes[WITH_WARP].load(Ordering::Acquire)).ok()? {
             1 => Some(false),
             2 => Some(true),
             _ => None,
@@ -494,6 +516,7 @@ mod tests {
             camera: [Some(2), Some(91)],
             warp: [0, 19],
             shadow_smoothing: Some(false),
+            effects: [1, 0, UNSET, 1, 0],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -517,6 +540,7 @@ mod tests {
             assert_eq!(game.camera(), defaults.camera);
             assert_eq!(game.warp(), defaults.warp);
             assert_eq!(game.shadow_smoothing(), defaults.shadow_smoothing);
+            assert_eq!(game.effects(), defaults.effects);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -536,6 +560,7 @@ mod tests {
         assert_eq!(game.camera(), [None; CAMERA.len()]);
         assert_eq!(game.warp(), [UNSET; WARP.len()]);
         assert_eq!(game.shadow_smoothing(), None);
+        assert_eq!(game.effects(), [UNSET; EFFECTS.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

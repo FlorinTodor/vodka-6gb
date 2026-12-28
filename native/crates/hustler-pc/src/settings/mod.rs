@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -54,7 +55,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -510,6 +511,7 @@ pub fn load(path: PathBuf) {
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
         scaled_defaults(&mut opts, WARP, keys.warp());
+        scaled_defaults(&mut opts, EFFECTS, keys.effects());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -1476,6 +1478,32 @@ mod tests {
         // (Whoever runs the tests may have some of the variables.)
         all.iter_mut().for_each(|o| o.env = None);
         all
+    }
+
+    #[test]
+    fn screen_effects_follow_explicit_choices_after_reset_and_keep_safe_defaults() {
+        let mut all = opts("");
+        let count = all.iter().filter(|o| matches!(o.def.target, Target::ScreenEffect(_))).count();
+        assert_eq!(EFFECTS.len(), count);
+        for (index, (key, _)) in EFFECTS.into_iter().enumerate() {
+            for value in [0, 1, UNSET, 2] {
+                let mut defaults = [UNSET; EFFECTS.len()];
+                defaults[index] = value;
+                scaled_defaults(&mut all, EFFECTS, defaults);
+                let o = opt(&mut all, key);
+                let Target::ScreenEffect(effect) = o.def.target else { panic!("{key}") };
+                assert_eq!(o.profile, (value <= 1).then_some(usize::from(value)));
+                let on = if value <= 1 { value == 1 } else { effect.by_default() };
+                assert_eq!(o.usual(), if on { "on" } else { "off" });
+                o.pick = Some(usize::from(!on));
+                assert_eq!(o.value(), Some(f64::from(u8::from(!on))));
+                o.env = Some(f64::from(u8::from(on)));
+                assert_eq!(o.value(), o.env);
+                o.env = None;
+                o.pick = None;
+                assert_eq!(o.value().map_or(effect.by_default(), |v| v != 0.0), on);
+            }
+        }
     }
 
     #[test]

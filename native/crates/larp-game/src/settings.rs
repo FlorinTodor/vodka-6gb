@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
@@ -505,7 +506,7 @@ impl Setting {
 
     /// Parsed and preserved in settings.ini, never listed by either settings UI.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp | Target::FrameWarpReach | Target::RayReconstructionPreset)
+        matches!(self.target, Target::RayReconstructionPreset)
     }
 
 
@@ -951,7 +952,7 @@ pub const SETTINGS: &[Setting] = &[
         about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
         target: Target::FrameWarp,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("the input and renderer hooks are installed at startup"),
+        when: When::Now,
         env: None,
     },
     Setting {

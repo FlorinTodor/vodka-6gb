@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -605,8 +606,10 @@ fn side(output: i32, scale: f64) -> i32 {
 pub(crate) fn prepare() -> bool {
     super::mip_bias::set_scale(None);
     let Some(card) = super::card::get() else { return false };
-    let warp = framewarp::wants_inputs();
-    if wanted() || warp {
+    // Hooks are installed only once. Arm a staged Frame Warp now so F10 can
+    // enable it later, without starting NGX on a launch that opted out.
+    let warp = wanted() && framewarp::installed();
+    if wanted() {
         match initialize(&card.device, warp) {
             Ok(said) => tracing::info!("DLSS: {said}"),
             Err(why) => {
@@ -620,7 +623,7 @@ pub(crate) fn prepare() -> bool {
     let mask = (u32::from(ngx().is_some() && REASON.get().is_none() && wanted()) << DLSS) | (u32::from(fsr::there()) << FSR) | (u32::from(xess::there()) << XESS);
     READY.store(mask, Release);
     PREPARED.store(true, Release);
-    mask != 0 || framewarp::wants_inputs()
+    mask != 0 || framewarp::prepared()
 }
 
 pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
@@ -630,6 +633,7 @@ pub(super) fn ready(device: &ID3D12Device) -> Result<String, String> {
 pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, String> {
     let _held = lock();
     if ngx().is_some() {
+        if warp { framewarp::arm(); }
         return Ok("already initialized".into());
     }
     let (module, core) = load_core().inspect_err(|_| {
@@ -711,6 +715,7 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     let rr_preset = RR_PRESET.load(Relaxed);
     tracing::info!("DLSS RR: available {rr_available}, preset {}", preset_name(rr_preset));
     let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset, rr_available, rr_preset });
+    if warp { framewarp::arm(); }
     Ok(format!("ready ({core}, preset {})", preset_name(preset)))
 }
 
@@ -777,7 +782,7 @@ pub(crate) extern "system" fn size(of: usize, width: *mut i32, height: *mut i32,
 
 /// AMD's four functions, as ours.
 pub(crate) fn instead(name: &str) -> Option<usize> {
-    if !any() && !framewarp::wants_inputs() { return None; }
+    if !any() && !framewarp::prepared() { return None; }
     Some(match name {
         "ffxCreateContext" => create_context as *const () as usize,
         "ffxDestroyContext" => destroy_context as *const () as usize,

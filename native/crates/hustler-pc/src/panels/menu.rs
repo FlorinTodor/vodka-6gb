@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
@@ -160,6 +161,7 @@ pub(super) struct Menu {
     /// What there is to say of the last change, and whether it went wrong.
     said: Option<(String, Notice)>,
     hdr_peak: u32,
+    warp: Option<&'static str>,
     generation: Option<MenuState>,
     next_generation: Option<Instant>,
 }
@@ -167,7 +169,7 @@ pub(super) struct Menu {
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = vec![0; leaves.len()];
-        Menu { visual: Default::default(), armed: false, unconfirmed: None, leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, hdr_peak: 0, generation: None, next_generation: None }
+        Menu { visual: Default::default(), armed: false, unconfirmed: None, leaves, leaf: 0, places, changed: None, listening: false, capture: None, said: None, hdr_peak: 0, warp: None, generation: None, next_generation: None }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -226,6 +228,12 @@ impl Menu {
         }
         self.generation = state;
         true
+    }
+
+    pub(super) fn refresh_warp(&mut self, read: impl FnOnce() -> Option<&'static str>) -> bool {
+        let selected = self.item().is_some_and(|i| matches!(i.key, "frame_warp" | "frame_warp_reach"));
+        let status = if selected { read() } else { None };
+        std::mem::replace(&mut self.warp, status) != status
     }
 
     pub(super) fn refresh_hdr(&mut self, peak: u32) -> bool {
@@ -411,6 +419,15 @@ impl Menu {
         let key = item.key;
         match &mut item.is {
             Is::Custom { of, next, .. } => {
+                // For an off-grid reach, the temporary step has no default
+                // neighbour. Only arrows towards an actual preset can edit it.
+                if key == "frame_warp_reach" {
+                    match what {
+                        Do::Left if *next > 1 => {}
+                        Do::Right if *next < of.len() => {}
+                        _ => return None,
+                    }
+                }
                 let at = if what == Do::Left { next.saturating_sub(1) } else { *next }.min(of.len().saturating_sub(1));
                 item.is = Is::One { of: std::mem::take(of), at };
                 self.changed = Some(now);
@@ -539,6 +556,25 @@ mod tests {
         assert_eq!(m.due(t + RESTS), Some(Act::Set { key, to: 1 }));
         assert!(m.connection_changed(key, || Some("No Edge report")));
         assert!(!menu().connection_changed(key, || panic!("unrelated page")));
+    }
+
+    #[test]
+    fn warp_status_tracks_both_rows_and_preserves_save_errors() {
+        for key in ["frame_warp", "frame_warp_reach"] {
+            let mut menu = Menu::new(vec![Leaf { name: "Graphics", items: vec![one(key, 2), one("gamma", 2)] }]);
+            assert!(menu.refresh_warp(|| Some("Ready")));
+            assert!(!menu.refresh_warp(|| Some("Ready")));
+            assert_eq!(menu.build(None).status.unwrap().text, "Ready");
+            menu.went(key, Ok(()));
+            assert!(menu.refresh_warp(|| Some("Missing runtime")));
+            assert_eq!(menu.build(None).status.unwrap().text, "Missing runtime");
+            menu.went(key, Err("read only".into()));
+            assert!(menu.refresh_warp(|| Some("Failed")));
+            assert!(menu.build(None).status.unwrap().text.contains("read only"));
+            menu.places[0] = 1;
+            assert!(menu.refresh_warp(|| panic!("unrelated row")));
+            assert!(menu.warp.is_none());
+        }
     }
 
     #[test]

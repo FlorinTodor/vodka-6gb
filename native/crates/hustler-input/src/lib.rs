@@ -1,5 +1,6 @@
-// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
+// VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
@@ -58,6 +59,7 @@ mod vehicle;
 mod xinput;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
 
 use larp_loader::LoadedImage;
@@ -109,6 +111,19 @@ pub struct WarpCallbacks {
 }
 
 static WARP_CALLBACKS: OnceLock<WarpCallbacks> = OnceLock::new();
+static WARP_TRACKING: AtomicBool = AtomicBool::new(true);
+
+/// Pause or resume input collection without replacing the registered callbacks.
+/// The renderer owns the prediction state and its reset across the transition.
+pub fn set_warp_tracking(on: bool) {
+    if on && !WARP_TRACKING.load(Ordering::Acquire)
+        && let Some(warp) = WARP_CALLBACKS.get()
+    {
+        // The first active frame must publish fresh locks and sticks.
+        mouselook::restart_warp(warp);
+    }
+    WARP_TRACKING.store(on, Ordering::Release);
+}
 
 /// Registers tracking before input installation. The first registration
 /// takes effect for the life of the process.
@@ -120,7 +135,7 @@ pub fn install_warp_callbacks(callbacks: WarpCallbacks) {
 }
 
 fn warp_callbacks() -> Option<&'static WarpCallbacks> {
-    WARP_CALLBACKS.get()
+    WARP_TRACKING.load(Ordering::Acquire).then(|| WARP_CALLBACKS.get()).flatten()
 }
 
 fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -229,7 +244,7 @@ pub fn vehicle_view() -> bool {
 /// The local player's vehicle state at the last gameplay input sample, safe
 /// to read from the render thread when Frame Warp tracking is registered.
 pub fn in_vehicle() -> bool {
-    frame::in_vehicle()
+    WARP_TRACKING.load(Ordering::Acquire) && frame::in_vehicle()
 }
 
 /// How long ago the player last did something in the game's window with a pad, a key or the mouse, in a panel of ours too; `None`: nothing yet. What a script of inputs or a scene presses is nobody's hand.

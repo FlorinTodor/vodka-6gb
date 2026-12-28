@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Adapt 60un's controller response via skuzadev (75aada96).
@@ -521,6 +522,15 @@ fn discard_raw() {
 pub(crate) fn clear_motion() {
     discard_raw();
     STICK_DELTA.clear();
+}
+
+pub(super) fn restart_warp(warp: &WarpCallbacks) {
+    let mut latch = latch();
+    latch.frame_locked = true;
+    latch.warp_locked = true;
+    (warp.look_locked)(true);
+    (warp.discard_mouse)();
+    (warp.pad_stick)(0.0, 0.0);
 }
 
 pub(super) fn suspend_warp() {
@@ -2032,6 +2042,10 @@ mod tests {
             pad_stick: |x, y| record(Stick(x, y)),
         });
         assert_eq!(events(), [Locked(true)]);
+        crate::set_warp_tracking(false);
+        assert!(warp_callbacks().is_none());
+        crate::set_warp_tracking(true);
+        assert_eq!(events(), [Locked(true), Discarded, Stick(0.0, 0.0)]);
         let warp = warp_callbacks().unwrap();
         let pad = PadState { right_x: -0.75, right_y: 0.5, ..PadState::REST };
         publish_warp_pad(warp, false, pad);

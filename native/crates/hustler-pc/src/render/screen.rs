@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -342,7 +343,9 @@ impl State {
                 if framewarp::wants_inputs() {
                     flight.copies = inputs.as_ref().map(|i| i.copies.clone());
                     warped = flight.warp.get_or_insert_with(Default::default).record(
-                        &self.device, &list, texture, format_in, size, over.is_some(), inputs.as_ref(), dlss != 0 && bare.is_some(),
+                        &self.device, &list, texture, format_in, size, over.is_some(), inputs.as_ref(),
+                        // A rejected Off request leaves the previous DLSS-G options active.
+                        generator.is_some() || streamline::generating() != 0, dlss != 0 && bare.is_some(),
                     );
                 } else {
                     flight.warp = None;

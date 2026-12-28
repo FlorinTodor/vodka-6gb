@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -69,6 +70,10 @@ impl Item {
                     choice(value, self.style.index(*at), self.style.order.len())
                 }
             }
+            Is::Custom { value, next, .. } if self.key == "frame_warp_reach" => {
+                choice(format!("{value}°"), next.saturating_sub(1), self.style.order.len() + 1)
+            }
+            Is::Fixed { value, .. } if self.key == "frame_warp_reach" => Control::Fixed(format!("{value}°")),
             Is::Custom { value, next, .. } => choice(value.clone(), self.style.index(*next), self.style.order.len()),
             Is::Fixed { value, .. } if matches!(self.key, "first_person" | "first_person_fov") => {
                 // Keep the stored spelling for conditional visibility and
@@ -251,6 +256,11 @@ impl Menu {
                 }
                 if status.is_none() && report.blocked && snapshot.live.running.is_none() {
                     status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
+                }
+                if matches!(item.key, "frame_warp" | "frame_warp_reach")
+                    && status.as_ref().is_none_or(|s| !s.problem)
+                    && let Some(text) = self.warp {
+                    status = Some(Status { text: text.into(), problem: false });
                 }
                 if status.is_none() && let Some(value) = item.waiting_for_restart() {
                     status = Some(Status { text: format!("This run: {value}"), problem: false });
@@ -516,6 +526,57 @@ mod tests {
             let panel = menu.build(None);
             let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
             assert!(matches!(&row.control, Control::Fixed(text) if text == label));
+        }
+    }
+
+    #[test]
+    fn custom_reach_has_only_real_neighbours_and_enter_keeps_the_file_value() {
+        let key = "frame_warp_reach";
+        for (value, index, left, right) in [
+            ("0.5", 0, None, Some(1)),
+            ("3.75", 5, Some(5), Some(6)),
+            ("5", 6, Some(6), None),
+        ] {
+            for (action, to) in [(Do::Left, left), (Do::Right, right), (Do::Enter, None)] {
+                let mut reach = option(key, None);
+                let Is::One { of, .. } = reach.is else { panic!() };
+                reach.is = Is::Custom { of, value: value.into(), next: index + 1 };
+                let mut menu = Menu::new(vec![super::super::Leaf { name: "Advanced", items: vec![reach] }]);
+                let panel = menu.build(None);
+                let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                let Control::Stepper { value: ref text, index: shown, count } = row.control else { panic!() };
+                assert_eq!((shown, count), (index, 7));
+                assert_eq!(*text, format!("{value}°"));
+                menu.act(action, Instant::now());
+                assert_eq!(menu.settle(), to.map(|to| Act::Set { key, to }));
+                if to.is_none() {
+                    assert!(matches!(menu.item().unwrap().is, Is::Custom { .. }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn graphics_warp_switch_controls_the_six_advanced_reach_choices() {
+        for pick in [None, Some(0), Some(1)] {
+            let options = vec![option("frame_warp", pick), option("frame_warp_reach", None)];
+            let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+            let rows = &menu.leaves[0].items;
+            menu.places[0] = rows.iter().position(|r| r.key == "frame_warp").unwrap();
+            let panel = menu.build(None);
+            let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+            assert_eq!(row.label, "Reflex Frame Warp");
+            assert!(panel.info.about.contains("upscaling off"));
+            assert!(matches!(row.control, Control::Switch(on) if on == (pick == Some(1))));
+            let advanced = menu.leaves.last().unwrap();
+            let reach = advanced.items.iter().find(|r| r.key == "frame_warp_reach");
+            assert_eq!(reach.is_some(), pick == Some(1));
+            if let Some(reach) = reach {
+                assert_eq!(reach.style.order, [1, 2, 3, 4, 5, 6]);
+                assert_eq!(reach.style.default, Some(3));
+                let Is::One { of, .. } = &reach.is else { panic!() };
+                assert_eq!(&of[1..], ["1.0°", "1.5°", "1.9°", "2.5°", "3.0°", "4.0°"]);
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
@@ -344,7 +345,11 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
                 o.pick = None;
                 o.custom = None;
             } else if let Some(value) = meant(o.def, e.value) {
-                o.pick = o.def.choices.iter().position(|c| c.value == value);
+                // Warp validates in f32. Recover the exact catalog entry for
+                // values like 1.9 before falling back to a custom position.
+                o.pick = o.def.choices.iter().position(|c| {
+                    c.value == value || (o.def.target == Target::FrameWarpReach && c.value as f32 == value as f32)
+                });
                 o.custom = o.pick.is_none().then_some(value);
             } else {
                 tracing::warn!("settings: {at}: invalid {} value `{}`", e.key, e.value);
@@ -1439,14 +1444,35 @@ mod tests {
     }
 
     #[test]
-    fn shared_warp_settings_are_active_and_ini_only() {
+    fn warp_preserves_custom_reach_and_recovers_every_preset_including_1_9() {
+        let mut all = opts("[picture]\nframe_warp = on\nframe_warp_reach = 3.75\n");
+        opt(&mut all, "frame_warp_reach").env = None;
+        let rows = shown_for(&all);
+        let switch = rows.iter().find(|r| r.def.key == "frame_warp").unwrap();
+        assert_eq!(switch.pick, Some(1));
+        assert!(switch.unavailable.is_none());
+        let reach = rows.iter().find(|r| r.def.key == "frame_warp_reach").unwrap();
+        assert_eq!(reach.usual, "1.9");
+        assert_eq!(reach.custom, Some(("3.75".to_owned(), 5)));
+        for (index, preset) in reach.def.choices.iter().enumerate() {
+            let mut all = opts(&format!("[picture]\nframe_warp_reach = {}\n", preset.text));
+            let row = opt(&mut all, "frame_warp_reach");
+            row.env = None;
+            assert_eq!(row.pick, Some(index));
+            assert_eq!(row.custom, None);
+            assert_eq!(row.value(), Some(preset.value));
+        }
+    }
+
+    #[test]
+    fn shared_warp_settings_are_live_in_the_menu() {
         let file = file::File::parse("[picture]\nframe_warp = on\nframe_warp_reach = 3.75\n");
         let mut opts = options(Path::new("settings.ini"), &file);
         for (key, value) in [("frame_warp", 1.0), ("frame_warp_reach", 3.75)] {
             let o = opt(&mut opts, key);
             o.env = None;
             assert_eq!(o.value(), Some(value));
-            assert!(o.def.ini_only() && !idle(o.def));
+            assert!(!o.def.ini_only() && !idle(o.def) && matches!(o.def.when, When::Now));
         }
         let reach = opt(&mut opts, "frame_warp_reach");
         assert_eq!(meant(reach.def, "0.1"), Some(0.5));

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
@@ -475,7 +476,11 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                         row.label = words.label;
                         if !matches!(row.is, Is::Unavailable(_)) && !key.starts_with("controller_touchpad")
                             && !matches!(key, "anti_lag" | "frame_generator") {
-                            row.about = words.about.into();
+                            row.about = if key == "frame_warp" {
+                                "Experimental. Shifts each frame to your latest aim. Needs an RTX GPU. Works with upscaling off, too. Use DLSS frame generation or turn frame generation off."
+                            } else {
+                                words.about
+                            }.into();
                         }
                         row
                     }
@@ -784,6 +789,7 @@ impl Panels {
             } else {
                 menu_changed |= menu.refresh_generation(now, render::framegen::generation);
                 menu_changed |= menu.refresh_hdr(render::hdr::active_peak());
+                menu_changed |= menu.refresh_warp(render::framewarp::menu_status);
                 menu_changed |= menu.sample(now);
             }
         }

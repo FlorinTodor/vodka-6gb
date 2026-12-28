@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check when the performance advisor can report Neural Rendering.
 // VODKA Continued, 2026-12-27. Cover live Neural Rendering settings and multi-pass limits.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 use super::*;
@@ -681,6 +682,9 @@ fn status_reports_the_evaluated_settings_during_rebuilds_and_pass_reductions() {
         tuning,
         passes: 1,
     };
+    assert!(report.applied());
+    assert!(!Report::Paused(600).applied());
+    assert!(!Report::Waiting.applied());
     assert_eq!(
         report.line(0.25, tuning),
         "Active: 25% resolution, 1x (3x set), natural, auto, 100% strength."

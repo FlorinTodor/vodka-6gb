@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report active features for Native performance advice.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
@@ -46,6 +47,12 @@ impl Pass {
 
 pub(super) fn clear() {
     LAST.store(0, Relaxed);
+}
+
+/// A requested RR pass can fall back to Super Resolution on the same provider.
+pub(crate) fn advisor_features() -> [bool; 3] {
+    let rr = active_dlss() && rr_on() && Pass::unpack(LAST.load(Relaxed), DLSS).is_some_and(|pass| pass.rr);
+    [active(), nr::applied(), rr]
 }
 
 fn provider(id: u32) -> &'static str {

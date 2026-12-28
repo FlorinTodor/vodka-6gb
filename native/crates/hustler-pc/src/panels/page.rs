@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Retire the legacy in-game alert colours.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 //! What a panel says and where: words, boxes and columns, measured in the height of its text. Nothing of texels or of Windows.
@@ -12,9 +13,9 @@ pub(super) const EDGE: Colour = [0x45, 0x33, 0x6b];
 pub(super) const TEXT: Colour = [0xf4, 0xf0, 0xff];
 pub(super) const QUIET: Colour = [0xb4, 0xa9, 0xd2];
 pub(super) const ACCENT: Colour = [0xff, 0x2d, 0x95];
-pub(super) const VALUE: Colour = [0xff, 0x9a, 0xcd];
 #[cfg(test)]
 pub(super) const GOOD: Colour = [0x3d, 0xdc, 0x97];
+#[cfg(test)]
 pub(super) const WARN: Colour = [0xff, 0xb5, 0x47];
 
 /// Where words stand in the room they have.

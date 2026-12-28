@@ -1,8 +1,9 @@
+// VODKA Continued, 2026-12-28. Use the shared notice panels from ClemEsBot1 (6ada08ad).
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Native version of the in-game batch rule
 // from skuzadev on main (0585b408) and skuza-oss's hide setting (8c65543e).
 //! Progress for the live pipeline queue. Pre-play has its own interactive window.
-use super::page::*;
+use larp_overlay::Notice;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -54,28 +55,14 @@ impl Progress {
         std::mem::replace(&mut self.visible, batch) != batch
     }
 
-    // Share the existing top notice. Leave its F11 action to the advisor.
-    pub(super) fn notice(&self, mut page: Option<Page>) -> Option<Page> {
-        if let Some((done, total)) = self.visible {
-            let p = page.get_or_insert_with(|| Page::wide(35.0));
-            let y = p.more(2.6);
-            let width = p.size[0] - 1.6;
-            p.words(
-                [0.8, y],
-                [width, 1.6],
-                format!("Shader pipelines processed   {done} / {total}"),
-                How::of(TEXT).em(0.9),
-            );
-            p.fill([0.8, y + 1.6], [width, 0.4], LINE);
-            if done > 0 {
-                p.fill(
-                    [0.8, y + 1.6],
-                    [width * (done as f32 / total as f32), 0.4],
-                    ACCENT,
-                );
-            }
-        }
-        page
+    // Native counts work processed, including any failures, independently of F11.
+    pub(super) fn notice(&self) -> Option<Notice> {
+        Some(Notice::Progress {
+            headline: "Preparing shaders".into(),
+            detail: None,
+            done: Some(self.visible?),
+            warning: None,
+        })
     }
 }
 
@@ -115,33 +102,18 @@ mod tests {
         assert_eq!(p.visible, Some((7, 14)));
         assert!(p.tick(t + TICK * 5, || (109, 0)));
         assert!(!p.tick(t + TICK * 6, || (109, 1)));
-        assert!(p.notice(None).is_none());
+        assert!(p.notice().is_none());
     }
 
     #[test]
-    fn progress_preserves_an_existing_warning_and_uses_its_width() {
+    fn live_batches_use_the_normal_progress_card() {
         let mut p = Progress::default();
         let t = Instant::now();
         assert!(p.tick(t, || (0, 12)));
-        assert_eq!(p.notice(None).unwrap().marks.len(), 2);
+        assert!(matches!(p.notice(), Some(Notice::Progress { done: Some((0, 12)), .. })));
         assert!(p.tick(t + TICK, || (6, 6)));
-        let mut warning = Page::wide(35.0);
-        warning.more(2.0);
-        warning.words([0.8, 0.0], [15.0, 1.6], "Warning", How::of(WARN));
-        let page = p.notice(Some(warning)).unwrap();
-        assert_eq!(
-            page.text(),
-            ["Warning", "Shader pipelines processed   6 / 12"]
-        );
-        let Mark::Box {
-            at,
-            size,
-            colour: ACCENT,
-        } = page.marks[3]
-        else {
-            panic!()
-        };
-        assert!(at[1] >= 2.0 && at[1] + size[1] <= page.size[1]);
-        assert!((size[0] - (page.size[0] - 1.6) * 0.5).abs() < 0.001);
+        assert_eq!(p.notice(), Some(Notice::Progress {
+            headline: "Preparing shaders".into(), detail: None, done: Some((6, 12)), warning: None,
+        }));
     }
 }

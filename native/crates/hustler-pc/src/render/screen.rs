@@ -348,7 +348,7 @@ impl State {
                 if framewarp::wants_inputs() {
                     flight.copies = inputs.as_ref().map(|i| i.copies.clone());
                     warped = flight.warp.get_or_insert_with(Default::default).record(
-                        &self.device, &list, texture,
+                        &self.device, &self.queue, &list, texture,
                         if enhanced.is_some() { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_COMMON },
                         format_in, size, over.is_some(), inputs.as_ref(),
                         // A rejected Off request leaves the previous DLSS-G options active.
@@ -752,6 +752,23 @@ struct Air {
     all: Vec<Flight>,
 }
 
+// A successful wait can also mean that the device was removed. Never
+// recycle a slot or read its timestamps without a completed fence value.
+fn wait_for_present(n: u64, mut completed: impl FnMut() -> u64, wait: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let mut done = completed();
+    if done < n {
+        wait()?;
+        done = completed();
+    }
+    if done == u64::MAX {
+        return Err("device lost at present".into());
+    }
+    if done < n {
+        return Err("presentation fence did not complete".into());
+    }
+    Ok(())
+}
+
 impl Air {
     fn new(device: &ID3D12Device) -> Result<Air, String> {
         // SAFETY: a plain creation.
@@ -763,13 +780,13 @@ impl Air {
     fn wait(&self, n: u64) -> Result<(), String> {
         // SAFETY: a fence of ours. (Without an event the call itself waits.)
         unsafe {
-            if self.fence.GetCompletedValue() < n {
+            wait_for_present(n, || self.fence.GetCompletedValue(), || {
                 let since = Instant::now();
                 self.fence.SetEventOnCompletion(n, Default::default()).map_err(err("a present"))?;
                 reflex::nvapi::waited(since.elapsed().as_micros() as u64);
-            }
+                Ok(())
+            })
         }
-        Ok(())
     }
 
     /// Until the card is through with all, the last present as well: it comes after its list, and has the window's buffer until it is done.
@@ -823,6 +840,10 @@ impl Air {
                 let _ = f.list.Close();
                 // Feature creation on an abandoned list was never executed.
                 f.warp = None;
+            } else if let Some(warp) = &mut f.warp {
+                // VODKA Continued, 2026-12-28. Only this slot's completed
+                // presentation may supply the GPU time for F9.
+                warp.completed();
             }
             f.allocator.Reset().map_err(err("the present's list again"))?;
             f.list.Reset(&f.allocator, None).map_err(err("the present's list again"))?;

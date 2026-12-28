@@ -32,7 +32,7 @@ pub(super) struct Figures {
     pub(super) memory: Option<[u64; 3]>,
     /// Successful pipelines since launch, work in progress and work still queued.
     pub(super) pipelines: [u64; 3],
-    pub(super) warp: Option<(String, bool)>,
+    pub(super) warp: Option<FrameWarp>,
 }
 
 pub(super) fn vram([used, target, budget]: [u64; 3], local: Option<[(&'static str, u64); 5]>) -> Vram {
@@ -114,7 +114,7 @@ impl Figures {
                     generated_fps,
                     vram: self.card_memory,
                     shared: self.shared.filter(|&[used, _]| used >= SHARED_FROM).map(|[used, budget]| (used, budget)),
-                    frame_warp: self.warp.map(|(text, problem)| FrameWarp::Note { text, problem }),
+                    frame_warp: self.warp,
                     pipelines: Pipelines { ready: self.pipelines[0], making: self.pipelines[1], queued: self.pipelines[2] },
                 })
             }),

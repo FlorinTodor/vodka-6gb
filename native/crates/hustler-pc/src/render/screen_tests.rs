@@ -9,6 +9,25 @@ use windows::core::w;
 use super::super::testgpu::{Gpu, committed};
 use super::*;
 
+#[test]
+fn a_pending_warp_slot_requires_proven_completion_even_after_waking() {
+    for (after, ok) in [(41, false), (42, true), (43, true), (u64::MAX, false)] {
+        let mut readings = [40, after].into_iter();
+        let mut waits = 0;
+        let proof = wait_for_present(42, || readings.next().unwrap(), || {
+            waits += 1;
+            Ok(())
+        });
+        assert_eq!(proof.is_ok(), ok);
+        assert_eq!(waits, 1);
+        assert!(readings.next().is_none());
+    }
+    assert!(wait_for_present(42, || u64::MAX, || unreachable!()).is_err());
+    assert!(wait_for_present(42, || 42, || unreachable!()).is_ok());
+    let mut readings = [40].into_iter();
+    assert!(wait_for_present(42, || readings.next().unwrap(), || Err("signal lost".into())).is_err());
+}
+
 /// Keeps what the window shows of every frame.
 #[derive(Clone, Default)]
 struct Every(Arc<Mutex<Vec<Shot>>>);
@@ -588,5 +607,5 @@ pub(in crate::render) fn check_warp(gpu: &Gpu, size: [u32; 2], mut sample: impl 
         assert_eq!(eight(at(shot, 299, 100)), [16; 3]);
         assert_eq!(eight(at(shot, 301, 100)), [16; 3]);
     }
-    assert_eq!(framewarp::status(), Some(("Off without UI plane".into(), false)));
+    assert_eq!(framewarp::status(), Some(larp_overlay::perf::FrameWarp::Note { text: "Off without UI plane".into(), problem: false }));
 }

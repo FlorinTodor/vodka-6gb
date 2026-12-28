@@ -157,8 +157,13 @@ pub(crate) fn set_alerts(mode: u8) {
     }
 }
 
+pub(crate) fn full_overlay() -> bool {
+    FIGURES.load(Relaxed) == 2
+}
+
 pub(crate) fn set_overlay(mode: u8) {
     if FIGURES.swap(mode, Relaxed) != mode {
+        render::framewarp::reset_timing();
         tell(Event::Changed);
     }
 }

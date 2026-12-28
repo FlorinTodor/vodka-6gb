@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
@@ -57,7 +58,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -515,6 +516,7 @@ pub fn load(path: PathBuf) {
         scaled_defaults(&mut opts, WARP, keys.warp());
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
         neural_defaults(&mut opts, keys.neural());
+        scaled_defaults(&mut opts, IMAGE_QUALITY, keys.image_quality());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -1523,6 +1525,55 @@ mod tests {
             }
         }
         assert_eq!(tested, 38);
+    }
+
+    #[test]
+    fn image_quality_preserves_exact_scales_and_follows_the_profile_after_reset() {
+        let mut all = opts("");
+        let mut count = 0;
+        for (index, (key, unit)) in IMAGE_QUALITY.into_iter().enumerate() {
+            let def = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let mut defaults = [UNSET; IMAGE_QUALITY.len()];
+            for choice in def.choices {
+                defaults[index] = (choice.value * f64::from(unit)).round() as u8;
+                scaled_defaults(&mut all, IMAGE_QUALITY, defaults);
+                let o = opt(&mut all, key);
+                o.env = None;
+                assert_eq!(o.usual(), choice.text, "{key}");
+                assert_eq!(o.value(), Some(choice.value), "{key}");
+                let other = (o.profile.unwrap() + 1) % o.def.choices.len();
+                let overridden = o.def.choices[other].value;
+                o.pick = Some(other);
+                assert_eq!(o.value(), Some(overridden));
+                o.env = Some(choice.value);
+                assert_eq!(o.value(), o.env);
+                o.env = None;
+                o.pick = None;
+                assert_eq!(o.value(), Some(choice.value));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 26);
+        for missing in [UNSET, 222] {
+            scaled_defaults(&mut all, IMAGE_QUALITY, [missing; IMAGE_QUALITY.len()]);
+            for (key, _) in IMAGE_QUALITY {
+                let o = opt(&mut all, key);
+                assert_eq!(o.value(), None);
+                assert_eq!(o.usual(), o.def.target.layer_default().unwrap());
+            }
+        }
+        let mut native = opts("upscaler = auto\nupscaler_mode = native\nupscaler_sharpening = 0.8\n\
+            upscaler_sharpener = nis\nray_reconstruction = off\n");
+        scaled_defaults(&mut native, IMAGE_QUALITY, [1, 67, 0, 0, 1]);
+        for ((key, _), (saved, reset)) in IMAGE_QUALITY.into_iter().zip([
+            (4.0, 1.0), (1.0, 2.0 / 3.0), (0.8, 0.0), (2.0, 0.0), (0.0, 1.0),
+        ]) {
+            let o = opt(&mut native, key);
+            o.env = None;
+            assert_eq!(o.value(), Some(saved), "{key}");
+            o.pick = None;
+            assert_eq!(o.value(), Some(reset), "{key}");
+        }
     }
 
     #[test]

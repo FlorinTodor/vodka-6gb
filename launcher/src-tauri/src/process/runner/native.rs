@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -18,7 +19,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -213,6 +214,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        image_quality: IMAGE_QUALITY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         neural: NEURAL.map(|(key, unit)| {
             let Some(value) = values.get(key) else { return UNSET };
             let Some(def) = settings::SETTINGS.iter().find(|def| def.key == key) else { return UNSET };
@@ -413,6 +415,40 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn image_quality_passes_explicit_desktop_values_and_leaves_default_choices_unset() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; IMAGE_QUALITY.len()];
+        assert_eq!(profile_defaults(dir).image_quality, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut count = 0;
+        for (index, (key, unit)) in IMAGE_QUALITY.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            for choice in def.choices {
+                let text = format!("[picture]\n{key} = {}\n", choice.text);
+                std::fs::write(&path, &text).unwrap();
+                let mut expected = empty;
+                expected[index] = (choice.value * f64::from(unit)).round() as u8;
+                assert_eq!(profile_defaults(dir).image_quality, expected, "{text}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+                count += 1;
+            }
+            for value in ["default", "invalid"] {
+                std::fs::write(&path, format!("[picture]\n{key} = {value}\n")).unwrap();
+                assert_eq!(profile_defaults(dir).image_quality, empty, "{key} = {value}");
+            }
+        }
+        assert_eq!(count, 26);
+        std::fs::write(&path, "[picture]\nupscaler = dlss\nupscaler_mode = quality\n\
+            upscaler_sharpening = off\nupscaler_sharpener = rcas\nray_reconstruction = off\n").unwrap();
+        assert_eq!(profile_defaults(dir).image_quality, [1, 67, 0, 0, 0]);
+        std::fs::write(&path, "upscaler = xess\nupscaler = off\nupscaler_mode = auto\n").unwrap();
+        assert_eq!(profile_defaults(dir).image_quality, [0, UNSET, UNSET, UNSET, UNSET]);
     }
 
     #[test]

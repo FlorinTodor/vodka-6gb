@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -138,7 +139,17 @@ pub(crate) const NEURAL: [(&str, u8); 10] = [
     ("neural_rendering_auto_mask", 1),
     ("neural_rendering_preset", 1),
 ];
-const SIZE: usize = WITH_EFFECTS + NEURAL.len();
+const WITH_NEURAL: usize = WITH_EFFECTS + NEURAL.len();
+// Use stable provider/filter IDs, percentages for the six render scales
+// and tenths for strength. The player looks up its own exact scale value.
+pub(crate) const IMAGE_QUALITY: [(&str, u8); 5] = [
+    ("upscaler", 1),
+    ("upscaler_mode", 100),
+    ("upscaler_sharpening", 10),
+    ("upscaler_sharpener", 1),
+    ("ray_reconstruction", 1),
+];
+const SIZE: usize = WITH_NEURAL + IMAGE_QUALITY.len();
 
 pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
     // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
@@ -200,6 +211,7 @@ pub(crate) struct Defaults {
     pub(crate) shadow_smoothing: Option<bool>,
     pub(crate) effects: [u8; EFFECTS.len()],
     pub(crate) neural: [u8; NEURAL.len()],
+    pub(crate) image_quality: [u8; IMAGE_QUALITY.len()],
 }
 
 impl Default for Defaults {
@@ -224,6 +236,7 @@ impl Default for Defaults {
             shadow_smoothing: None,
             effects: [UNSET; EFFECTS.len()],
             neural: [UNSET; NEURAL.len()],
+            image_quality: [UNSET; IMAGE_QUALITY.len()],
         }
     }
 }
@@ -296,6 +309,7 @@ impl Channel {
             shadow_smoothing,
             effects,
             neural,
+            image_quality,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -340,7 +354,10 @@ impl Channel {
                 for (byte, value) in bytes[WITH_LAMPS..WITH_EFFECTS].iter().zip(effects) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
-                for (byte, value) in bytes[WITH_EFFECTS..].iter().zip(neural) {
+                for (byte, value) in bytes[WITH_EFFECTS..WITH_NEURAL].iter().zip(neural) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_NEURAL..].iter().zip(image_quality) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -440,8 +457,14 @@ impl Channel {
         }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
-    pub(crate) fn neural(&self) -> [u8; NEURAL.len()] {
+    pub(crate) fn image_quality(&self) -> [u8; IMAGE_QUALITY.len()] {
         self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_NEURAL + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; IMAGE_QUALITY.len()])
+    }
+
+    pub(crate) fn neural(&self) -> [u8; NEURAL.len()] {
+        self.with_bytes::<WITH_NEURAL, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_EFFECTS + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; NEURAL.len()])
     }
@@ -551,6 +574,7 @@ mod tests {
             shadow_smoothing: Some(false),
             effects: [1, 0, UNSET, 1, 0],
             neural: [1, 25, 3, 0, 40, 75, 100, 101, 0, UNSET],
+            image_quality: [2, 67, 0, 2, 1],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -576,6 +600,7 @@ mod tests {
             assert_eq!(game.shadow_smoothing(), defaults.shadow_smoothing);
             assert_eq!(game.effects(), defaults.effects);
             assert_eq!(game.neural(), defaults.neural);
+            assert_eq!(game.image_quality(), defaults.image_quality);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -597,6 +622,7 @@ mod tests {
         assert_eq!(game.shadow_smoothing(), None);
         assert_eq!(game.effects(), [UNSET; EFFECTS.len()]);
         assert_eq!(game.neural(), [UNSET; NEURAL.len()]);
+        assert_eq!(game.image_quality(), [UNSET; IMAGE_QUALITY.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

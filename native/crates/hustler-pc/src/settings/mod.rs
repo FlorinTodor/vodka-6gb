@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
@@ -41,7 +42,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{EDGE, KEYS, STICKS, TOUCH, UNSET};
+use crate::start::desktop::shortcuts::{DUALSENSE, EDGE, KEYS, STICKS, TOUCH, UNSET};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -474,6 +475,7 @@ pub fn load(path: PathBuf) {
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
+        pad_defaults(&mut opts, DUALSENSE, keys.dualsense());
         if let Some(alerts) = keys.alerts()
             && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
         {
@@ -674,7 +676,11 @@ fn edge_defaults(opts: &mut [Opt], values: [u8; 4]) {
 }
 
 fn touch_defaults(opts: &mut [Opt], values: [u8; TOUCH.len()]) {
-    for ((key, unit), value) in TOUCH.into_iter().zip(values) {
+    pad_defaults(opts, TOUCH, values);
+}
+
+fn pad_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], values: [u8; N]) {
+    for ((key, unit), value) in fields.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
         }
@@ -779,7 +785,7 @@ pub(crate) fn shown() -> Vec<Shown> {
             return None;
         }
         let mut usual = o.usual();
-        if let Target::DualSense(key) = o.def.target {
+        if let Target::DualSense(key) = o.def.target && o.profile.is_none() {
             use hustler_input::dualsense;
             use larp_game::normal::ControllerOption as C;
             let value = match key {
@@ -1173,6 +1179,38 @@ mod tests {
 
     use super::*;
     use std::os::windows::fs::OpenOptionsExt as _;
+
+    #[test]
+    fn dualsense_profile_preserves_every_level_and_lets_native_override_it() {
+        let mut all = opts("controller_haptics_boost = off\ncontroller_speaker = off\n");
+        for (index, (key, unit)) in DUALSENSE.into_iter().enumerate() {
+            let def = setting(key);
+            assert!(matches!(def.target, Target::DualSense(_)));
+            assert_eq!(DUALSENSE.iter().filter(|(k, _)| *k == key).count(), 1);
+            let mut values = [UNSET; DUALSENSE.len()];
+            for (pick, c) in def.choices.iter().enumerate() {
+                values[index] = (c.value * f64::from(unit)).round() as u8;
+                assert_ne!(values[index], UNSET, "{key}");
+                pad_defaults(&mut all, DUALSENSE, values);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick), "{key}");
+                assert_eq!(o.usual(), c.text, "{key}");
+                let expected = o.pick.map_or(c.value, |i| def.choices[i].value);
+                assert_eq!(o.value(), Some(expected), "{key}");
+            }
+        }
+        pad_defaults(&mut all, DUALSENSE, [254; DUALSENSE.len()]);
+        assert!(all.iter().all(|o| o.profile.is_none()));
+        let mut values = [UNSET; DUALSENSE.len()];
+        values[2] = 31;
+        pad_defaults(&mut all, DUALSENSE, values);
+        let boost = opt(&mut all, "controller_haptics_boost");
+        assert_eq!(boost.value(), Some(1.0));
+        boost.pick = None;
+        assert_eq!(boost.value(), Some(7.75));
+        pad_defaults(&mut all, DUALSENSE, [UNSET; DUALSENSE.len()]);
+        assert_eq!(opt(&mut all, "controller_haptics_boost").value(), None);
+    }
 
     #[test]
     fn dualsense_choices_match_normal_and_round_trip_through_the_controller_section() {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Preserve the active profile's DualSense choices on separate Native play.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -64,7 +65,33 @@ pub(crate) const TOUCH: [(&str, u8); 11] = [
     ("controller_swipe_left_hold", 1),
     ("controller_swipe_right_hold", 1),
 ];
-const SIZE: usize = WITH_EDGE + TOUCH.len();
+const WITH_TOUCH: usize = WITH_EDGE + TOUCH.len();
+
+// Append after touch so earlier desktop and runtime builds keep every
+// existing byte. Use the numeric values, independent of menu order.
+// Scale vibration by ten and haptics boost by four to keep fractions.
+pub(crate) const DUALSENSE: [(&str, u8); 19] = [
+    ("controller_connection", 1),
+    ("controller_vibration_strength", 10),
+    ("controller_haptics_boost", 4),
+    ("controller_trigger_strength", 1),
+    ("controller_trigger_aim", 1),
+    ("controller_trigger_shoot", 1),
+    ("controller_trigger_brake", 1),
+    ("controller_trigger_gas", 1),
+    ("controller_trigger_stiffness", 1),
+    ("controller_speaker", 1),
+    ("controller_speaker_volume", 1),
+    ("controller_mute_button", 1),
+    ("controller_speaker_phone", 1),
+    ("controller_cop_scanner", 1),
+    ("controller_light_bar", 1),
+    ("controller_light_bar_color", 1),
+    ("controller_light_bar_jason", 1),
+    ("controller_light_bar_lucia", 1),
+    ("controller_wanted_stars", 1),
+];
+const SIZE: usize = WITH_TOUCH + DUALSENSE.len();
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -113,6 +140,7 @@ pub(crate) struct Defaults {
     pub(crate) buttons: Option<[[u8; 16]; 5]>,
     pub(crate) edge: [u8; 4],
     pub(crate) touch: [u8; TOUCH.len()],
+    pub(crate) dualsense: [u8; DUALSENSE.len()],
 }
 
 impl Default for Defaults {
@@ -129,6 +157,7 @@ impl Default for Defaults {
             buttons: None,
             edge: [UNSET; 4],
             touch: [UNSET; TOUCH.len()],
+            dualsense: [UNSET; DUALSENSE.len()],
         }
     }
 }
@@ -193,6 +222,7 @@ impl Channel {
             buttons,
             edge,
             touch,
+            dualsense,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -214,7 +244,7 @@ impl Channel {
                     }
                 }
                 // Keep a missing profile distinct from an explicit Off.
-                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch)) {
+                for (byte, value) in bytes[WITH_BUTTONS..].iter().zip(edge.into_iter().chain(touch).chain(dualsense)) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -303,9 +333,15 @@ impl Channel {
     }
 
     pub(crate) fn touch(&self) -> [u8; TOUCH.len()] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_TOUCH, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_EDGE + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; TOUCH.len()])
+    }
+
+    pub(crate) fn dualsense(&self) -> [u8; DUALSENSE.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_TOUCH + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
     pub(crate) fn read(&self) -> io::Result<[u8; PREFIX]> {
@@ -364,6 +400,7 @@ mod tests {
             sticks: [25, 0, 175, 1],
             edge: [1, 16, 0, UNSET],
             touch: [3, 60, 1, 0, 1, 2, 3, 16, UNSET, 7, 8],
+            dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
         let desktop = Channel::connect(&id, Some(defaults)).unwrap();
@@ -380,6 +417,7 @@ mod tests {
             assert_eq!(game.buttons(), defaults.buttons);
             assert_eq!(game.edge(), defaults.edge);
             assert_eq!(game.touch(), defaults.touch);
+            assert_eq!(game.dualsense(), defaults.dualsense);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -393,6 +431,7 @@ mod tests {
         assert_eq!(game.buttons(), None);
         assert_eq!(game.edge(), [UNSET; 4]);
         assert_eq!(game.touch(), [UNSET; TOUCH.len()]);
+        assert_eq!(game.dualsense(), [UNSET; DUALSENSE.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

@@ -1,6 +1,14 @@
+// VODKA Continued, 2026-12-27. Share Normal's F10 catalog, controls and layout with Native.
 //! F10 owns input until the closing press has been handed back to GameInput.
 //! Keyboard, pad and pointer all operate on the same selected catalog item.
 
+// Keep the catalog independent of the renderer and its input backend.
+mod catalog_source {
+    pub(super) const EXTRA_BINDINGS: &[super::catalog::Item] = &[];
+    pub(super) use crate::modules::gameinput::{adaptive_triggers_available, mnk, remap::Set};
+    pub(super) use crate::settings::definitions;
+    pub(super) use larp_game::settings::{Choice, Page, Setting};
+}
 mod catalog;
 mod change;
 mod controls;

@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Das native Spiel wurde mit einem Fehler beendet. Für diesen Start wurde kein Protokoll ermittelt.",
   "Native play failed. Check {0}. Keep the full log private.": "Natives Spielen fehlgeschlagen. Prüfe {0}. Veröffentliche das vollständige Protokoll nicht.",
   "Could not open the native log folder. Check {0}.": "Der native Protokollordner konnte nicht geöffnet werden. Prüfe {0}.",
+  "Multiplayer (FasterMP)": "Mehrspieler (FasterMP)",
+  "Press F8 in the game to choose a server.": "Drücke im Spiel F8, um einen Server zu wählen.",
+  "Optional download by other authors.": "Optionaler Download anderer Autoren.",
+  "Download FasterMP?": "FasterMP herunterladen?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP fügt einen Mehrspielermodus hinzu. Es ist eine Mod anderer Autoren und gehört nicht zu Vodka Continued. Der Launcher lädt sie von fastermp.app herunter (48 MB) und prüft, ob ihre Autoren sie signiert haben.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Server, die du prüfst oder denen du beitrittst, sehen deine Internetadresse und können dein Spiel verändern, solange du dort spielst. FasterMP aktualisiert sich selbst und sendet Absturzberichte an die Server, denen du beitrittst. Um das abzuschalten, gib im Spiel in der eigenen Konsole der Mod reports off ein.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "Der FasterMP-Download ist nicht die erwartete Datei. Es wurde nichts geändert.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "Der FasterMP-Download ist nicht von seinen Autoren signiert. Es wurde nichts geändert.",
 } satisfies Record<string, string>

@@ -16,6 +16,8 @@ type Vise = {
 }
 /** Quit Game in the pause menu, an optional download. */
 export type QuitGame = { installed: boolean; enabled: boolean; ownVise: boolean }
+/** FasterMP, a multiplayer mod, an optional download. */
+export type FasterMp = { installed: boolean; enabled: boolean; changing?: boolean }
 export interface ModList {
   profiles?: ModProfiles | null
   folders: { path: string; exists: boolean; default: boolean; fromEnv: boolean }[]
@@ -25,6 +27,8 @@ export interface ModList {
   vise: Vise | null
   /** Missing on Linux. */
   quitGame?: QuitGame | null
+  /** Missing on Linux. */
+  fasterMp?: FasterMp | null
   updates: Record<string, ModSource | null>
 }
 
@@ -126,6 +130,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     ${busy ? `<p class="callout" role="status">${esc(progress || t('Stop the current operation before changing mods.'))}</p>` : ''}
     ${list.warnings.length ? `<details class="mod-warning"><summary>${esc(t('Check your mod folders.'))}</summary>
       ${list.warnings.map(warning => `<bdi class="mod-path">${esc(t(warning))}</bdi>`).join('')}</details>` : ''}
+    ${fasterMpRow(list.fasterMp, disabled, busy)}
     <section class="mod-group${disabled ? ' is-off' : ''}">
       ${list.folders.length ? native : `<p class="mod-note">${esc(t('Check the game folder and VODKA core in Settings → Launcher → Folders.'))}</p>`}
     </section>
@@ -156,6 +161,17 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
       </details>
     </aside></div>
   </div>`
+}
+
+function fasterMpRow(mod: FasterMp | null | undefined, off: boolean, busy: boolean) {
+  if (!mod) return ''
+  const label = t('Multiplayer (FasterMP)')
+  const note = mod.changing && !mod.installed ? t('Downloading…')
+    : mod.enabled && off ? t('Mods are off')
+      : mod.enabled ? t('Press F8 in the game to choose a server.')
+        : mod.installed ? t('Off') : t('Optional download by other authors.')
+  return `<section class="mod-group"><label class="mod-row"><span><bdi>${esc(label)}</bdi><small>${esc(note)}</small></span>
+    ${renderSwitch('launcher', 'fasterMp', label, mod.enabled, busy)}</label></section>`
 }
 
 export type ModProfiles = { active: string; saved: string[]; pending: boolean }

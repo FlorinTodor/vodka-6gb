@@ -2535,4 +2535,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "ネイティブ実行中にゲームがエラーで終了しました。今回の起動時のログを特定できませんでした。",
   "Native play failed. Check {0}. Keep the full log private.": "ネイティブ実行に失敗しました。{0} を確認してください。ログ全文は公開しないでください。",
   "Could not open the native log folder. Check {0}.": "ネイティブ実行のログフォルダーを開けませんでした。{0} を確認してください。",
+  "Multiplayer (FasterMP)": "マルチプレイ (FasterMP)",
+  "Press F8 in the game to choose a server.": "ゲーム中に F8 を押してサーバーを選びます。",
+  "Optional download by other authors.": "他の作者による任意のダウンロードです。",
+  "Download FasterMP?": "FasterMP をダウンロードしますか？",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP はマルチプレイを追加します。他の作者による MOD で、Vodka Continued の一部ではありません。ランチャーが fastermp.app からダウンロードし (48 MB)、作者の署名を確認します。",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "確認または参加したサーバーにはあなたのインターネットアドレスが見え、そこでプレイしている間はゲームを変更できます。FasterMP は自動で更新され、参加したサーバーにクラッシュレポートを送信します。止めるには、ゲーム内の FasterMP 専用コンソールで reports off と入力します。",
+  "The FasterMP download is not the expected file. Nothing was changed.": "ダウンロードした FasterMP は想定したファイルではありません。何も変更していません。",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "ダウンロードした FasterMP に作者の署名がありません。何も変更していません。",
 } satisfies Record<string, string>

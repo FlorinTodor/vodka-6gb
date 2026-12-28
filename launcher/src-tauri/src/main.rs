@@ -993,6 +993,15 @@ async fn set_quit_game(state: State<'_, Launcher>, config: Config, enabled: bool
         .map_err(|error| error.to_string())?
 }
 
+// The first time, this downloads the mod.
+#[tauri::command]
+async fn set_faster_mp(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || change_mod(&state, || mods::fastermp::set(&config, enabled)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn open_mods_folder(state: State<'_, Launcher>, config: Config, kind: String) -> Reply<()> {
     let dir = {
@@ -1208,6 +1217,7 @@ fn main() {
             toggle_vise,
             toggle_vise_item,
             set_quit_game,
+            set_faster_mp,
             mods::updates::link_mod,
             mods::updates::check_mod_update,
             open_link,

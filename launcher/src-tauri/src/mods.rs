@@ -2,6 +2,7 @@
 //! Manage the core's two native search locations and VISE's independent loader.
 //! Only rename files discovered in a fresh scan. Never load a mod into the launcher.
 
+pub(crate) mod fastermp;
 pub(crate) mod profiles;
 pub(crate) mod quit_game;
 
@@ -28,6 +29,8 @@ pub struct ModList {
     pub vise: Option<Vise>,
     /// Not offered on Linux.
     pub quit_game: Option<quit_game::QuitGame>,
+    /// Not offered on Linux.
+    pub faster_mp: Option<fastermp::FasterMp>,
     pub no_mods: bool,
     pub warnings: Vec<String>,
     pub updates: HashMap<PathBuf, Option<updates::Source>>,
@@ -846,6 +849,7 @@ pub fn list(config: &Config) -> ModList {
     };
     ModList {
         folders,
+        faster_mp: fastermp::status(&mods),
         mods,
         quit_game: quit_game::status(vise.as_ref()),
         vise,

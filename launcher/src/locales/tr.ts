@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Oyun yerel modda bir hatayla kapandı. Bu başlatmaya ait günlük belirlenemedi.",
   "Native play failed. Check {0}. Keep the full log private.": "Yerel başlatma başarısız oldu. {0} dosyasını kontrol edin. Günlüğün tamamını gizli tutun.",
   "Could not open the native log folder. Check {0}.": "Yerel günlük klasörü açılamadı. {0} konumunu kontrol edin.",
+  "Multiplayer (FasterMP)": "Çok oyunculu (FasterMP)",
+  "Press F8 in the game to choose a server.": "Sunucu seçmek için oyunda F8’e bas.",
+  "Optional download by other authors.": "Başka yazarlardan isteğe bağlı indirme.",
+  "Download FasterMP?": "FasterMP indirilsin mi?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP çok oyunculu mod ekler. Başka yazarların modudur ve Vodka Continued’ın parçası değildir. Başlatıcı onu fastermp.app adresinden indirir (48 MB) ve yazarlarının imzaladığını doğrular.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Denetlediğin veya katıldığın sunucular internet adresini görür ve orada oynarken oyununu değiştirebilir. FasterMP kendini günceller ve katıldığın sunuculara çökme raporları gönderir. Bunu kapatmak için oyunda kendi konsoluna reports off yaz.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "FasterMP indirmesi beklenen dosya değil. Hiçbir şey değiştirilmedi.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "FasterMP indirmesi yazarları tarafından imzalanmamış. Hiçbir şey değiştirilmedi.",
 } satisfies Record<string, string>

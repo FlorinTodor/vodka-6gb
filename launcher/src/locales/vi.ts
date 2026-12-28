@@ -2558,4 +2558,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Trò chơi ở chế độ gốc đã thoát do lỗi. Không xác định được nhật ký của lần chạy này.",
   "Native play failed. Check {0}. Keep the full log private.": "Không thể chạy ở chế độ gốc. Hãy kiểm tra {0}. Giữ kín toàn bộ nhật ký.",
   "Could not open the native log folder. Check {0}.": "Không thể mở thư mục nhật ký của chế độ gốc. Hãy kiểm tra {0}.",
+  "Multiplayer (FasterMP)": "Nhiều người chơi (FasterMP)",
+  "Press F8 in the game to choose a server.": "Nhấn F8 trong game để chọn máy chủ.",
+  "Optional download by other authors.": "Tải xuống tùy chọn của tác giả khác.",
+  "Download FasterMP?": "Tải FasterMP?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP thêm chế độ nhiều người chơi. Đây là mod của tác giả khác, không thuộc Vodka Continued. Trình khởi chạy tải mod từ fastermp.app (48 MB) và kiểm tra chữ ký của tác giả.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Các máy chủ bạn kiểm tra hoặc tham gia sẽ thấy địa chỉ internet của bạn và có thể thay đổi game khi bạn chơi ở đó. FasterMP tự cập nhật và gửi báo cáo lỗi cho các máy chủ bạn tham gia. Để tắt, nhập reports off trong bảng điều khiển riêng của mod trong game.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "Tệp FasterMP tải về không phải tệp mong đợi. Không có gì thay đổi.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "Tệp FasterMP tải về không có chữ ký của tác giả. Không có gì thay đổi.",
 } satisfies Record<string, string>

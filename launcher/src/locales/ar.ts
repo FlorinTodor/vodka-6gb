@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "أُغلقت اللعبة في الوضع الأصلي بسبب خطأ. لم يُحدَّد سجل لهذا التشغيل.",
   "Native play failed. Check {0}. Keep the full log private.": "فشل التشغيل الأصلي. راجع {0}. لا تنشر السجل الكامل.",
   "Could not open the native log folder. Check {0}.": "تعذّر فتح مجلد سجلات التشغيل الأصلي. تحقق من {0}.",
+  "Multiplayer (FasterMP)": "اللعب الجماعي (FasterMP)",
+  "Press F8 in the game to choose a server.": "اضغط F8 داخل اللعبة لاختيار خادم.",
+  "Optional download by other authors.": "تنزيل اختياري من مطوّرين آخرين.",
+  "Download FasterMP?": "هل تريد تنزيل FasterMP؟",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "يضيف FasterMP اللعب الجماعي. وهو تعديل من مطوّرين آخرين وليس جزءًا من Vodka Continued. ينزّله المشغّل من fastermp.app (48 ميغابايت) ويتحقق من توقيع مطوّريه.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "الخوادم التي تفحصها أو تنضم إليها ترى عنوانك على الإنترنت، ويمكنها تغيير لعبتك أثناء اللعب عليها. يحدّث FasterMP نفسه ويرسل تقارير الأعطال إلى الخوادم التي تنضم إليها. لإيقافها، اكتب reports off في وحدة التحكم الخاصة به داخل اللعبة.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "تنزيل FasterMP ليس الملف المتوقع. لم يتغير شيء.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "تنزيل FasterMP غير موقّع من مطوّريه. لم يتغير شيء.",
 } satisfies Record<string, string>

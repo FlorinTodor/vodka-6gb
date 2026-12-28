@@ -2587,4 +2587,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "네이티브 모드에서 오류로 게임이 종료되었습니다. 이번 실행의 로그를 확인할 수 없습니다.",
   "Native play failed. Check {0}. Keep the full log private.": "네이티브 실행에 실패했습니다. {0} 파일을 확인하세요. 전체 로그를 공개하지 마세요.",
   "Could not open the native log folder. Check {0}.": "네이티브 로그 폴더를 열 수 없습니다. {0} 경로를 확인하세요.",
+  "Multiplayer (FasterMP)": "멀티플레이 (FasterMP)",
+  "Press F8 in the game to choose a server.": "게임에서 F8을 눌러 서버를 고르세요.",
+  "Optional download by other authors.": "다른 제작자가 만든 선택 다운로드입니다.",
+  "Download FasterMP?": "FasterMP를 다운로드할까요?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP는 멀티플레이를 추가합니다. 다른 제작자가 만든 모드이며 Vodka Continued의 일부가 아닙니다. 런처가 fastermp.app에서 다운로드하고(48MB) 제작자의 서명을 확인합니다.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "확인하거나 참가한 서버는 내 인터넷 주소를 볼 수 있고, 그곳에서 플레이하는 동안 게임을 바꿀 수 있습니다. FasterMP는 스스로 업데이트되며 참가한 서버에 충돌 보고서를 보냅니다. 끄려면 게임 안의 FasterMP 전용 콘솔에 reports off를 입력하세요.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "다운로드한 FasterMP가 예상한 파일이 아닙니다. 아무것도 변경하지 않았습니다.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "다운로드한 FasterMP에 제작자의 서명이 없습니다. 아무것도 변경하지 않았습니다.",
 } satisfies Record<string, string>

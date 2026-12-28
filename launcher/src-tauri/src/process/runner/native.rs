@@ -81,6 +81,7 @@ fn play_command(
     // The separate Play button uses the standalone cache but the same
     // installed mods as Renderer. Only forward folders the Mods page accepts.
     cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
+    crate::mods::fastermp::private(config, &mut cmd);
     if let Ok(root) = crate::mods::runner(config) {
         cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
         if let Some(identity) = crate::mods::native_vise_identity(root) {

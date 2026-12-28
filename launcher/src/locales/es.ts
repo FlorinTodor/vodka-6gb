@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "El juego en modo nativo se cerró con un error. No se identificó ningún registro para este inicio.",
   "Native play failed. Check {0}. Keep the full log private.": "Falló la ejecución nativa. Revisa {0}. Mantén privado el registro completo.",
   "Could not open the native log folder. Check {0}.": "No se pudo abrir la carpeta de registros del modo nativo. Comprueba {0}.",
+  "Multiplayer (FasterMP)": "Multijugador (FasterMP)",
+  "Press F8 in the game to choose a server.": "Pulsa F8 en el juego para elegir un servidor.",
+  "Optional download by other authors.": "Descarga opcional de otros autores.",
+  "Download FasterMP?": "¿Descargar FasterMP?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP añade el modo multijugador. Es un mod de otros autores y no forma parte de Vodka Continued. El launcher lo descarga de fastermp.app (48 MB) y comprueba que sus autores lo hayan firmado.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Los servidores que compruebes o a los que te unas ven tu dirección de internet y pueden cambiar tu juego mientras juegas en ellos. FasterMP se actualiza solo y envía informes de fallos a los servidores a los que te unes. Para desactivarlos, escribe reports off en su propia consola dentro del juego.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "La descarga de FasterMP no es el archivo esperado. No se ha cambiado nada.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "La descarga de FasterMP no está firmada por sus autores. No se ha cambiado nada.",
 } satisfies Record<string, string>

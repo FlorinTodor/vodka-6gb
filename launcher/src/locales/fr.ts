@@ -2612,4 +2612,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Le jeu en mode natif s’est arrêté sur une erreur. Aucun journal n’a été identifié pour ce lancement.",
   "Native play failed. Check {0}. Keep the full log private.": "Échec du mode natif. Consultez {0}. Gardez le journal complet confidentiel.",
   "Could not open the native log folder. Check {0}.": "Impossible d’ouvrir le dossier des journaux du mode natif. Vérifiez {0}.",
+  "Multiplayer (FasterMP)": "Multijoueur (FasterMP)",
+  "Press F8 in the game to choose a server.": "Appuyez sur F8 en jeu pour choisir un serveur.",
+  "Optional download by other authors.": "Téléchargement facultatif d’autres auteurs.",
+  "Download FasterMP?": "Télécharger FasterMP ?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP ajoute le multijoueur. C’est un mod d’autres auteurs, qui ne fait pas partie de Vodka Continued. Le lanceur le télécharge depuis fastermp.app (48 Mo) et vérifie que ses auteurs l’ont signé.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Les serveurs que vous testez ou rejoignez voient votre adresse Internet et peuvent modifier votre jeu tant que vous y jouez. FasterMP se met à jour tout seul et envoie des rapports de plantage aux serveurs que vous rejoignez. Pour les désactiver, saisissez reports off dans sa propre console en jeu.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "Le téléchargement de FasterMP n’est pas le fichier attendu. Rien n’a été modifié.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "Le téléchargement de FasterMP n’est pas signé par ses auteurs. Rien n’a été modifié.",
 } satisfies Record<string, string>

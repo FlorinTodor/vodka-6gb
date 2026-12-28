@@ -2620,4 +2620,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Игра в нативном режиме завершилась с ошибкой. Не удалось определить журнал этого запуска.",
   "Native play failed. Check {0}. Keep the full log private.": "Ошибка запуска в нативном режиме. Проверьте {0}. Не публикуйте полный журнал.",
   "Could not open the native log folder. Check {0}.": "Не удалось открыть папку журналов нативного режима. Проверьте {0}.",
+  "Multiplayer (FasterMP)": "Сетевая игра (FasterMP)",
+  "Press F8 in the game to choose a server.": "Нажмите F8 в игре, чтобы выбрать сервер.",
+  "Optional download by other authors.": "Необязательная загрузка от других авторов.",
+  "Download FasterMP?": "Скачать FasterMP?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP добавляет сетевую игру. Это мод других авторов, он не входит в Vodka Continued. Лаунчер скачивает его с fastermp.app (48 МБ) и проверяет, что его подписали авторы.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Серверы, которые вы проверяете или к которым подключаетесь, видят ваш интернет-адрес и могут менять игру, пока вы на них играете. FasterMP обновляется сам и отправляет отчёты о сбоях серверам, к которым вы подключаетесь. Чтобы отключить их, введите reports off в его собственной консоли в игре.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "Загруженный файл FasterMP не соответствует ожидаемому. Ничего не изменено.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "Загруженный файл FasterMP не подписан его авторами. Ничего не изменено.",
 } satisfies Record<string, string>

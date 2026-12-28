@@ -307,6 +307,7 @@ fn build_for_adapter(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     child.env("LARP_LOG", "info").env("NO_COLOR", "1");
+    crate::mods::fastermp::private(config, &mut child);
     if kind == Kind::Profile {
         return Ok(child);
     }

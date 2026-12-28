@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "O jogo no modo nativo foi encerrado com erro. Nenhum registro foi identificado para esta execução.",
   "Native play failed. Check {0}. Keep the full log private.": "Falha no modo nativo. Confira {0}. Mantenha o registro completo em sigilo.",
   "Could not open the native log folder. Check {0}.": "Não foi possível abrir a pasta de registros do modo nativo. Confira {0}.",
+  "Multiplayer (FasterMP)": "Multijogador (FasterMP)",
+  "Press F8 in the game to choose a server.": "Pressione F8 no jogo para escolher um servidor.",
+  "Optional download by other authors.": "Download opcional de outros autores.",
+  "Download FasterMP?": "Baixar o FasterMP?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "O FasterMP adiciona o modo multijogador. É um mod de outros autores e não faz parte do Vodka Continued. O launcher o baixa de fastermp.app (48 MB) e verifica se os autores o assinaram.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "Os servidores que você verifica ou em que entra veem seu endereço de internet e podem alterar seu jogo enquanto você joga neles. O FasterMP se atualiza sozinho e envia relatórios de falhas aos servidores em que você entra. Para desativar isso, digite reports off no console dele, dentro do jogo.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "O download do FasterMP não é o arquivo esperado. Nada foi alterado.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "O download do FasterMP não está assinado pelos autores. Nada foi alterado.",
 } satisfies Record<string, string>

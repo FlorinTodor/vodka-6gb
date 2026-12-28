@@ -2387,4 +2387,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "Il gioco in modalità nativa si è chiuso con un errore. Nessun registro identificato per questo avvio.",
   "Native play failed. Check {0}. Keep the full log private.": "Avvio nativo non riuscito. Controlla {0}. Non pubblicare il registro completo.",
   "Could not open the native log folder. Check {0}.": "Impossibile aprire la cartella dei registri della modalità nativa. Controlla {0}.",
+  "Multiplayer (FasterMP)": "Multigiocatore (FasterMP)",
+  "Press F8 in the game to choose a server.": "Premi F8 nel gioco per scegliere un server.",
+  "Optional download by other authors.": "Download facoltativo di altri autori.",
+  "Download FasterMP?": "Scaricare FasterMP?",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP aggiunge il multigiocatore. È una mod di altri autori e non fa parte di Vodka Continued. Il launcher la scarica da fastermp.app (48 MB) e verifica che sia firmata dai suoi autori.",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "I server che controlli o a cui ti unisci vedono il tuo indirizzo internet e possono modificare il gioco mentre ci giochi. FasterMP si aggiorna da solo e invia segnalazioni di arresto anomalo ai server a cui ti unisci. Per disattivarle, scrivi reports off nella sua console nel gioco.",
+  "The FasterMP download is not the expected file. Nothing was changed.": "Il download di FasterMP non è il file previsto. Non è stato modificato nulla.",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "Il download di FasterMP non è firmato dai suoi autori. Non è stato modificato nulla.",
 } satisfies Record<string, string>

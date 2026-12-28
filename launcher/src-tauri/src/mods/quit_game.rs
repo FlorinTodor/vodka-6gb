@@ -183,7 +183,7 @@ fn entry(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str) -> Result<Vec<u
 }
 
 /// Never leaves half a file behind.
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(meta) = metadata(path)? {
         ensure!(meta.is_file(), "{} is not a file", path.display());
     }

@@ -2595,4 +2595,12 @@ export default {
   "The native game exited with an error. No log was identified for this launch.": "游戏在原生模式下因错误退出。无法确定本次启动对应的日志。",
   "Native play failed. Check {0}. Keep the full log private.": "原生模式运行失败。请查看 {0}。请勿公开完整日志。",
   "Could not open the native log folder. Check {0}.": "无法打开原生模式日志文件夹。请检查 {0}。",
+  "Multiplayer (FasterMP)": "多人游戏 (FasterMP)",
+  "Press F8 in the game to choose a server.": "在游戏中按 F8 选择服务器。",
+  "Optional download by other authors.": "由其他作者提供的可选下载。",
+  "Download FasterMP?": "下载 FasterMP？",
+  "FasterMP adds multiplayer. It is a mod by other authors and not part of Vodka Continued. The launcher downloads it from fastermp.app (48 MB) and checks that its authors signed it.": "FasterMP 可添加多人游戏。它是其他作者制作的模组，不属于 Vodka Continued。启动器会从 fastermp.app 下载（48 MB），并检查作者的签名。",
+  "Servers you check or join see your internet address, and can change your game while you play on them. FasterMP updates itself and sends crash reports to the servers you join. To stop those, enter reports off in its own console in the game.": "你检查或加入的服务器会看到你的互联网地址，并能在你游玩期间更改你的游戏。FasterMP 会自动更新，并向你加入的服务器发送崩溃报告。如需关闭，请在游戏内它自己的控制台中输入 reports off。",
+  "The FasterMP download is not the expected file. Nothing was changed.": "下载的 FasterMP 不是预期的文件。未做任何更改。",
+  "The FasterMP download is not signed by its authors. Nothing was changed.": "下载的 FasterMP 没有作者的签名。未做任何更改。",
 } satisfies Record<string, string>

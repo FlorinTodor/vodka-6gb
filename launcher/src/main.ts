@@ -21,6 +21,7 @@ import {
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
 import { cancelRemapCapture, resetRemapAction, startRemapCapture } from './pages/remap'
 import { changeMods, refreshMods, setMod } from './pages/mods'
+import { setFasterMp } from './pages/fastermp'
 import { setQuitGame } from './pages/quit-game'
 import { setFixedPages, setPlayPage } from './long-page'
 import { setKeepNews, startNews } from './whats-new'
@@ -318,6 +319,8 @@ function wireEvents(): void {
       else syncSettingsCounts()
     } else if (target.dataset.launcher === 'quitGame' && target instanceof HTMLInputElement) {
       void setQuitGame(target.checked)
+    } else if (target.dataset.launcher === 'fasterMp' && target instanceof HTMLInputElement) {
+      void setFasterMp(target.checked)
     } else if (target.dataset.kbRange && state.changedOnly) {
       drawSettingsTabContent()
     } else if (target.dataset.launcherLanguage) {

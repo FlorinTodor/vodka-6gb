@@ -720,7 +720,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "2x seçin veya kare oluşturmayı kapatın. Raporlarımıza göre bu çökme 3x ve 4x ile daha sık yaşanıyor.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIA 617.42 sürücüsünü yükleyin. Raporlarımıza göre bu çökme onunla çok daha seyrek.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Yerel oluşturucu deneyseldir. Ayarlar → Grafikler → Oluşturucu altında Normal seçin.",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "Yerel işleyici henüz Radeon RX 6000 kartlarda çalışmıyor. Normal seçin.",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "Yerel işleyici henüz Radeon RX 6000 ve RX 7000 kartlarda güvenilir çalışmıyor. Normal seçin.",
   "Native needs Windows 10 22H2 or newer.": "Yerel işleyici için Windows 10 22H2 veya daha yenisi gerekir.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "{0} sürücüsüyle, DLSS kare üretimi açıkken oyun sık sık çöküyor. Çökme raporlarımıza göre 617.42 ile çok daha az çöküyor.",
   "Crash details after a graphics failure": "Grafik hatasından sonra çökme ayrıntıları",

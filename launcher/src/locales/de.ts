@@ -720,7 +720,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Wähle 2x oder schalte die Frame-Generierung aus. In unseren Berichten tritt dieser Absturz mit 3x und 4x häufiger auf.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Installiere den NVIDIA-Treiber 617.42. In unseren Berichten ist dieser Absturz damit viel seltener.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Der native Renderer ist experimentell. Wähle „Normal“ unter Einstellungen → Grafik → Renderer.",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "Nativ läuft auf Radeon-RX-6000-Karten noch nicht. Wähle Normal.",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "Nativ läuft auf Karten der Reihen Radeon RX 6000 und RX 7000 noch nicht zuverlässig. Wähle Normal.",
   "Native needs Windows 10 22H2 or newer.": "Nativ braucht Windows 10 22H2 oder neuer.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "Mit Treiber {0} stürzt das Spiel mit DLSS-Frame-Generierung oft ab. In unseren Absturzberichten stürzt es mit 617.42 viel seltener ab.",
   "Crash details after a graphics failure": "Absturzdetails nach einem Grafikfehler",

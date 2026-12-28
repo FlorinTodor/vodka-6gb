@@ -721,7 +721,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "請選擇 2x 或關閉畫格生成。根據我們收到的回報，這類當機在 3x 和 4x 下更常見。",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "請安裝 NVIDIA 驅動程式 617.42。根據我們的報告，使用它時這種當機要少得多。",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "原生算繪器為實驗性功能。請在 設定 → 畫面 → 算繪器 中選擇「一般」。",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "原生渲染器尚不支援 Radeon RX 6000 顯示卡。請選擇「一般」。",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "原生渲染器在 Radeon RX 6000 和 RX 7000 顯示卡上尚不穩定。請選擇「一般」。",
   "Native needs Windows 10 22H2 or newer.": "原生渲染器需要 Windows 10 22H2 或更新版本。",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "使用驅動程式 {0} 時，開啟 DLSS 畫面生成後遊戲經常當機。根據我們的當機報告，617.42 的當機要少得多。",
   "Crash details after a graphics failure": "圖形錯誤後記錄當機詳情",

@@ -715,7 +715,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Выберите 2x или отключите генерацию кадров. По нашим отчётам, этот сбой чаще возникает с 3x и 4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Установите драйвер NVIDIA 617.42. По нашим отчётам, с ним этот вылет случается гораздо реже.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "Нативный рендерер экспериментальный. Выберите «Обычный» в разделе Настройки → Графика → Рендерер.",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "Нативный рендерер пока не работает на видеокартах Radeon RX 6000. Выберите Обычный.",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "Нативный рендерер пока ненадёжно работает на видеокартах Radeon RX 6000 и RX 7000. Выберите Обычный.",
   "Native needs Windows 10 22H2 or newer.": "Нативному рендереру нужна Windows 10 22H2 или новее.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "С драйвером {0} игра часто вылетает при включённой генерации кадров DLSS. По нашим отчётам, с 617.42 это происходит гораздо реже.",
   "Crash details after a graphics failure": "Подробности сбоев после ошибки графики",

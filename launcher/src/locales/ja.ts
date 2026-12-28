@@ -714,7 +714,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "2xを選ぶか、フレーム生成をオフにしてください。報告では、このクラッシュは3xと4xでより多く発生しています。",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "NVIDIAドライバー617.42をインストールしてください。報告では、このクラッシュがはるかに少なくなっています。",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "ネイティブレンダラーは試験的な機能です。設定 → グラフィックス → レンダラーで「標準」を選んでください。",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "ネイティブはまだRadeon RX 6000では動作しません。「標準」を選んでください。",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "ネイティブはまだRadeon RX 6000とRX 7000では安定して動作しません。「標準」を選んでください。",
   "Native needs Windows 10 22H2 or newer.": "ネイティブにはWindows 10 22H2以降が必要です。",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "ドライバー{0}では、DLSSフレーム生成の使用中にゲームが頻繁にクラッシュします。クラッシュ報告では、617.42のほうがはるかに少なくなっています。",
   "Crash details after a graphics failure": "グラフィックエラー後のクラッシュ詳細",

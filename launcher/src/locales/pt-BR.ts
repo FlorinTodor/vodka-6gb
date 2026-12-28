@@ -720,7 +720,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "Escolha 2x ou desative a geração de quadros. Em nossos relatórios, essa falha é mais comum com 3x e 4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "Instale o driver NVIDIA 617.42. Nos nossos relatórios, esse travamento é muito mais raro com ele.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "O renderizador nativo é experimental. Escolha Normal em Configurações → Gráficos → Renderizador.",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "O nativo ainda não funciona em placas Radeon RX 6000. Escolha Normal.",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "O nativo ainda não é confiável em placas Radeon RX 6000 e RX 7000. Escolha Normal.",
   "Native needs Windows 10 22H2 or newer.": "O nativo precisa do Windows 10 22H2 ou mais recente.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "Com o driver {0}, o jogo trava com frequência quando a geração de quadros DLSS está ligada. Nos nossos relatórios, com o 617.42 trava muito menos.",
   "Crash details after a graphics failure": "Detalhes de falhas após um erro gráfico",

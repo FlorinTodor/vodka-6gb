@@ -720,7 +720,7 @@ export default {
   "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x.": "اختر 2x أو أوقف توليد الإطارات. وفق تقاريرنا، هذا العطل أكثر شيوعًا مع 3x و4x.",
   "Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.": "ثبّت برنامج تشغيل NVIDIA بالإصدار 617.42. وفق تقاريرنا، هذا العطل أندر بكثير معه.",
   "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.": "العارض الأصلي تجريبي. اختر «عادي» من الإعدادات → الرسومات → العارض.",
-  "Native does not run on Radeon RX 6000 cards yet. Choose Normal.": "العارض الأصلي لا يعمل على بطاقات Radeon RX 6000 بعد. اختر عادي.",
+  "Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.": "العارض الأصلي لا يعمل بثبات على بطاقات Radeon RX 6000 وRX 7000 بعد. اختر عادي.",
   "Native needs Windows 10 22H2 or newer.": "العارض الأصلي يحتاج إلى Windows 10 22H2 أو أحدث.",
   "With driver {0}, the game often crashes while DLSS frame generation is on. In our crash reports, 617.42 crashes much less often.": "مع برنامج التشغيل {0}، تتعطل اللعبة كثيرًا أثناء تشغيل توليد الإطارات عبر DLSS. وفق تقارير الأعطال لدينا، تتعطل بدرجة أقل بكثير مع 617.42.",
   "Crash details after a graphics failure": "تفاصيل الأعطال بعد فشل الرسومات",

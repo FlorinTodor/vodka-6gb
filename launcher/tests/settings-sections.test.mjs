@@ -860,10 +860,11 @@ test('the renderer is a choice under Graphics on Windows only, and its messages 
 test('native is closed to what it does not run on, in the launcher and at the start alike', async () => {
   const { nativeBlocked, nvidiaDriver } = controls
   const os = 'Windows 11 · 10.0.26300'
-  for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna3', 'rdna4', 'unknown']) assert.equal(nativeBlocked({ arch, os }), '', arch)
+  for (const arch of ['turing', 'ampere', 'ada', 'blackwell', 'rdna4', 'unknown']) assert.equal(nativeBlocked({ arch, os }), '', arch)
   const card = nativeBlocked({ arch: 'rdna2', os })
   const windows = nativeBlocked({ arch: 'ada', os: 'Windows 10 · 10.0.19044' })
   assert.match(card, /Radeon/)
+  assert.equal(nativeBlocked({ arch: 'rdna3', os }), card)
   for (const build of ['10.0.19045', '10.0.22631']) assert.equal(nativeBlocked({ arch: 'ada', os: `Windows · ${build}` }), '', build)
   assert.equal(nativeBlocked({ arch: 'rdna2', os }, 'A=1; LARP_NATIVE_RADEON=1'), '')
   assert.equal(nativeBlocked({ arch: 'rdna2', os }, 'LARP_NATIVE_RADEON=0'), card)

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Streamline frame limits (5080a450) to Native's pace clock.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Reflex opt-in and frame activation tracking (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
@@ -26,10 +27,78 @@ const POSTED: usize = 4;
 
 static LAST: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    Off,
+    Base,
+    Output,
+    Fixed(u32),
+}
+
+impl Limit {
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "" | "0" | "off" => Self::Off,
+            "1" | "base" => Self::Base,
+            "output" => Self::Output,
+            other => match other.parse() {
+                Ok(us @ 1_000..=200_000) => Self::Fixed(us),
+                _ => {
+                    tracing::warn!("Invalid LARP_SL_REFLEX_LIMIT, leaving the Streamline limit off");
+                    Self::Off
+                }
+            },
+        }
+    }
+
+    fn interval(self, base: u32, dlss_extras: u32) -> u32 {
+        if base == 0 {
+            return 0;
+        }
+        match self {
+            Self::Off => 0,
+            Self::Base => base,
+            Self::Output => base.div_ceil(dlss_extras.saturating_add(1)),
+            Self::Fixed(us) => us,
+        }
+    }
+}
+
+/// Stable across a forced DLSS-G stop after Reflex has refused a shorter interval.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Output {
+    base: u32,
+    chosen: u32,
+    requested: u32,
+}
+
+impl Output {
+    fn timing(self, (accepted, extras): (u32, u32)) -> (u32, Option<Self>) {
+        // Until a replacement is accepted we still pace the previous options.
+        // Their refusal must not block the new request. After automatic Off
+        // the original request stays selected and its refusal still applies.
+        let current = self.requested != 0 && (extras == 0 || accepted == self.requested);
+        (Limit::Output.interval(self.base, extras), current.then_some(self))
+    }
+}
+
+fn timing(chosen: u32, requested: u32) -> (u32, Option<Output>) {
+    static LIMIT: OnceLock<Limit> = OnceLock::new();
+    let limit = LIMIT.get_or_init(|| Limit::parse(&std::env::var("LARP_SL_REFLEX_LIMIT").unwrap_or_default()));
+    let base = super::pace::interval_us();
+    if *limit == Limit::Output && base != 0 {
+        Output { base, chosen, requested }.timing(streamline::generation_options())
+    } else {
+        (limit.interval(base, 0), None)
+    }
+}
+
 /// Frames, and whether a tick gave their number.
 #[derive(Default)]
 struct Row {
     active: bool,
+    limit_us: u32,
+    refused_output: Option<Output>,
     activation: u64,
     tick: Option<u64>,
     built: Option<u64>,
@@ -41,18 +110,27 @@ struct Row {
 static ROW: LazyLock<Mutex<Row>> = LazyLock::new(|| Mutex::new(Row::default()));
 
 impl Row {
-    fn apply(&mut self, given: &AtomicU64, mode: u32, paused: bool, tell: impl FnOnce(u32) -> i32) {
+    fn apply(&mut self, given: &AtomicU64, mode: u32, paused: bool, limit_us: u32, output: Option<Output>, tell: impl FnOnce(u32, u32) -> i32) {
         let mode = if paused { 0 } else { mode };
-        if given.load(Relaxed) as u32 == mode {
+        let limit_us = if mode == 0 { 0 } else { limit_us };
+        // A refusal stops frame tokens, which turns generation off. Retrying
+        // at the base rate would start the same rejected cycle again.
+        let unchanged = match self.refused_output {
+            Some(failed) => output == Some(failed),
+            None => self.limit_us == limit_us,
+        };
+        if given.load(Relaxed) as u32 == mode && unchanged {
             return;
         }
-        let said = tell(mode);
+        let said = tell(mode, limit_us);
         let active = mode != 0 && said == 0;
         if self.active != active {
             *self = Self { active, activation: self.activation.wrapping_add(1), ..Self::default() };
         }
+        self.limit_us = limit_us;
+        self.refused_output = if mode != 0 && said != 0 { output } else { None };
         given.store(attempt(mode, said), Relaxed);
-        tracing::info!("Reflex: {} (Streamline says {said})", ["off", "on", "on with boost"][mode.min(2) as usize]);
+        tracing::info!(limit_us, markers_opt = streamline::markers_to_optimize(), "Reflex: {} (Streamline says {said})", ["off", "on", "on with boost"][mode.min(2) as usize]);
     }
 
     fn begin(&mut self, activation: u64, frame: u64) -> bool {
@@ -166,7 +244,7 @@ thread_local! {
 }
 
 /// Last attempt. Publish mode and result together so F10 never pairs a
-/// rejection with another mode. Only a new mode makes another driver call.
+/// rejection with another mode. The row also remembers the attempted limit.
 static GIVEN: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn attempt(mode: u32, code: i32) -> u64 {
@@ -200,7 +278,9 @@ fn active() -> Option<MutexGuard<'static, Row>> {
         return None;
     }
     let mut row = row();
-    row.apply(&GIVEN, streamline::low_latency(), paused(super::xefg::presents()), streamline::reflex_mode);
+    let (chosen, mode, requested) = streamline::reflex_request();
+    let (limit, output) = timing(chosen, requested);
+    row.apply(&GIVEN, mode, paused(super::xefg::presents()), limit, output, streamline::reflex_mode);
     row.active.then_some(row)
 }
 
@@ -228,14 +308,16 @@ pub(crate) extern "system" fn tick(state: usize) -> usize {
         LATELY.set(Some(to));
         result
     };
-    let Some(activation) = active().map(|row| row.activation) else {
+    let Some((activation, limit)) = active().map(|row| (row.activation, row.limit_us)) else {
         return engine(state);
     };
     let frame = number();
-    let began = Instant::now();
-    COUNTS[4].fetch_add((streamline::reflex_sleep(frame) != 0).into(), Relaxed);
-    COUNTS[0].fetch_add(1, Relaxed);
-    COUNTS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    if streamline::should_sleep(limit != 0) {
+        let began = Instant::now();
+        COUNTS[4].fetch_add((streamline::reflex_sleep(frame) != 0).into(), Relaxed);
+        COUNTS[0].fetch_add(1, Relaxed);
+        COUNTS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    }
     if let Some(mut row) = active() && row.begin(activation, frame) {
         mark(SIMULATION[0], frame);
     }
@@ -354,6 +436,103 @@ mod feedback_tests {
     use super::*;
 
     #[test]
+    fn the_limit_needs_a_clock_and_follows_only_accepted_dlss_extras() {
+        for value in ["", "off", "0", "BASE", "Output", "999", "200001", "-1000", "4294967296"] {
+            assert_eq!(Limit::parse(value), Limit::Off, "{value}");
+        }
+        for value in ["1", " base "] {
+            assert_eq!(Limit::parse(value), Limit::Base);
+        }
+        for us in [1_000, 12_345, 200_000] {
+            assert_eq!(Limit::parse(&us.to_string()), Limit::Fixed(us));
+        }
+        assert_eq!(Limit::parse(" output "), Limit::Output);
+        for limit in [Limit::Off, Limit::Base, Limit::Output, Limit::Fixed(12_345)] {
+            assert_eq!(limit.interval(0, 5), 0);
+        }
+        assert_eq!(Limit::Off.interval(33_333, 5), 0);
+        assert_eq!(Limit::Base.interval(33_333, 5), 33_333);
+        assert_eq!(Limit::Fixed(12_345).interval(33_333, 5), 12_345);
+        for (extras, expected) in [(0, 33_333), (1, 16_667), (2, 11_111), (3, 8_334), (4, 6_667), (5, 5_556), (u32::MAX, 1)] {
+            assert_eq!(Limit::Output.interval(33_333, extras), expected);
+        }
+    }
+
+    #[test]
+    fn output_refusal_does_not_restart_generation_on_every_other_frame() {
+        let mut row = Row::default();
+        let given = AtomicU64::new(u64::MAX);
+        let mut calls = Vec::new();
+        let output = Output { base: 16_666, chosen: 1, requested: 1 };
+        let mut extras = 0;
+        for _ in 0..16 {
+            let (limit, guard) = output.timing((extras, extras));
+            row.apply(&given, 1, false, limit, guard, |_, us| {
+                calls.push(us);
+                if us == 8_333 { -1 } else { 0 }
+            });
+            // With no token the next present has to turn DLSS-G off.
+            extras = u32::from(row.active);
+        }
+        assert_eq!(calls, [16_666, 8_333]);
+        assert!(!row.active);
+        for next in [Output { base: 8_333, ..output }, Output { chosen: 0, ..output }, Output { requested: 2, ..output }] {
+            row.apply(&given, 1, false, next.base, Some(next), |_, _| 0);
+            assert!(row.active && row.refused_output.is_none());
+            row.apply(&given, 1, false, 16_666, Some(output), |_, _| 0);
+            row.apply(&given, 1, false, 8_333, Some(output), |_, _| -1);
+            assert!(!row.active);
+        }
+        row.apply(&given, 2, false, 16_666, Some(Output { chosen: 2, ..output }), |_, _| 0);
+        assert!(row.active);
+    }
+
+    #[test]
+    fn an_old_multipliers_refusal_cannot_block_off_or_a_replacement_request() {
+        for (requested, accepted, extras) in [(0, 1, 1), (1, 3, 3), (2, 3, 1), (3, 1, 1)] {
+            let mut row = Row::default();
+            let given = AtomicU64::new(u64::MAX);
+            let output = Output { base: 16_666, chosen: 1, requested };
+            let (old, guard) = output.timing((accepted, extras));
+            assert!(old < output.base && guard.is_none());
+            row.apply(&given, 1, false, old, guard, |_, _| -1);
+            row.apply(&given, 1, false, old, guard, |_, _| panic!("still retiring"));
+            let (base, guard) = output.timing((0, 0));
+            row.apply(&given, 1, false, base, guard, |_, us| { assert_eq!(us, 16_666); 0 });
+            assert!(row.active);
+            if requested != 0 {
+                // Even a driver-limited multiplier belongs to this new request.
+                let (new, guard) = output.timing((requested, 1));
+                row.apply(&given, 1, false, new, guard, |_, _| -1);
+                let (base, guard) = output.timing((0, 0));
+                row.apply(&given, 1, false, base, guard, |_, _| panic!("automatic Off"));
+                assert!(!row.active);
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_change_preserves_frames_until_refused_and_off_clears_the_limit() {
+        let mut row = Row::default();
+        let given = AtomicU64::new(u64::MAX);
+        row.apply(&given, 1, false, 0, None, |_, limit| { assert_eq!(limit, 0); 0 });
+        let before = row.activation;
+        row.built = Some(15);
+        row.apply(&given, 1, false, 8_333, None, |mode, limit| { assert_eq!((mode, limit), (1, 8_333)); 0 });
+        assert_eq!((row.activation, row.built, row.limit_us), (before, Some(15), 8_333));
+        row.apply(&given, 1, false, 8_333, None, |_, _| panic!("unchanged"));
+        row.apply(&given, 1, false, 4_167, None, |_, _| -1);
+        assert!(!row.active && row.built.is_none());
+        assert_eq!(given.load(Relaxed), attempt(1, -1));
+        row.apply(&given, 1, false, 4_167, None, |_, _| panic!("repeated refusal"));
+        row.apply(&given, 1, false, 8_333, None, |_, _| 0);
+        assert!(row.active && !row.begin(before, 16));
+        row.apply(&given, 2, true, 8_333, None, |mode, limit| { assert_eq!((mode, limit), (0, 0)); 0 });
+        row.apply(&given, 0, false, 12_000, None, |_, _| panic!("already off"));
+        assert_eq!(row.limit_us, 0);
+    }
+
+    #[test]
     fn only_the_exact_xess_override_keeps_reflex_available_on_the_intel_chain() {
         const KEY: &str = "LARP_REFLEX_WITH_XEFG";
         const CHILD: &str = "VODKA_TEST_REFLEX_PROXY";
@@ -366,10 +545,10 @@ mod feedback_tests {
             for mode in 0..=2 {
                 let mut row = Row::default();
                 let given = AtomicU64::new(u64::MAX);
-                row.apply(&given, mode, paused(true), |_| 0);
+                row.apply(&given, mode, paused(true), 0, None, |_, _| 0);
                 assert_eq!(given.load(Relaxed), attempt(if pause { 0 } else { mode }, 0));
                 assert_eq!(row.active, !pause && mode != 0);
-                row.apply(&given, mode, paused(false), |_| 0);
+                row.apply(&given, mode, paused(false), 0, None, |_, _| 0);
                 assert_eq!(row.active, mode != 0);
             }
             return;
@@ -389,7 +568,7 @@ mod feedback_tests {
     fn pausing_discards_frames_in_flight_and_reactivation_skips_a_stale_sleep() {
         let mut row = Row::default();
         let given = AtomicU64::new(u64::MAX);
-        row.apply(&given, 1, false, |_| 0);
+        row.apply(&given, 1, false, 0, None, |_, _| 0);
         let before = row.activation;
         row.built = Some(8);
         row.post(0);
@@ -397,17 +576,17 @@ mod feedback_tests {
         row.presenting = Some((6, true));
         row.built = Some(9);
         assert!(row.begin(before, 10));
-        row.apply(&given, 2, false, |_| 0);
+        row.apply(&given, 2, false, 0, None, |_, _| 0);
         assert_eq!(row.posted.front(), Some(&(8, true)));
-        row.apply(&given, 2, true, |mode| { assert_eq!(mode, 0); 0 });
-        row.apply(&given, 1, true, |_| panic!("repeated Off"));
+        row.apply(&given, 2, true, 0, None, |mode, _| { assert_eq!(mode, 0); 0 });
+        row.apply(&given, 1, true, 0, None, |_, _| panic!("repeated Off"));
         row.post(0);
         assert!(row.posted.is_empty() && row.current.is_none() && row.presenting.is_none());
         assert!(row.tick.is_none() && row.built.is_none() && !row.active);
-        row.apply(&given, 1, false, |_| -1);
+        row.apply(&given, 1, false, 0, None, |_, _| -1);
         assert!(!row.active);
-        row.apply(&given, 1, false, |_| panic!("repeated refusal"));
-        row.apply(&given, 2, false, |_| 0);
+        row.apply(&given, 1, false, 0, None, |_, _| panic!("repeated refusal"));
+        row.apply(&given, 2, false, 0, None, |_, _| 0);
         assert!(!row.begin(before, 11));
         assert!(row.begin(row.activation, 12));
         row.built = row.tick.take();
@@ -427,7 +606,7 @@ mod feedback_tests {
         let here = std::thread::current().id();
         let other = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
         let given = AtomicU64::new(u64::MAX);
-        row.apply(&given, 1, false, |_| 0);
+        row.apply(&given, 1, false, 0, None, |_, _| 0);
         for wait in [true, false] {
             row.current = Some((31, true));
             row.submitting = Some(here);
@@ -440,7 +619,7 @@ mod feedback_tests {
             assert_eq!(row.current, Some((31, true)));
         }
         row.submitting = Some(here);
-        row.apply(&given, 0, false, |_| 0);
+        row.apply(&given, 0, false, 0, None, |_, _| 0);
         assert_eq!(row.end_submission(Some(here)), None);
         assert_eq!(row.current, None);
     }

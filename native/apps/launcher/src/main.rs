@@ -935,6 +935,11 @@ impl Session {
                 if env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|value| value == "1") {
                     cmd.env("LARP_REFLEX_WITH_XEFG", "1");
                 }
+                for key in ["LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP", "LARP_SL_REFLEX_MARKERS_OPT"] {
+                    if let Some(value) = env::var_os(key) {
+                        cmd.env(key, value);
+                    }
+                }
                 if let Some(preset @ ("J" | "K" | "L" | "M")) = self.dlss_preset.as_deref() {
                     cmd.env("LARP_DLSS_PRESET", preset);
                 }

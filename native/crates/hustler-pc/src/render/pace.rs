@@ -9,7 +9,7 @@
 //! In the city the game does not keep a high rate, and one frame takes half as long again as the next. Shown as they come, that is what an eye sees as
 //! jitter, at whatever rate. So the turn of the picture is held back a little then, to even steps the game does keep ([`framepace`], the normal
 //! renderer's): a late frame is never held.
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,14 @@ const BEGINS_ANYWAY: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
 /// Windows wakes a thread somewhat late: the end of a wait is not slept.
 const AWAKE: Duration = Duration::from_micros(1500);
+
+/// The title's effective interval, before any extra hold for a picture.
+/// Reflex reads this without locking the clock. Zero until the first set or wait.
+static INTERVAL_US: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn interval_us() -> u32 {
+    INTERVAL_US.load(Relaxed)
+}
 
 /// How long a frame is when the engine asks for `asked` and the player wants at most `cap` of them a second. The engine's own settings end at 60,
 /// so what is as short as that is as short as the player likes; what it wants longer (a film of 30 pictures a second) stays so.
@@ -98,6 +106,7 @@ impl Pace {
             let mut c = self.clock();
             c.asked = asked;
             c.set(every, Instant::now());
+            INTERVAL_US.store(every.as_micros() as u32, Relaxed);
         }
         tracing::info!("PC renderer: the engine wants a frame every {microseconds} microseconds; it gets one every {every:?}");
     }
@@ -114,6 +123,7 @@ impl Pace {
             if every != c.every {
                 c.set(every, now);
             }
+            INTERVAL_US.store(every.as_micros() as u32, Relaxed);
             let (tick, left) = c.next(place, limit, now);
             (tick, left, every)
         };
@@ -201,6 +211,34 @@ mod tests {
         }
         assert_eq!(remaining(FRAME, 3 * MS, || MS, || panic!("frame origin")), 2 * MS);
         assert_eq!(remaining(PICTURE, MS, || MS, || panic!("already due")), Duration::ZERO);
+    }
+
+    #[test]
+    fn reflex_follows_the_clock_from_startup_through_live_caps_and_films() {
+        const CHILD: &str = "VODKA_TEST_REFLEX_CLOCK";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "render::pace::tests::reflex_follows_the_clock_from_startup_through_live_caps_and_films"])
+                .env(CHILD, "1").output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        static CAP: AtomicU32 = AtomicU32::new(60);
+        let engine = Pace::new(|| Some(CAP.load(Relaxed)), |_| 0);
+        assert_eq!(interval_us(), 0);
+        engine.wait(FRAME, 0, 0);
+        assert_eq!(interval_us(), 16_666);
+        engine.set(33_333);
+        assert_eq!(interval_us(), 33_333);
+        CAP.store(120, Relaxed);
+        engine.wait(PICTURE, 0, 0);
+        assert_eq!(interval_us(), 33_333);
+        engine.set(0);
+        assert_eq!(interval_us(), 8_333);
+        CAP.store(40, Relaxed);
+        engine.wait(FRAME, 0, 0);
+        assert_eq!(interval_us(), 25_000);
     }
 
     #[test]

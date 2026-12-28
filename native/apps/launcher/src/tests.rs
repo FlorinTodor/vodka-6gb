@@ -625,6 +625,40 @@ fn plan_finds_preset_overrides_with_inherited_windows_key_casing() {
 }
 
 #[test]
+fn standalone_forwards_only_the_streamline_reflex_diagnostics_for_nvidia() {
+    const CHILD: &str = "VODKA_TEST_SL_REFLEX";
+    let settings = [
+        ("LARP_SL_REFLEX_LIMIT", "output"),
+        ("LARP_SL_REFLEX_SLEEP", "off"),
+        ("LARP_SL_REFLEX_MARKERS_OPT", "true"),
+    ];
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::standalone_forwards_only_the_streamline_reflex_diagnostics_for_nvidia"])
+            .env(CHILD, "1").envs(settings).env("LARP_SL_REFLEX_OTHER", "1").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("streamline reflex");
+    for args in [&["--nvidia"][..], &["--nvidia", "--hosted"], &["--nvidia", "--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let cmd = dir.session("play", args).unwrap().runtime(&dir.0, false);
+        for (key, value) in settings {
+            let actual = cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map_or(Some(OsStr::new(value)), |(_, value)| value);
+            assert_eq!(actual, Some(OsStr::new(value)), "{args:?}: {key}");
+        }
+    }
+    let standalone = dir.session("play", &["--nvidia"]).unwrap();
+    assert!(standalone.runtime(&dir.0, false).get_envs().any(|(k, v)| k == "LARP_SL_REFLEX_OTHER" && v.is_none()));
+    for cmd in [standalone.runtime(&dir.0, true), dir.session("play", &[]).unwrap().runtime(&dir.0, false)] {
+        for (key, _) in settings {
+            assert!(cmd.get_envs().any(|(k, v)| k == key && v.is_none()), "{key}");
+        }
+    }
+}
+
+#[test]
 fn reflex_with_xess_reaches_both_launch_paths_only_by_explicit_request() {
     const KEY: &str = "LARP_REFLEX_WITH_XEFG";
     const CHILD: &str = "VODKA_TEST_REFLEX_WITH_XEFG";

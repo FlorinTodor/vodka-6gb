@@ -91,6 +91,17 @@ Anti-Lag 2 pauses during frame generation.
 Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`
 can lock the respective controls without overwriting the file.
 
+For Streamline diagnostics, set these variables before launching with NVIDIA support. Restart after changing them.
+
+- `LARP_SL_REFLEX_LIMIT` defaults to `off`. Use `base` or `1` for the title's current frame interval.
+  Use `output` to divide that interval by the multiplier DLSS frame generation accepted, rounding up to whole
+  microseconds. With other providers, `output` uses the base interval. An integer from 1000 to 200000 sets
+  a fixed interval in microseconds. All three limits require an active Reflex mode and a running title clock.
+- `LARP_SL_REFLEX_SLEEP=auto` skips the sleep call while MFG Unlocker or DLSS INT8 generates frames,
+  unless a Reflex limit is active. Use `always` to force sleep or `off` to skip it even with a limit.
+  Frame markers continue in either case.
+- `LARP_SL_REFLEX_MARKERS_OPT=1` lets the driver use those markers for optimization. This is off by default.
+
 The startup log lists saved preferences before the launcher defaults and environment overrides. The desktop section
 shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
 environment variable. The resolution line shows the resolved size and includes the request if Native

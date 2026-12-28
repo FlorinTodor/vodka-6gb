@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Check the shipped DualSense and NIS notices and shared inputs.
 # VODKA Continued, 2026-12-27. Match standalone diagnostics to this launch.
 # VODKA Continued, 2026-12-27. Exercise native session ownership across restarts.
 # VODKA Continued, 2026-12-27. Check source labels and refuse stale packages.
@@ -35,6 +36,12 @@ class Package(unittest.TestCase):
             self.assertFalse(dest.exists())
             (root / "shadermaker.exe").write_bytes(b"maker")
             package.stage(root, dest)
+            licenses = (dest / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
+            self.assertIn("opus-pure 0.2.4   (BSD-3-Clause)", licenses)
+            self.assertIn("Copyright 2026 Stephen Berry", licenses)
+            self.assertIn("opus-pure", (dest / "NOTICE.md").read_text(encoding="utf-8"))
+            self.assertEqual((dest / "licenses/NIS-LICENSE.txt").read_bytes(),
+                             (package.ROOT.parent / "crates/larp-gpu/src/nis/LICENSE.txt").read_bytes())
             self.assertEqual((dest / "licenses/VI-Ultrawide-CREDITS.txt").read_bytes(),
                              (package.ROOT.parent / "crates/larp-ultrawide/CREDITS.txt").read_bytes())
             self.assertEqual(
@@ -59,7 +66,10 @@ class BuildIdentity(unittest.TestCase):
                 self.assertEqual(package.source_revision(), sha)
                 paths = run.call_args.args[0]
                 for source in ("native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
-                               "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide"):
+                               "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
+                               "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
+                               "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl",
+                               "crates/larp-gpu/src/dlss/nr"):
                     self.assertIn(source, paths[paths.index("--") + 1:])
                 for status in (b"", b"# branch.oid (initial)\n", b"# branch.oid private-value\n",
                                header + b"1 M. staged\n", header + b"1 .M changed\n",

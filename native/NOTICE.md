@@ -11,6 +11,8 @@ Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. R
 * Sinkleberg's [#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442) at [10467411](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/104674117e5b15f31b9d5e598d5de17836010d6e) checks the five program files, guards prerelease repair, enables learned warmup for full preparation and directs incorrect tool launches to the right executable. The integration retains #340's diagnostic, controller and budget arguments.
 
 * Resolution selection and the host interface adapt Sinkleberg's [#446](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/446) at 2b9d225b. The shared VI-Ultrawide credits accompany the package. The Native mod loader stays separate.
+* DualSense input and haptics follow twinsticks via skuzadev (9cc2bd79, 8cb94504 and fb5e9039), Chris346logo/dualsense-ps5-parity 1.3 and lobomfz/VIctory-xmem#273. The speaker and audio device checks use skuzadev's de3a1dfa, d958b287, 6dd7de21 and a0bcfc07. The Bluetooth implementation credits vingt-2/dualsense-companion (MIT) for measurements and egormanga/SAxense for the haptics report. The Bluetooth speaker uses opus-pure 0.2.4 (BSD-3-Clause). See THIRD-PARTY-LICENSES.txt for its license.
+* Native sharpening includes the NVIDIA Image Scaling SDK 1.0.3 (MIT). Its license ships as licenses/NIS-LICENSE.txt.
 
 ## VODKA Continued changes on 2026-12-27
 

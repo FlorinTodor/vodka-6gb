@@ -254,6 +254,9 @@ impl State {
             if let Some(x) = self.chain.as_mut().and_then(|c| c.intel.as_mut()) {
                 x.disable()?;
             }
+            if let Some(amd) = self.chain.as_mut().and_then(|c| c.amd.as_mut()) {
+                amd.quiet()?;
+            }
             self.chain = None;
             self.fsr.reset();
         }
@@ -801,8 +804,15 @@ struct Chain {
 
 impl Drop for Chain {
     fn drop(&mut self) {
-        if let Some(amd) = &mut self.amd {
-            amd.quiet();
+        if let Some(mut amd) = self.amd.take() {
+            match amd.quiet() {
+                Ok(()) => self.amd = Some(amd),
+                // Its threads may still use all of it, and nobody is left to ask again: it stays for the rest of the run.
+                Err(why) => {
+                    tracing::warn!(why, "AMD's swap chain is left alone, not destroyed");
+                    std::mem::forget((self.swap.clone(), amd));
+                }
+            }
         }
     }
 }
@@ -903,7 +913,7 @@ impl Chain {
     /// The engine's picture has another size or format. (The card is through with every present.)
     fn change(&mut self, device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<(), String> {
         if let Some(intel) = &mut self.intel { intel.disable()?; }
-        if let Some(amd) = &mut self.amd { amd.quiet(); }
+        if let Some(amd) = &mut self.amd { amd.quiet()?; }
         streamline::resizing();
         self.targets.clear();
         // (It has no size before it has all its buffers: if one cannot be had, the next present asks again.)

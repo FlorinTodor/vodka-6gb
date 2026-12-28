@@ -510,6 +510,79 @@ fn fsr_swap_chain_gpu() {
     assert!(complaints.is_empty(), "{complaints:?}");
 }
 
+/// A pause the runtime refuses is asked for again, and nothing its presents may still read goes before it says that they are over.
+#[test]
+fn fsr_swap_chain_keeps_what_it_could_not_wait_for_gpu() {
+    use fsrfg::swap::faults::{PAUSE, WAIT};
+    if !fsrfg::there() {
+        println!("FSR FG skipped, runtime absent");
+        return;
+    }
+    let _serial = crate::d3d::tests::one_at_a_time();
+    let gpu = Gpu::get().expect("D3D12");
+    let textures = Arc::new(Textures::new(&gpu.device).unwrap());
+    let mut scene = Scene::new(&gpu, &textures);
+    let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures, Box::new(Never), hidden, |_| Vec::new()).unwrap();
+    let mut state = lock(&screen.0);
+    let planes = [plane(&0x100, 0)];
+    let mut n = 0;
+    let mut show = |state: &mut State, on: bool, owner: Owner| {
+        n += 1;
+        let inputs = Some(scene.next(&gpu, n));
+        state.show_with(&planes, on.then_some(Generator::Fsr), inputs, owner)
+    };
+    fn amd(state: &mut State) -> &mut fsrfg::swap::Running {
+        state.chain.as_mut().unwrap().amd.as_mut().unwrap()
+    }
+    for _ in 0..5 { show(&mut state, true, Owner::Amd).unwrap(); }
+    let held = amd(&mut state).holds();
+    assert!(held.0 && held.1 > 0 && amd(&mut state).enabled);
+    amd(&mut state).can_fail();
+
+    PAUSE.store(true, Relaxed);
+    for _ in 0..3 {
+        show(&mut state, false, Owner::Amd).unwrap();
+        assert!(amd(&mut state).enabled, "a refused pause is no pause");
+    }
+    // Neither another size nor another owner of the window may take anything from it now.
+    state.air.settle(&gpu.queue).unwrap();
+    let size = state.chain.as_ref().unwrap().size;
+    for fault in [&PAUSE, &WAIT] {
+        PAUSE.store(false, Relaxed);
+        fault.store(true, Relaxed);
+        let chain = state.chain.as_mut().unwrap();
+        assert!(chain.change(&gpu.device, RENDER, DXGI_FORMAT_R8G8B8A8_UNORM).is_err());
+        assert_eq!((chain.size, chain.targets.len()), (size, BUFFERS as usize));
+        assert_eq!(amd(&mut state).holds(), held);
+        assert!(show(&mut state, false, Owner::Plain).is_err());
+        assert_eq!(amd(&mut state).holds(), held);
+        assert!(fsrfg::swap::presents());
+    }
+    // The window goes on showing pictures, and generates again.
+    for _ in 0..5 { show(&mut state, true, Owner::Amd).unwrap(); }
+    assert_eq!(framegen::shown_for_one(), Some(2.0));
+
+    WAIT.store(false, Relaxed);
+    show(&mut state, false, Owner::Amd).unwrap();
+    assert!(!amd(&mut state).enabled);
+    state.air.settle(&gpu.queue).unwrap();
+    state.chain.as_mut().unwrap().change(&gpu.device, RENDER, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    assert_eq!(amd(&mut state).holds(), (false, 0));
+    show(&mut state, true, Owner::Amd).unwrap();
+    let window = state.chain.as_ref().unwrap().window;
+    show(&mut state, false, Owner::Plain).unwrap();
+    assert!(!fsrfg::swap::presents());
+    drop(state);
+    drop(screen);
+    // SAFETY: plain queries, and this test's own window.
+    unsafe {
+        gpu.device.GetDeviceRemovedReason().unwrap();
+        windows::Win32::UI::WindowsAndMessaging::DestroyWindow(HWND(window as _)).unwrap();
+    }
+    let complaints = gpu.complaints();
+    assert!(complaints.is_empty(), "{complaints:?}");
+}
+
 /// Between two frames the engine waits for the present. By hand that holds it for half a frame, AMD's swap chain shows both on a thread of its own.
 #[test]
 fn fsr_swap_chain_does_not_hold_the_present_gpu() {

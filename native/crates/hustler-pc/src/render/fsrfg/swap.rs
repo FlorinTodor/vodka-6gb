@@ -90,7 +90,10 @@ pub(in crate::render) struct Running {
     hudless: Vec<ID3D12Resource>,
     next: usize,
     frame: u64,
+    /// As the runtime was last told: a pause it refused is asked for again.
     pub(in crate::render) enabled: bool,
+    /// Nothing was generated since the last pause, so there is no picture before.
+    paused: bool,
     failures: u8,
 }
 
@@ -140,7 +143,7 @@ pub(in crate::render) fn swap_chain(
     // SAFETY: a reference handed over by the call.
     let proxy = unsafe { IDXGISwapChain4::from_raw(made) };
     let running =
-        Running { api, handle, swap: made, context: None, hudless: Vec::new(), next: 0, frame: 0, enabled: false, failures: 0 };
+        Running { api, handle, swap: made, context: None, hudless: Vec::new(), next: 0, frame: 0, enabled: false, paused: true, failures: 0 };
     let chain = proxy.cast().map_err(|e| format!("AMD's swap chain: {e}"))?;
     PRESENTS.store(true, Release);
     tracing::info!("FSR frame generation: AMD's swap chain presents");
@@ -175,25 +178,39 @@ impl Running {
         }
     }
 
-    /// The title's pictures alone from now on.
+    /// The title's pictures alone from now on. If the runtime refuses, the next frame asks again.
     pub(in crate::render) fn pause(&mut self) {
-        if std::mem::take(&mut self.enabled) && let Some(context) = &self.context && let Err(why) = self.configure(context, None) {
-            tracing::warn!(why, "FSR frame generation could not be paused");
+        if let Err(why) = self.try_pause() {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::warn!(why, "FSR frame generation could not be paused, trying again each frame (said once)");
+            }
         }
     }
 
-    /// Nothing of ours is in use when this returns: before the buffers change or go.
-    pub(in crate::render) fn quiet(&mut self) {
-        self.pause();
+    fn try_pause(&mut self) -> Result<(), String> {
+        self.paused = true;
+        if self.enabled && let Some(context) = &self.context {
+            self.configure(context, None)?;
+        }
+        self.enabled = false;
+        Ok(())
+    }
+
+    /// Nothing of ours is in use when this succeeds: before the buffers change or go. If it fails, a present may still read the context and the
+    /// pictures, so all of them stay.
+    pub(in crate::render) fn quiet(&mut self) -> Result<(), String> {
+        self.try_pause()?;
         let wait = Header::new(WAIT_FOR_PRESENTS);
         // SAFETY: the live swap chain context.
         let code = unsafe { (self.api.dispatch)(&mut self.handle, &wait) };
         if code != 0 {
-            tracing::warn!(code, "FSR frame generation: its presents could not be waited for");
+            return Err(format!("FSR frame generation: its presents could not be waited for (FidelityFX {code})"));
         }
         lock(&NOW).context = None;
         self.context = None;
         self.hudless.clear();
+        Ok(())
     }
 
     /// Records what the coming present generates from. `picture`: this frame without the interface, at rest for a pixel shader.
@@ -232,7 +249,7 @@ impl Running {
         key: Key,
     ) -> Result<(), String> {
         if self.context.as_ref().is_none_or(|c| c.key != key) {
-            self.quiet();
+            self.quiet()?;
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 Width: key.size[0].into(),
@@ -247,7 +264,7 @@ impl Running {
             self.context = Some(Arc::new(Context::new(device, key)?));
         }
         let context = self.context.clone().ok_or("no context")?;
-        let reset = !self.enabled || input.said.reset;
+        let reset = self.paused || input.said.reset;
         self.next = (self.next + 1) % HUDLESS;
         self.frame += 1;
         let hudless = self.hudless[self.next].clone();
@@ -266,6 +283,7 @@ impl Running {
         }
         self.configure(&context, Some(&hudless))?;
         self.enabled = true;
+        self.paused = false;
         let mut handle = context.handle;
         let prepare = prepared(list, input, view, self.frame, 0, reset);
         // SAFETY: live context, open list, live textures.
@@ -291,6 +309,47 @@ impl Running {
                 1
             }
             _ => 1,
+        }
+    }
+}
+
+/// The runtime with calls that can be made to fail.
+#[cfg(test)]
+pub(in crate::render) mod faults {
+    use super::*;
+
+    pub(in crate::render) static PAUSE: AtomicBool = AtomicBool::new(false);
+    pub(in crate::render) static WAIT: AtomicBool = AtomicBool::new(false);
+    static FAULTY: OnceLock<Api> = OnceLock::new();
+
+    unsafe extern "C" fn configure(handle: *mut *mut c_void, header: *const Header) -> u32 {
+        // SAFETY: only [`Running::configure`] calls this.
+        let on = unsafe { (*header.cast::<Configure>()).enabled };
+        if !on && PAUSE.load(Relaxed) {
+            return 3;
+        }
+        // SAFETY: the caller's.
+        unsafe { (API.get().unwrap().as_ref().unwrap().configure)(handle, header) }
+    }
+
+    unsafe extern "C" fn dispatch(handle: *mut *mut c_void, header: *const Header) -> u32 {
+        // SAFETY: a live description.
+        if unsafe { (*header).kind } == WAIT_FOR_PRESENTS && WAIT.load(Relaxed) {
+            return 3;
+        }
+        // SAFETY: the caller's.
+        unsafe { (API.get().unwrap().as_ref().unwrap().dispatch)(handle, header) }
+    }
+
+    impl Running {
+        pub(in crate::render) fn can_fail(&mut self) {
+            let Api { create, destroy, query, .. } = *self.api;
+            self.api = FAULTY.get_or_init(|| Api { create, destroy, query, configure, dispatch });
+        }
+
+        /// Whether it has a context, and how many pictures.
+        pub(in crate::render) fn holds(&self) -> (bool, usize) {
+            (self.context.is_some(), self.hudless.len())
         }
     }
 }

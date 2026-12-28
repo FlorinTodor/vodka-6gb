@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-27. Expose pipeline counts to the F9 worker.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Sample advisor backlog without traversing the signature cache.
 // VODKA Continued, 2026-12-26. Reuse programs on native pipeline objects.
@@ -16,6 +17,7 @@ use super::{collect, created};
 use super::desc::Pipeline;
 use super::fast::Map;
 use super::pipelines::{Made, Pipelines};
+pub(crate) use super::hooks::hud_counts;
 use super::slow::{self, On};
 use crate::system::window;
 

@@ -1122,7 +1122,7 @@ mod tests {
         stats.processor = Some([21.5, 35.0]);
         stats.thread = Some(86.0);
         stats.sizes = Some(([960, 540], [1280, 720]));
-        stats.pipelines = (200, 25);
+        stats.pipelines = [200, 3, 22];
         let view = stats.view(true, None);
         for position in [5, 2, 3] {
             panels.style.position = position;

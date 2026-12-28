@@ -240,6 +240,23 @@ impl Made {
         self.failed.get().map(String::as_str)
     }
 
+    fn request(&self, urgency: u8, asked: &AtomicU64, failed: &AtomicU64) -> bool {
+        let whole = lock(&self.done);
+        let before = self.asked.fetch_max(urgency, Ordering::AcqRel);
+        if before == BEGUN && urgency == NOW {
+            self.hurry(&whole);
+        }
+        // Account for an initial refusal before a draw can promote this
+        // request and a worker can report a later failure of its own.
+        if before == NOT_ASKED && before < urgency {
+            asked.fetch_add(1, Ordering::AcqRel);
+            if self.failed().is_some() {
+                failed.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        before < urgency
+    }
+
     /// [`Self::state`], after waiting for it up to `most`. None when it failed or takes longer.
     pub fn wait(&self, most: Duration) -> Option<&ID3D12PipelineState> {
         let done = lock(&self.done);
@@ -458,6 +475,8 @@ struct Shared {
     /// Something is in the queues, or it is over.
     work: Condvar,
     asked: AtomicU64,
+    /// Workers actually making a state. Counting both queues would count promoted jobs twice.
+    making: AtomicU64,
     made: AtomicU64,
     failed: AtomicU64,
     /// Those [`Pipelines::keep`] had to leave for a reason that passes.
@@ -584,6 +603,7 @@ impl Pipelines {
             queues: Mutex::default(),
             work: Condvar::new(),
             asked: AtomicU64::new(0),
+            making: AtomicU64::new(0),
             made: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             another_time: AtomicU64::new(0),
@@ -656,6 +676,15 @@ impl Pipelines {
             work.pressure = Pressure::decode(self.shared.warning.load(Ordering::Acquire));
         }
         (done, pending, work)
+    }
+
+    /// VODKA Continued, 2026-12-27. F9 reads counters only, never the queue or signature locks.
+    pub(super) fn panel_counts(&self) -> [u64; 3] {
+        let s = &self.shared;
+        // Normal counts all successful builds and loads since launch (skuzadev, 47fa12ac).
+        let [made, failed, asked, making] = [&s.made, &s.failed, &s.asked, &s.making].map(|v| v.load(Ordering::Relaxed));
+        let pending = asked.saturating_sub(made + failed);
+        [made, making, pending.saturating_sub(making)]
     }
 
     pub fn stats(&self) -> Stats {
@@ -852,29 +881,12 @@ impl Shared {
             // (Outside the lock, so two threads may have made the same one: the first in stays.)
             lock(&self.all).entry(key).or_insert(fresh).clone()
         });
-        let before = {
-            // (Its state is being taken away now, perhaps: that is over, or not begun, with this.)
-            let whole = lock(&made.done);
-            let before = made.asked.fetch_max(urgency, Ordering::AcqRel);
-            if before == BEGUN && urgency == NOW {
-                made.hurry(&whole);
-            }
-            before
-        };
-        if before < urgency {
-            if before == NOT_ASKED {
-                self.asked.fetch_add(1, Ordering::AcqRel);
-                if made.failed().is_some() {
-                    self.failed.fetch_add(1, Ordering::AcqRel);
-                }
-            }
-            if made.failed().is_none() {
-                // One made ahead so far stands in the other queue too: whoever comes to it second finds it begun.
-                let mut q = lock(&self.queues);
-                if urgency == NOW { q.now.push_back(made.clone()) } else { q.ahead.push_back(made.clone()) }
-                drop(q);
-                self.work.notify_one();
-            }
+        if made.request(urgency, &self.asked, &self.failed) && made.failed().is_none() {
+            // One made ahead so far stands in the other queue too: whoever comes to it second finds it begun.
+            let mut q = lock(&self.queues);
+            if urgency == NOW { q.now.push_back(made.clone()) } else { q.ahead.push_back(made.clone()) }
+            drop(q);
+            self.work.notify_one();
         }
         made
     }
@@ -982,6 +994,7 @@ impl Shared {
     fn make_one(&self, made: &Arc<Made>) {
         let Some(recipe) = made.recipe.as_ref() else { return };
         let Some(now) = made.take_on() else { return };
+        self.making.fetch_add(1, Ordering::Relaxed);
         let (began, at_work) = (Instant::now(), AtWork::now());
         // (A panic, whatever it were, must not leave a draw waiting for ever.)
         let make = || {
@@ -1019,6 +1032,7 @@ impl Shared {
         self.longest_micros.fetch_max(micros, Ordering::AcqRel);
         let there = result.is_ok();
         if there { &self.made } else { &self.failed }.fetch_add(1, Ordering::AcqRel);
+        self.making.fetch_sub(1, Ordering::Relaxed);
         if made.went.swap(false, Ordering::AcqRel) {
             self.again.fetch_add(1, Ordering::AcqRel);
         }
@@ -1523,6 +1537,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn background_promotion_counts_a_worker_failure_once_before_another_request() {
+        let new = || {
+            let plan = Arc::new(Plan { slot_entries: Vec::new(), system: None, stages: Vec::new(), dwords: 0 });
+            Made::new(plan, None, Rectangles::No, None, NAMELESS)
+        };
+        let (asked, failed) = (AtomicU64::new(0), AtomicU64::new(0));
+        let first = new();
+        // Suspend the initial requester before it adds its queue entry.
+        assert!(first.request(AHEAD, &asked, &failed));
+        assert!(first.request(NOW, &asked, &failed));
+        assert_eq!(first.begin(), Some(true));
+        failed.fetch_add(1, Ordering::AcqRel);
+        first.finish(Err("worker failed".into()));
+        assert!(first.failed().is_some());
+        assert!(new().request(AHEAD, &asked, &failed));
+        assert_eq!((asked.load(Ordering::Acquire), failed.load(Ordering::Acquire)), (2, 1));
+        let refused = Made::refused("no recipe".into(), NAMELESS);
+        assert!(refused.request(AHEAD, &asked, &failed));
+        assert!(refused.request(NOW, &asked, &failed));
+        assert_eq!((asked.load(Ordering::Acquire), failed.load(Ordering::Acquire)), (3, 2));
+    }
+
+    #[test]
     fn background_promotions_clear_the_warning_while_one_job_is_still_running() {
         let mut q = Queues::default();
         let warning = AtomicU32::new(0);
@@ -1899,12 +1936,14 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&pipelines.get(&with_mask(3), false), &ahead[2]));
         pipelines.get(&with_mask(3), false);
         pipelines.prepare(&with_mask(9), false);
+        assert_eq!(pipelines.panel_counts(), [0, 0, 4]);
         let order: Vec<(Arc<Made>, bool)> = (0..4).map(|_| pipelines.shared.next().unwrap()).collect();
         for ((made, was_ahead), (want, ahead_too)) in order.iter().zip([(&wanted, false), (&ahead[2], false), (&ahead[0], true), (&ahead[1], true)]) {
             assert!(Arc::ptr_eq(made, want) && *was_ahead == ahead_too);
             pipelines.shared.make_one(made);
         }
         assert!(lock(&pipelines.shared.queues).ahead.is_empty());
+        assert_eq!(pipelines.panel_counts(), [4, 0, 0]);
         let stats = pipelines.stats();
         assert_eq!((stats.made, stats.failed, stats.waiting), (4, 0, 0));
         assert_eq!(pipelines.progress(), (stats.made + stats.failed, stats.waiting));

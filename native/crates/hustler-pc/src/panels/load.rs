@@ -141,7 +141,7 @@ impl Load {
         figures.card = render::card_busy();
         figures.card_memory = render::card::hud_memory();
         figures.shared = render::shared_memory_used();
-        figures.pipelines = render::pipeline_progress();
+        figures.pipelines = render::programs::hud_counts();
     }
 }
 

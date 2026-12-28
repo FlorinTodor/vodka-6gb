@@ -28,8 +28,8 @@ pub(super) struct Figures {
     pub(super) thread: Option<f32>,
     /// Ordinary memory: game usage, available physical memory and total physical memory.
     pub(super) memory: Option<[u64; 3]>,
-    /// Pipelines made, and those that are to be made.
-    pub(super) pipelines: (u64, u64),
+    /// Successful pipelines since launch, work in progress and work still queued.
+    pub(super) pipelines: [u64; 3],
     pub(super) warp: Option<(String, bool)>,
 }
 
@@ -104,7 +104,7 @@ impl Figures {
                     vram: self.card_memory.map(|[used, target, budget]| Vram { used, target: Some(target), budget, ..Vram::default() }),
                     shared: self.shared.filter(|&[used, _]| used >= SHARED_FROM).map(|[used, budget]| (used, budget)),
                     frame_warp: self.warp.map(|(text, problem)| FrameWarp::Note { text, problem }),
-                    pipelines: Pipelines { ready: self.pipelines.0, making: 0, queued: self.pipelines.1 },
+                    pipelines: Pipelines { ready: self.pipelines[0], making: self.pipelines[1], queued: self.pipelines[2] },
                 })
             }),
         }
@@ -193,7 +193,7 @@ mod tests {
         f.thread = Some(88.0);
         f.memory = Some([13 << 30, 6 << 30, 32 << 30]);
         f.shared = Some([1 << 28, 16 << 30]);
-        f.pipelines = (4069, 12);
+        f.pipelines = [4069, 2, 10];
         let all = f.clone().view(true, None);
         let generated = all.frame_generation.as_ref().unwrap();
         assert_eq!((generated.backend.as_str(), generated.ratio, generated.fps), ("FSR", 3.0, 150.0));
@@ -204,7 +204,7 @@ mod tests {
         let vram = full.vram.as_ref().unwrap();
         assert_eq!((vram.used, vram.target, vram.budget), (11 << 30, Some(10 << 30), 12 << 30));
         assert_eq!(full.cpu, Some(Cpu { own: 41.6, pc: 55.0, busiest_thread: Some(88.0) }));
-        assert_eq!(full.pipelines, Pipelines { ready: 4069, making: 0, queued: 12 });
+        assert_eq!(full.pipelines, Pipelines { ready: 4069, making: 2, queued: 10 });
         assert!(all.size().height > small.size().height);
         // One frame for one is no generation, and without a frame there are no numbers.
         f.shown = Some((1.0, "FSR"));

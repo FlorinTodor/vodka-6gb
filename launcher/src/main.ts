@@ -25,6 +25,7 @@ import { setFasterMp } from './pages/fastermp'
 import { setQuitGame } from './pages/quit-game'
 import { setFixedPages, setPlayPage } from './long-page'
 import { setKeepNews, startNews } from './whats-new'
+import { applyNativeDefault } from './native-default'
 import { askForReports, reportCrash, setCrashReports } from './reports'
 import {
   ingestLogMetrics,
@@ -611,8 +612,8 @@ function showNativeFailure(message: string): void {
   switch (message) {
     case 'resolution': setNotice(t('Unsupported native resolution. Select Default or 1920x1080 and retry.'), true); break
     case 'prepare': setNotice(t('Run native preparation for this game folder, then try again.'), true); break
-    case 'graphics': setNotice(t('Native graphics setup failed. Check your graphics driver or switch to the normal renderer.'), true); break
-    case 'rx6000': setNotice(t('Native play is unavailable on Radeon RX 6000. Switch to the normal renderer.'), true); break
+    case 'graphics': setNotice(t('Native graphics setup failed. Check your graphics driver or switch to the Legacy renderer.'), true); break
+    case 'rx6000': setNotice(t('Native play is unavailable on Radeon RX 6000. Switch to the Legacy renderer.'), true); break
     case 'partial': setNotice(t('Native play log may be incomplete. Check free space and folder permissions.'), true); break
     case 'game': setNotice(t('The native game exited with an error. No log was identified for this launch.'), true); break
     default: setNotice(t('Native play failed. Check the game folder and native package.'), true)
@@ -761,6 +762,7 @@ async function detectHardware(): Promise<void> {
     updateQuickGraphics()
     renderPane('System')
   }
+  await applyNativeDefault()
 }
 
 state.runtimeAuto = createRuntimeAuto()

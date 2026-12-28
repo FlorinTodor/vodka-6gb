@@ -159,9 +159,9 @@ Open **System → Health → PC recommendations** to check the page file, GPU se
 
 To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
 
-### Native renderer (experimental)
+### Native and Legacy renderer
 
-**Settings → Graphics → Renderer** switches between **Normal** and **Native**. Native draws straight from the game's own data. In our city flight without DLSS it reached 65 instead of 60 FPS on an RTX 4070 SUPER that was told to use 8 GB, with about 0.2 GB more video memory. One PC and one route, so yours will differ.
+**Settings → Graphics → Renderer** switches between **Native** and **Legacy**, which was called **Normal** before 1.1.4 Beta 3. In that beta, new installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. Native draws straight from the game's own data. In our city flight without DLSS it reached 65 instead of 60 FPS on an RTX 4070 SUPER that was told to use 8 GB, with about 0.2 GB more video memory. One PC and one route, so yours will differ.
 
 - **It needs** Windows 10 22H2 or newer and a card with mesh shaders and DXR 1.1. Radeon RX 6000 and RX 7000 cards are not open yet. Two players ran it on RX 9000 cards without a hang. Before Windows 11 24H2 it uses the Direct3D that comes with VODKA. If something is missing, the launcher's log says what.
 - **Resizable BAR** is used if it is on in your BIOS. Without it native keeps that data in normal memory, which is new and not measured yet. You can turn it off under **Settings → Advanced → Resizable BAR**, for both renderers.
@@ -188,7 +188,7 @@ Use **Mods → New profile** to start with all switches off. Enable the mods you
 
 Close the game before switching mods on or off. The next launch uses the enabled files. Check **System → Logs** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
 
-The desktop launcher's **Mods** page applies to both renderers. Native loads the selected DLL and ASI files on play, after shader collection. A mod that depends on the Normal executable may be incompatible with Native. Only enable code you trust. Standalone Native users can [choose their own mod folder](../native/README.md#standalone-mods).
+The desktop launcher's **Mods** page applies to both renderers. Native loads the selected DLL and ASI files on play, after shader collection. A mod that depends on the Legacy executable may be incompatible with Native. Only enable code you trust. Standalone Native users can [choose their own mod folder](../native/README.md#standalone-mods).
 
 **Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Mods that come as one folder with a `vise.mod.json` belong in the `packages` folder beside the scripts folder. They appear under **Packages** and need a VISE version that loads them. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
 

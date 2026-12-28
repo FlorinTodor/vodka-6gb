@@ -845,8 +845,8 @@ test('the renderer is a choice under Graphics on Windows only, and its messages 
   }
   const field = launchFields.find(field => field.key === 'renderer')
   const allowed = JSON.parse(rust('../src-tauri/src/config.rs').match(/RENDERERS: &\[&str\] = &(\[[^;]+\]);/)[1])
-  assert.deepEqual(field.choices.map(([value]) => value), allowed)
-  assert.ok(groups.graphics.find(([label]) => label === 'Experimental')[1].includes('renderer'))
+  assert.deepEqual(field.choices.map(([value]) => value).sort(), allowed.sort())
+  assert.ok(groups.graphics.find(([label]) => label === 'Preset')[1].includes('renderer'))
   const { backendText } = await import('../src/backend-text.ts')
   const native = rust('../src-tauri/src/process/native.rs').match(/"(The native renderer is missing[^"]+)"/)[1]
   const backup = rust('../src-tauri/src/process/runner.rs').match(/"(Your saves could not be backed up[^"]+)"/)[1]
@@ -855,7 +855,7 @@ test('the renderer is a choice under Graphics on Windows only, and its messages 
       await setLanguage(lang)
       const place = [t('Settings'), t('Graphics'), t('Renderer')].join(' → ')
       for (const message of [backendText(native), backendText(`${backup}: The drive is full`)]) {
-        assert.ok(message.includes(place) && message.includes(t('Normal')), `${lang}: ${message}`)
+        assert.ok(message.includes(place) && message.includes(t('Legacy')), `${lang}: ${message}`)
         assert.ok(lang === 'en' || message !== native && !message.startsWith(backup), lang)
       }
     }
@@ -876,7 +876,7 @@ test('native is closed to what it does not run on, in the launcher and at the st
   try {
     for (const [lang] of LAUNCHER_LANGUAGES.filter(([id]) => id !== 'auto')) {
       await setLanguage(lang)
-      assert.ok(t(card).includes(t('Normal')) && (lang === 'en' || t(card) !== card), lang)
+      assert.ok(t(card).includes(t('Legacy')) && (lang === 'en' || t(card) !== card), lang)
     }
   } finally { await setLanguage('en') }
   assert.match(windows, /22H2/)
@@ -1080,7 +1080,7 @@ test('path tracing is an experiment that says why it cannot be turned on, and ca
   assert.equal(ask('pathTracing').disabled, false)
   assert.match(ask('pathTracing', { linux: {} }).offHint, /Linux/)
   assert.match(ask('pathTracing', { nvidia: false }).offHint, /NVIDIA RTX/)
-  assert.match(ask('pathTracing', { renderer: 'native' }).offHint, /Normal renderer/)
+  assert.match(ask('pathTracing', { renderer: 'native' }).offHint, /Legacy renderer/)
   assert.equal(ask('pathTracing', { nr: 'on' }).offHint, 'Turn off Neural Rendering first.')
   assert.equal(ask('pathTracing', { on: true, nvidia: false, renderer: 'native', nr: 'on' }).disabled, false)
   assert.equal(ask('frame_generation').disabled, false)

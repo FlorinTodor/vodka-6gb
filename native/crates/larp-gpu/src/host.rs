@@ -2137,7 +2137,7 @@ mod device_startup_tests {
             }).err().unwrap()
         };
         let message = rejected(0x8000_4005).startup_message();
-        assert!(message.contains("RX 6000") && message.contains("Normal"));
+        assert!(message.contains("RX 6000") && message.contains("Legacy"));
         assert_eq!(rejected(0x887e_0003).error.code().0 as u32, 0x887e_0003);
     }
 

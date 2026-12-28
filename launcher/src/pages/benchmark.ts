@@ -262,6 +262,7 @@ function renderOptions(disabled: boolean): string {
   return `<section class="card">
     <div class="card-head"><h2 class="card-title">${tx('Run options')}</h2></div>
     <div class="bench-body">
+      ${state.config.launch.renderer === 'native' ? `<p class="setting-desc">${tx('The benchmark measures the Legacy renderer, also when you play with Native.')}</p>` : ''}
       <div class="setting-row">
         <label class="setting-label" for="bench-track">${tx('Track')}</label>
         <div class="select-wrap">

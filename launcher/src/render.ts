@@ -331,7 +331,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'pathTracing' && !state.config.launch.pathTracing) {
     if (state.config.linux) return { disabled: true, offHint: t('Not tested on Linux yet.') }
     if (!isNvidiaGpu()) return { disabled: true, offHint: t('Path tracing needs an NVIDIA RTX card.') }
-    if (state.config.launch.renderer === 'native') return { disabled: true, offHint: t('Path tracing needs the Normal renderer.') }
+    if (state.config.launch.renderer === 'native') return { disabled: true, offHint: t('Path tracing needs the Legacy renderer.') }
     if (settingValue('neural_rendering') === 'on') return { disabled: true, offHint: t('Turn off {0} first.', t('Neural Rendering')) }
   }
   if (state.config.launch.pathTracing && (key === 'frame_generation' || key === 'neural_rendering' && settingValue(key) !== 'on')) {

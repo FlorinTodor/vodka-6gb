@@ -9,7 +9,7 @@
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // SPDX-License-Identifier: GPL-3.0-or-later
 // VODKA Continued, 2026-12-27. Report only the current standalone play log.
-// VODKA Continued, 2026-12-27. Identify the Normal renderer setting on startup failure.
+// VODKA Continued, 2026-12-27. Identify the Legacy renderer setting on startup failure.
 // VODKA Continued, 2026-12-27. Opt into the saved desktop bindings (main 8b3fad8e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 // VODKA Continued, 2026-12-27. Supervise replacements and report their actual exit status.
@@ -1336,7 +1336,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
-                "{e}\nNative launch stopped. For the default renderer, select Normal under Settings > Graphics > Renderer in the desktop launcher."
+                "{e}\nNative launch stopped. For the other renderer, select Legacy under Settings > Graphics > Renderer in the desktop launcher."
             );
             ExitCode::FAILURE
         }

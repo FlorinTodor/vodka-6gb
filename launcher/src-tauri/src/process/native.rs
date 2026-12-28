@@ -67,7 +67,7 @@ pub(super) const ANY_RADEON: &str = "LARP_NATIVE_RADEON";
 /// The renderer itself checks the card before it prepares anything.
 pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static str> {
     if matches!(arch, "rdna2" | "rdna3") && !any_radeon {
-        return Some("Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.");
+        return Some("Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Legacy.");
     }
     let build: u32 = os.split("10.0.").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
     (build < 19045).then_some("Native needs Windows 10 22H2 or newer.")
@@ -75,7 +75,7 @@ pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static
 
 /// Fetches the native renderer if an update by an older launcher left it out.
 pub(super) fn ensure_there(root: &Path, can_fetch: bool, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
-    const MISSING: &str = "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.";
+    const MISSING: &str = "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Legacy under Settings → Graphics → Renderer.";
     let folder = root.join(FOLDER);
     let complete = || crate::updater::native_binaries().all(|name| folder.join(name).is_file());
     if !complete() {

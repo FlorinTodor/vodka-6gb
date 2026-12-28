@@ -261,7 +261,7 @@ impl Runner {
         #[cfg(windows)]
         if kind == Kind::Play && hosted::chosen(&config, kind) {
             crate::save_import::before_native(&config.paths.data_dir)
-                .context("Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Normal under Settings → Graphics → Renderer.")?;
+                .context("Your saves could not be backed up, so the native renderer was not started. Free up space on their drive or choose Legacy under Settings → Graphics → Renderer.")?;
         }
         let overrides = if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);

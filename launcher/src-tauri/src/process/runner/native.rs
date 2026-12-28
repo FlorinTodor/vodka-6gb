@@ -405,7 +405,7 @@ mod tests {
                 "prepare",
             ),
             (
-                "Cannot query graphics settings. \nNative cannot start on Radeon RX 6000 cards yet. Use the Normal renderer.",
+                "Cannot query graphics settings. \nNative cannot start on Radeon RX 6000 cards yet. Use the Legacy renderer.",
                 "rx6000",
             ),
             (

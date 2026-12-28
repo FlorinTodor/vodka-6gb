@@ -97,12 +97,12 @@ export const launchFields: LaunchFieldMeta[] = [
     label: 'Renderer',
     description: 'Native draws straight from the game’s own data, which can give more FPS. It works best on Windows 11 with Resizable BAR. Path tracing does not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.',
     control: 'segmented',
-    choices: [['normal', 'Normal'], ['native', 'Native']],
+    choices: [['native', 'Native'], ['normal', 'Legacy']],
   },
   {
     key: 'pathTracing',
     label: 'Path tracing',
-    description: 'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Normal renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
+    description: 'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Legacy renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
     control: 'toggle',
   },
   {
@@ -1215,7 +1215,7 @@ export function outputSize(profile: string, resolution: string, display?: Displa
 export function nativeBlocked(hw?: { arch: string; os: string } | null, customEnv = ''): string {
   // LARP_NATIVE_RADEON=1 lets testers in.
   if (/^rdna[23]$/.test(hw?.arch ?? '') && !/(^|[;\s])LARP_NATIVE_RADEON=1($|[;\s])/.test(customEnv)) {
-    return 'Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Normal.'
+    return 'Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Legacy.'
   }
   const build = Number(/\b10\.0\.(\d+)/.exec(hw?.os ?? '')?.[1])
   return build && build < 19045 ? 'Native needs Windows 10 22H2 or newer.' : ''

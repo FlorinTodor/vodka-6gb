@@ -73,7 +73,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   reflex: {
     label: 'NVIDIA Reflex',
     description:
-      'Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Normal renderer and off with Native, where off runs smoother.',
+      'Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power. Auto is on with the Legacy renderer and off with Native, where off runs smoother.',
     impact: { Latency: 3 },
   },
   frame_warp: {
@@ -215,7 +215,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   pathTracing: {
     label: 'Path tracing',
     description:
-      'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Normal renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
+      'Traces sunlight, lamps, reflections and bounced light with rays. Very heavy: expect a large FPS drop. Needs an NVIDIA RTX card and the Legacy renderer. DLSS and Ray Reconstruction are switched on for it, frame generation off. In the game, F1 opens its menu and F3 switches it on and off.',
   },
   resizableBar: {
     label: 'Resizable BAR',

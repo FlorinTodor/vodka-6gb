@@ -127,7 +127,7 @@ const NVIDIA_SITES: [u64; 11] = [
 const NVIDIA_CAUSE: &str = "The game crashed inside the NVIDIA driver. This address matches a known fault in the background shader compiler of the 621 drivers.";
 const NVIDIA_STEPS: &[&str] = &["Install NVIDIA driver 617.42. In our reports, this crash is much rarer with it.", "Choose 2x or turn off frame generation. In our reports, this crash is more common with 3x and 4x."];
 /// For a run of the native renderer.
-pub(super) const NATIVE_STEP: &str = "The native renderer is experimental. Choose Normal under Settings → Graphics → Renderer.";
+pub(super) const NATIVE_STEP: &str = "The native renderer is experimental. Choose Legacy under Settings → Graphics → Renderer.";
 
 // A wait stopped by host::cardwait exits with DEVICE_REMOVED even when
 // the driver reported no removal. Read only the operation, before DRED

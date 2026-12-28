@@ -50,8 +50,8 @@ Each line says where the change comes from. **This fork** marks our own work. A 
 
 - **Multiplayer with FasterMP**, an optional download on the **Mods** page. It is a mod by other authors.
 - **Mouse cursor on the weapon wheel**, as on the map and the menus. Idea from PengVIn by `@joshdude`.
-- **Native renderer**, still experimental and off by default: HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; the normal renderer had 37 with Reflex on. It needs about 0.4 GB more video memory. It also runs on Radeon RX 9000 and on Windows 10 22H2, tried by a few players.
-- **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the normal renderer. By `@noasden`.
+- **Native is the new default renderer** in this beta, and **Normal** is now called **Legacy**. New installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work in Native now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; Legacy had 37 with Reflex on. Native needs about 0.4 GB more video memory, so Legacy can be better with 8 GB.
+- **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the Legacy renderer. By `@noasden`.
 - **The game starts again** if the launcher still remembers the shader folder of a deleted installation.
 - **New players start on Series X** with the Quality preset. The other presets now say what they remove.
 - **PortWatch test**, a preset for reports to PortWatch, and **shorter logs** without your user name.

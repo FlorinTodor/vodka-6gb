@@ -486,6 +486,8 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                             && !matches!(key, "anti_lag" | "frame_generator") {
                             row.about = if key == "upscaler_sharpener" {
                                 "RCAS, CAS and NIS work with DLSS, FSR and XeSS. Set Sharpness to Off to disable the filter."
+                            } else if key == "taa" {
+                                "Smooths jagged edges. 0 turns TAA off. By default, DLSS, FSR and XeSS temporarily keep TAA on for jitter without changing your saved 0."
                             } else if key == "frame_warp" {
                                 "Experimental. Shifts each frame to your latest aim. Needs an RTX GPU. Works with upscaling off, too. Use DLSS frame generation or turn frame generation off."
                             } else {

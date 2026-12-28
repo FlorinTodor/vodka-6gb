@@ -788,6 +788,24 @@ mod tests {
     }
 
     #[test]
+    fn taa_help_explains_why_the_saved_zero_can_still_use_jitter() {
+        let mut menu = Menu::new(arrange(vec![option("taa", Some(0))], controller::leaf(false).items, None, false));
+        let tab = menu.leaves.len() - 1;
+        menu.leaf = tab;
+        menu.places[tab] = menu.leaves[tab].items.iter().position(|r| r.key == "taa").unwrap();
+        let panel = menu.build(None);
+        let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+        assert_eq!(row.label, "Temporal anti-aliasing");
+        assert!(panel.info.about.contains("DLSS, FSR and XeSS"));
+        assert!(panel.info.about.contains("jitter without changing your saved 0"));
+        assert!(matches!(&row.control, Control::Stepper { value, .. } if value == "0"));
+        for size in [[1280, 720], [1920, 1080], [5120, 1440]] {
+            let panel = menu.draw(size, settings::Appearance::default(), &Theme::parse(""), None).unwrap();
+            assert!(panel.texels.iter().any(|&p| p >> 24 != 0));
+        }
+    }
+
+    #[test]
     fn graphics_warp_switch_controls_the_six_advanced_reach_choices() {
         for pick in [None, Some(0), Some(1)] {
             let options = vec![option("frame_warp", pick), option("frame_warp_reach", None)];

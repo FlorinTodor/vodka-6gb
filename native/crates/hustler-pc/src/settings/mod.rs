@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
@@ -112,6 +113,20 @@ impl Opt {
     /// What of it goes into the engine's settings, on a screen that shows `refresh` pictures a second.
     fn given(&self, refresh: Option<u32>) -> Option<f64> {
         if self.by_screen() { Some(auto_frame_rate(refresh).into()) } else { self.value().or_else(|| self.default_limit()) }
+    }
+
+    /// Override only the title's block, never the saved TAA choice. A live
+    /// block may still contain our zero from the previous TAAU frame.
+    fn block_value(&self, refresh: Option<u32>, protect: bool) -> Option<f64> {
+        let value = self.given(refresh);
+        if protect && self.def.key == "taa" && value == Some(0.0) {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| tracing::warn!(
+                "settings: ignoring taa = 0 to preserve temporal upscaler jitter (LARP_ALLOW_TAA_OFF=1 to override)"
+            ));
+            return Some(self.own.filter(|&v| v > 0.0).unwrap_or(1.0));
+        }
+        value
     }
 
     /// A value as the file would have it.
@@ -1032,8 +1047,24 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     if def.target.in_block() && !matches!(def.when, When::Start(_)) {
         s.changed.push(def.key);
         CHANGED.store(true, Release);
+    } else if def.target == Target::Upscaler && s.output.is_some() {
+        upscaler_changed();
     }
     Ok((s.path.clone(), def))
+}
+
+// Called after an F10 commit or a renderer fallback. Leave all block
+// reads and writes to the title's settings thread.
+pub(crate) fn upscaler_changed() {
+    CHANGED.store(true, Release);
+}
+
+fn protect_jitter() -> bool {
+    jitter_required(dlss::needs_jitter(), std::env::var("LARP_ALLOW_TAA_OFF").ok().as_deref())
+}
+
+fn jitter_required(external: bool, allow_off: Option<&str>) -> bool {
+    external && !allow_off.is_some_and(|v| v.trim() == "1")
 }
 
 /// F7 toggles the saved mode. A player on foot with Vehicles selected
@@ -1159,12 +1190,12 @@ fn at_distance(key: &str, own: f64, scale: f64) -> Option<f64> {
 /// `block` is a block of the engine's settings, and nobody else is at it.
 unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     // SAFETY: same engine-owned block as the caller.
-    unsafe { applying_with_refresh(s, block, &hdr_refresh::STARTUP) }
+    unsafe { applying_with_refresh(s, block, &hdr_refresh::STARTUP, protect_jitter()) }
 }
 
 /// # Safety
 /// Same preconditions as `applying`.
-unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refresh::Refresh) -> Option<String> {
+unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refresh::Refresh, protect: bool) -> Option<String> {
     let first = s.output.is_none();
     let refresh = crate::system::window::refresh();
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
@@ -1177,7 +1208,7 @@ unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refre
                 startup.applying(was, s.changed.contains(&hdr_refresh::KEY))
             } else { (was, None) };
             let own = *o.own.get_or_insert(was);
-            let now = o.given(refresh).or_else(|| at_distance(o.def.key, own, scale?));
+            let now = o.block_value(refresh, protect).or_else(|| at_distance(o.def.key, own, scale?));
             let now = step.or(now);
             if let Some(v) = now {
                 block.takes(o.def.target, v);
@@ -1269,6 +1300,13 @@ const BY_DISTANCE: [&str; 3] = ["lod_scale", "grass_lod", "small_cull_threshold"
 /// # Safety
 /// As for [`applying`].
 unsafe fn changing(s: &mut State, block: Block) -> String {
+    // SAFETY: the same private copy.
+    unsafe { changing_with_jitter(s, block, protect_jitter()) }
+}
+
+/// # Safety
+/// As for [`changing`].
+unsafe fn changing_with_jitter(s: &mut State, block: Block, protect: bool) -> String {
     let changed = std::mem::take(&mut s.changed);
     let farther = changed.contains(&"draw_scale");
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
@@ -1276,8 +1314,14 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
     let mut given = Vec::new();
     for o in &s.opts {
         let key = o.def.key;
-        let Some(own) = o.own.filter(|_| changed.contains(&key) || (farther && BY_DISTANCE.contains(&key))) else { continue };
-        let v = o.given(refresh).or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
+        // The renderer can change without an edit to the title's own settings.
+        // Honour pending edits first and avoid resubmitting an unchanged block.
+        let edited = changed.contains(&key) || (farther && BY_DISTANCE.contains(&key));
+        if !edited && !(key == "taa" && o.value() == Some(0.0)) { continue; }
+        let Some(own) = o.own else { continue };
+        let v = o.block_value(refresh, protect).or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
+        // SAFETY: same private copy and field table as the write below.
+        if !edited && unsafe { block.has(o.def.target) } == Some(v) { continue; }
         // SAFETY: by contract.
         unsafe { block.takes(o.def.target, v) };
         given.push(format!("{key} = {}", o.text(v)));
@@ -1346,7 +1390,9 @@ unsafe fn hand_over(manager: usize, m: &SettingsManager, hdr_due: bool) {
     let (given, stepped) = {
         let mut guard = state();
         let Some(s) = guard.as_mut() else { return };
-        CHANGED.store(false, Relaxed);
+        // Acquire a fallback signalled by the renderer even if this handover
+        // was already due for another setting.
+        CHANGED.swap(false, Acquire);
         // SAFETY: as many bytes on both sides; the copy is ours alone.
         unsafe {
             std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE);
@@ -2445,6 +2491,66 @@ mod tests {
     }
 
     #[test]
+    fn taa_off_survives_boot_switches_and_failure_without_rewriting_the_file() {
+        for title in [0, 1, 2] {
+            let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+            let block = Block(storage.as_mut_ptr().cast());
+            let file = file::File::parse("taa = 0\n");
+            let mut s = State { last_view: None, path: PathBuf::new(), unread: None,
+                opts: options(Path::new("settings.ini"), &file), output: None, changed: Vec::new(),
+                buttons: Default::default() };
+            s.opts.retain(|o| o.def.key == "taa");
+            let target = s.opts[0].def.target;
+            let saved = s.opts[0].pick;
+            let positive = f64::from(title.max(1));
+            // SAFETY: this aligned settings block belongs to the test.
+            unsafe {
+                block.takes(target, f64::from(title));
+                applying_with_refresh(&mut s, block, &hdr_refresh::STARTUP, true);
+                assert_eq!(block.has(target), Some(positive));
+                for (external, expected) in [(false, 0.0), (true, positive), (false, 0.0)] {
+                    assert!(changing_with_jitter(&mut s, block, external).contains("taa"));
+                    assert_eq!(block.has(target), Some(expected));
+                    assert!(changing_with_jitter(&mut s, block, external).is_empty());
+                    assert_eq!(s.opts[0].pick, saved);
+                    assert_eq!(s.opts[0].value(), Some(0.0));
+                    assert_eq!(s.opts[0].own, Some(f64::from(title)));
+                }
+            }
+            assert_eq!(file.text(), "taa = 0\n");
+        }
+    }
+
+    #[test]
+    fn taa_switches_preserve_pending_edits_defaults_and_explicit_opt_out() {
+        assert!(!jitter_required(false, None));
+        assert!(jitter_required(true, None));
+        for text in ["", "0", "true", "01"] {
+            assert!(jitter_required(true, Some(text)));
+        }
+        let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = Block(storage.as_mut_ptr().cast());
+        let mut s = State { last_view: None, path: PathBuf::new(), unread: None,
+            opts: opts("taa = 0\n"), output: None, changed: Vec::new(), buttons: Default::default() };
+        let target = setting("taa").target;
+        // SAFETY: this aligned settings block belongs to the test.
+        unsafe {
+            block.takes(target, 2.0);
+            applying_with_refresh(&mut s, block, &hdr_refresh::STARTUP, false);
+            assert_eq!(block.has(target), Some(0.0));
+            for (pick, protect, expected) in [("1", true, 1.0), ("default", true, 2.0),
+                ("0", true, 2.0), ("0", jitter_required(true, Some(" 1 ")), 0.0), ("2", false, 2.0)] {
+                let taa = opt(&mut s.opts, "taa");
+                taa.pick = choice(taa.def, pick).unwrap();
+                s.changed.push("taa");
+                assert!(changing_with_jitter(&mut s, block, protect).contains("taa"));
+                assert!(s.changed.is_empty());
+                assert_eq!(block.has(target), Some(expected));
+            }
+        }
+    }
+
+    #[test]
     fn frame_limit_reaches_the_title_and_resets_to_the_profile() {
         let mut storage = vec![0u128; BLOCK_SIZE.div_ceil(16)];
         let block = Block(storage.as_mut_ptr().cast());
@@ -2694,14 +2800,14 @@ right_stick_curve = default";
         // SAFETY: an aligned private copy of the title settings block.
         unsafe {
             block.put(0x488, Kind::U32, 50.0);
-            applying_with_refresh(&mut s, block, &step);
+            applying_with_refresh(&mut s, block, &step, false);
             assert_eq!(block.get(0x488, Kind::U32), 100.0);
             assert!(calibration_step(&s, block, &step));
             assert_eq!(block.get(0x488, Kind::U32), 99.0);
-            applying_with_refresh(&mut s, block, &step);
+            applying_with_refresh(&mut s, block, &step, false);
             assert_eq!(block.get(0x488, Kind::U32), 99.0);
             assert!(calibration_step(&s, block, &step));
-            applying_with_refresh(&mut s, block, &step);
+            applying_with_refresh(&mut s, block, &step, false);
             assert_eq!(block.get(0x488, Kind::U32), 100.0);
             assert_eq!(opt(&mut s.opts, key).own, Some(50.0));
             assert_eq!(opt(&mut s.opts, key).pick, None);
@@ -2712,7 +2818,7 @@ right_stick_curve = default";
             assert!(calibration_step(&s, block, &step));
             opt(&mut s.opts, key).pick = named(key, "25").unwrap();
             s.changed.push(key);
-            applying_with_refresh(&mut s, block, &step);
+            applying_with_refresh(&mut s, block, &step, false);
             assert_eq!(block.get(0x488, Kind::U32), 25.0);
             assert!(!step.due(|| true));
             changing(&mut s, block);

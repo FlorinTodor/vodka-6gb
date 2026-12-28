@@ -712,6 +712,13 @@ An unavailable explicit choice falls back to the game's own upscaler, as do `off
 requests full resolution. DLSS uses the exact output rectangle for DLAA. Other providers use the renderer's grid.
 Changing backend or size resets temporal history.
 
+As in Normal (larp-more-better b72e757d06 via skuzadev 8c0a147c), an explicit `taa = 0` stays saved.
+DLSS, FSR and XeSS need jitter, so Native temporarily uses the title's original positive TAA level or 1.
+Switching back to the game's upscaler restores 0 after the size reset, including fallback when a provider fails.
+A direct `larp.exe` run or a hosted launch (`--hosted`) can receive `LARP_ALLOW_TAA_OFF=1` to allow 0
+even with an external upscaler. This can affect temporal image quality. The standalone helper and the separate
+**Play native** button clear this variable before starting the renderer, so jitter protection stays on there.
+
 Reset **Upscaling mode** in F10 under **Graphics > Image quality** or set `upscaler_mode = auto` in `settings.ini`.
 Native then follows an explicit desktop profile choice, if present. Otherwise it uses Performance (half size per axis)
 on Series X and Quality (two thirds) on Series S, matching skuzadev's change in 8792e784.

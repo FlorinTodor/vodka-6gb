@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
@@ -438,6 +439,12 @@ fn select(asked: u32, ready: u32) -> u32 {
     [DLSS, FSR, XESS].into_iter().find(|&id| (asked == AUTO || asked == id) && ready & (1 << id) != 0).unwrap_or(0)
 }
 
+/// Start protecting jitter on request, but keep it until the last external
+/// frame is retired. TAAU and Frame Warp capture alone need no override.
+pub(crate) fn needs_jitter() -> bool {
+    active() || select(ASKED.load(Relaxed), READY.load(Acquire)) != 0
+}
+
 fn backend(choice: u64) -> u32 { (choice >> 32) as u32 }
 
 pub(super) fn active() -> bool {
@@ -727,7 +734,12 @@ pub(crate) extern "system" fn resets() {
     let wanted = choice();
     super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
     crate::engine::reflections::reset();
-    if TAKEN.swap(wanted, AcqRel) != wanted {
+    let previous = TAKEN.swap(wanted, AcqRel);
+    if previous != wanted {
+        if matches!(backend(previous), DLSS | FSR | XESS) && backend(wanted) == 0 {
+            // This also covers automatic fallback after a provider failure.
+            crate::settings::upscaler_changed();
+        }
         GENERATION.fetch_add(1, Release);
         match used(wanted) {
             Some(scale) => tracing::info!("Upscaler {} at {scale:.4} of the output", backend(wanted)),
@@ -1825,7 +1837,9 @@ pub(super) mod tests {
         assert_eq!(mip_bias::render_ratio(), full as f32);
         // Off, and another size meanwhile: one change, and none for the size.
         choose(Some(0.0));
+        assert!(needs_jitter());
         resets();
+        assert!(!needs_jitter());
         assert_eq!(crate::render::streamline::count(), 0);
         crate::render::streamline::generate(None);
         byte = 0;
@@ -1834,6 +1848,7 @@ pub(super) mod tests {
         assert_eq!((byte, used(taken())), (0, None));
         assert_eq!(mip_bias::render_ratio(), 0.0);
         choose(None);
+        assert!(needs_jitter());
         resets();
         assert_eq!([side(3840, scale()), side(2160, scale())], [2560, 1440]);
         // A grid-rounded width supersedes the nominal ratio at reset.
@@ -1855,6 +1870,18 @@ pub(super) mod tests {
         byte = 0;
         frame_begins();
         assert_eq!(byte, 0);
+        // Auto can fall through to another provider, then back to TAAU.
+        READY.store(1 << FSR, Release);
+        resets();
+        assert_eq!(backend(taken()), FSR);
+        assert!(needs_jitter());
+        READY.store(0, Release);
+        assert!(needs_jitter());
+        resets();
+        assert!(!needs_jitter());
+        choose(Some(f64::from(XESS)));
+        assert!(!needs_jitter());
+        choose(None);
         mip_bias::set_scale(None);
         request_at(0);
         READY.store(0, Relaxed);

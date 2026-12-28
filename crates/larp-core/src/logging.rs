@@ -428,10 +428,17 @@ fn without_user(line: &[u8]) -> Cow<'_, [u8]> {
         }
         let start = folder + length + between;
         let rest = &line[start..];
-        let end = rest.iter().position(|b| separator(b) || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'|' | b':' | b'*' | b'?' | b'\r' | b'\n'))
+        // Apostrophes are valid inside a folder name. A closing quote also
+        // delimits a multiword name when the path ends at the profile root.
+        let path = if slash >= 2 && line[slash - 1] == b':' { slash - 2 } else { slash };
+        let quote = line[..path].last().copied();
+        let end = rest.iter().position(|b| separator(b) || matches!(b, b'"' | b'<' | b'>' | b'|' | b':' | b'*' | b'?' | b'\r' | b'\n'))
             .unwrap_or(rest.len());
-        // A name can have spaces, but only a separator tells where it ends then.
-        let end = if rest.get(end).is_some_and(separator) { end } else {
+        let end = if rest.get(end).is_some_and(separator) || (quote == Some(b'"') && rest.get(end) == Some(&b'"')) {
+            end
+        } else if quote == Some(b'\'') && let Some(close) = rest[..end].iter().rposition(|&b| b == b'\'') {
+            close
+        } else {
             rest[..end].iter().position(|b| matches!(b, b' ' | b',' | b';' | b')')).unwrap_or(end)
         };
         at = start + end;
@@ -539,6 +546,32 @@ mod tests {
     use super::*;
     use crate::Scratch;
     use std::fs;
+
+    #[test]
+    fn private_folder_names_can_contain_apostrophes_and_spaces() {
+        for (line, expected) in [
+            (r"dir=Z:\Users\A'B\logs", r"dir=Z:\Users\<user>\logs"),
+            (r#"root="Z:\\Users\\Two Words" ok"#, r#"root="Z:\\Users\\<user>" ok"#),
+            (r#"root="/home/Two Words" ok"#, r#"root="/home/<user>" ok"#),
+            (r"dir='/home/A'B/files' ok", r"dir='/home/<user>/files' ok"),
+            (r"dir='/home/Two Words' ok", r"dir='/home/<user>' ok"),
+            (r"dir='/home/Public' ok", r"dir='/home/Public' ok"),
+            (r"Z:\Users\Public's\logs", r"Z:\Users\<user>\logs"),
+            (r"Z:\Users\token missing", r"Z:\Users\<user> missing"),
+        ] {
+            assert_eq!(without_user(line.as_bytes()).as_ref(), expected.as_bytes());
+        }
+        let dir = Scratch::new("log-profile");
+        let path = dir.0.join("last-run.log");
+        let sub = subscriber(EnvFilter::new("info"), Some(&path));
+        tracing::subscriber::with_default(sub, || {
+            tracing::info!(folder = r"Z:\Users\Two Words", "read");
+            tracing::error!(folder = %r"Z:\Users\A'B\logs", "read");
+        });
+        let log = fs::read_to_string(path).unwrap();
+        assert_eq!(log.matches("<user>").count(), 2);
+        assert!(!log.contains("Words") && !log.contains("'B"));
+    }
 
     #[test]
     fn the_file_keeps_the_folders_of_a_path_and_not_the_users_name() {

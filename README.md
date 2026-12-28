@@ -17,7 +17,7 @@
 >
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
 
-The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 217 that the community made for this fork.
+The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4 Beta 3**, a test version. The latest finished version is 1.1.3. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 218 that the community made for this fork.
 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
@@ -46,8 +46,9 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
 
-### New in 1.1.4
+### New in 1.1.4 (Beta 1 to 3)
 
+- **Multiplayer with FasterMP**, an optional download on the **Mods** page. It is a mod by other authors.
 - **Mouse cursor on the weapon wheel**, as on the map and the menus. Idea from PengVIn by `@joshdude`.
 - **Native renderer**, still experimental and off by default: HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; the normal renderer had 37 with Reflex on. It needs about 0.4 GB more video memory. It also runs on Radeon RX 9000 and on Windows 10 22H2, tried by a few players.
 - **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the normal renderer. By `@noasden`.
@@ -111,6 +112,7 @@ The [changelog](CHANGELOG.md) names every change and its author.
 - Links to the original's website, chat and donation page are gone. **GTA Hub** at the top right opens this project. (this fork)
 - The panels in the game match the launcher: the performance panel (**F9**), the settings (**F10**) and the messages at the top of the picture. (this fork)
 - **Settings → Game → Quit Game in the pause menu** adds that entry to the game's own menu. It is off by default. When you turn it on, the launcher asks and then downloads two add-ons by other authors from their own pages: [NativeQuit](https://github.com/0xAuro/NativeQuit) 0.4.4 by 0xAuro and the mod loader [VISE](https://github.com/letilav0/VISE) 0.9.10 by letilav0. They are not part of this package. VISE is set up so that frame generation keeps working. Windows only. (this fork)
+- **Mods → Multiplayer (FasterMP)** adds [FasterMP](https://git.gtahub.st/FasterMP/FasterMP) (GPL-3.0). It is off by default. When you turn it on, the launcher asks and then downloads its two files from [fastermp.app](https://fastermp.app). It installs them only if FasterMP's authors signed them. Press **F8** in the game to choose a server. Servers see your internet address, as in any online game. FasterMP's usage counts stay off in games you start from this launcher. For help with servers or the mod itself, ask its authors.
 - **System → Benchmark** works again. It uses the official release of [VIrage](https://github.com/VIrage-bench/VIrage), because the copy that the original offered is gone. (this fork)
 
 ### Video memory and PC memory
@@ -286,7 +288,7 @@ You need a working VODKA folder. If you have none, follow the [quick start in th
 2. Copy your VODKA folder, your saves and your launcher settings to a safe place. **Settings → Launcher → Folders** shows where your saves are. The launcher settings are in `launcher-config.json`, in `%APPDATA%\app.skuza.vodka` or beside the launcher.
 3. Download `vodka-continued-win64.zip` and `SHA256SUMS.txt` from the [releases page](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases). Compare the checksum with `Get-FileHash -Algorithm SHA256 .\vodka-continued-win64.zip`.
 4. Extract the ZIP over your VODKA folder and replace the files. Your runtimes and mods stay in place.
-5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.4**.
+5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.4-beta.3**.
 6. Delete `vodka.exe` and `vodka-launcher.exe` if they are still in the folder. They are the old programs under their old names. Point your own shortcuts, and anything that watches for `vodka.exe`, to the new names. If you raised the driver's shader heap or chose the graphics card for `vodka.exe`, **System → Health** offers it again for the new name.
 
 **Coming from the original or from an earlier version of this fork, install this one by hand once.** The project's address has changed, and the older launchers only look at the old one. They do not show this update.

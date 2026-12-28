@@ -1,11 +1,13 @@
 # Changelog
 
-## 1.1.4 - The native renderer grows up, and a cursor on the weapon wheel
+## 1.1.4 Beta 3 - Multiplayer with FasterMP, and a cursor on the weapon wheel
 
-This is the finished 1.1.4. It includes everything from its two betas below. Native stays an option for now, and **Normal** stays the default.
+This beta includes everything from the two betas below. Native stays an option for now, and **Normal** stays the default.
 
 **NVIDIA with DLSS frame generation:** please use driver **617.42**. In our reports of the last day, 29 % of the crashes with 621.47 were one fault inside that driver, and none with 617.42. The change against it in Beta 1 did not help.
 
+- **Multiplayer with FasterMP:** turn it on under **Mods → Multiplayer (FasterMP)**. The launcher asks, downloads it from its authors' site and installs it only if they signed it. It is off by default and not part of our download. FasterMP is made by [its own team](https://git.gtahub.st/FasterMP/FasterMP), so please report problems with servers there. Its usage counts stay off in games you start from our launcher.
+- **Normal renderer, ray tracing on NVIDIA with less video memory:** the corners of triangles are read from the graphics driver's own structures instead of a copy. A short test at the start decides whether your card can do it; if not, all stays as it was. `LARP_RT_NVAPI_NATIVE=0` turns it off. By **Sinkleberg** ([#737](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/737)), from **vcrr** by **sh4rron**.
 - **Mouse cursor on the weapon wheel:** hold Tab and point at a weapon. The arrow now shows there, as it already did on the menus, and the box you point at is picked. With a controller in hand it stays hidden until you move the mouse. In both renderers. The idea and the measured boxes are from **PengVIn** by **joshdude**.
 - **The game starts again when an old folder is gone:** if the launcher still remembered the shader folder or the MFG Unlocker file of a deleted installation, it stopped with "Select a shader replacement folder" or "Select an existing .dll file". It now uses its own files.
 - **White rooms and floors that reflect the sky:** if the chosen shader folder had no ray tracing shaders, for example a folder with source files from another launcher, the game ran with broken light and only the log said so. The game now uses its own shader folder then, and a message appears if that one is incomplete too.

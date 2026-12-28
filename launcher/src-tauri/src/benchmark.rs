@@ -1,7 +1,7 @@
 //! Run the published VIrage package and keep its results in the launcher folder.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -86,6 +86,8 @@ const SNAPSHOT: &[&str] = &[
 pub struct Control {
     pub active: AtomicBool,
     cancel: Mutex<CancellationToken>,
+    /// Folder name of the run VIrage started last.
+    run: Mutex<Option<OsString>>,
 }
 
 impl Control {
@@ -100,6 +102,17 @@ impl Control {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cancel();
+    }
+
+    #[cfg(any(windows, test))]
+    fn start_run(&self, dir: &Path) {
+        *self.run.lock().unwrap_or_else(|e| e.into_inner()) =
+            dir.file_name().map(OsStr::to_owned);
+    }
+
+    fn is_flying(&self, dir: &Path) -> bool {
+        self.active.load(Ordering::Acquire)
+            && self.run.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == dir.file_name()
     }
 }
 
@@ -355,13 +368,14 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
             let mut meta: Metadata = read_json(&path.join("vodka.json"))?;
             // VIrage replaces run.json while it flies, and Windows refuses that while the file is
             // open here: the run would end with "Access is denied". Its results wait for its end.
-            let running = active && meta.status == "running";
+            let running = meta.status == "running" && control.is_flying(&path);
             let saved = if running {
                 None
             } else {
                 report::<Report>(&path)
             };
-            if !active && meta.status == "running" {
+            // Any other run still marked as running was cut short.
+            if !running && meta.status == "running" {
                 meta.status = "interrupted".to_owned();
             }
             let id = path.file_name()?.to_str()?.to_owned();
@@ -734,10 +748,12 @@ fn supervise(mut command: Command, cancel: &CancellationToken) -> Result<()> {
 #[cfg(windows)]
 fn execute_run(
     runner: Command,
+    control: &Control,
     cancel: &CancellationToken,
     dir: &Path,
     meta: &mut Metadata,
 ) -> Result<()> {
+    control.start_run(dir);
     write_metadata(dir, meta)?;
     let result = supervise(runner, cancel);
     // Preflight failures can have a reason without complete track or pass data.
@@ -791,6 +807,7 @@ pub fn run(
     base: &Path,
     config: &Config,
     request: &Request,
+    control: &Control,
     cancel: &CancellationToken,
 ) -> Result<()> {
     ensure!(
@@ -905,7 +922,7 @@ pub fn run(
                 virage: VERSION.to_owned(),
                 adapter: adapter.clone(),
             };
-            execute_run(runner, cancel, &dir, &mut meta)?;
+            execute_run(runner, control, cancel, &dir, &mut meta)?;
             if meta.warmup {
                 warmed = meta.status == "complete";
             }
@@ -915,7 +932,7 @@ pub fn run(
 }
 
 #[cfg(not(windows))]
-pub fn run(_: &Path, _: &Config, _: &Request, _: &CancellationToken) -> Result<()> {
+pub fn run(_: &Path, _: &Config, _: &Request, _: &Control, _: &CancellationToken) -> Result<()> {
     anyhow::bail!("VIrage requires Windows");
 }
 
@@ -1076,7 +1093,7 @@ mod tests {
                 };
                 let mut runner = Command::new("cmd.exe");
                 runner.args(["/C", "exit", "1"]);
-                execute_run(runner, &control.reset(), &dir, &mut meta)?;
+                execute_run(runner, &control, &control.reset(), &dir, &mut meta)?;
             }
             Ok(())
         })();
@@ -1101,7 +1118,7 @@ mod tests {
     fn results_of_a_running_benchmark_are_not_read_until_it_ends() {
         let base = tempfile::tempdir().unwrap();
         let control = Control::default();
-        for (id, status) in [("run-1", "complete"), ("run-2", "running")] {
+        for (id, status) in [("run-0", "running"), ("run-1", "complete"), ("run-2", "running")] {
             let dir = base.path().join("benchmarks").join(id);
             fs::create_dir_all(dir.join("result")).unwrap();
             let meta = Metadata {
@@ -1127,6 +1144,7 @@ mod tests {
             )
             .unwrap();
         }
+        control.start_run(&base.path().join("benchmarks/run-2"));
         let passes = |active: bool| -> Vec<_> {
             control.active.store(active, Ordering::Release);
             overview(base.path(), &control, base.path())
@@ -1136,14 +1154,23 @@ mod tests {
                 .collect()
         };
         let run = |id: &str, status: &str, passes| (id.to_owned(), status.to_owned(), passes);
-        // Finished runs keep their results on the page while another one flies.
+        // Finished runs, and one cut short in an earlier batch, keep their results on the page
+        // while another one flies.
         assert_eq!(
             passes(true),
-            [run("run-2", "running", 0), run("run-1", "complete", 1)]
+            [
+                run("run-2", "running", 0),
+                run("run-1", "complete", 1),
+                run("run-0", "interrupted", 1)
+            ]
         );
         assert_eq!(
             passes(false),
-            [run("run-2", "interrupted", 1), run("run-1", "complete", 1)]
+            [
+                run("run-2", "interrupted", 1),
+                run("run-1", "complete", 1),
+                run("run-0", "interrupted", 1)
+            ]
         );
     }
 
@@ -1196,7 +1223,7 @@ mod tests {
                     virage: VERSION.into(),
                     adapter: None,
                 };
-                execute_run(runner, &control.reset(), &dir, &mut meta)?;
+                execute_run(runner, &control, &control.reset(), &dir, &mut meta)?;
             }
             Ok(())
         })();
@@ -1331,7 +1358,7 @@ mod tests {
         };
         let mut runner = Command::new("cmd.exe");
         runner.args(["/C", "exit", "1"]);
-        execute_run(runner, &cancel, dir.path(), &mut meta).unwrap();
+        execute_run(runner, &Control::default(), &cancel, dir.path(), &mut meta).unwrap();
         let saved: Metadata = read_json(&dir.path().join("vodka.json")).unwrap();
         assert_eq!(saved.status, "cancelled");
         assert!(saved.message.is_none());

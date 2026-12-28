@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
@@ -19,7 +20,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -214,6 +215,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         image_quality: IMAGE_QUALITY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         neural: NEURAL.map(|(key, unit)| {
             let Some(value) = values.get(key) else { return UNSET };
@@ -415,6 +417,31 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn latency_passes_explicit_desktop_values_and_leaves_default_choices_unset() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let empty = [UNSET; LATENCY.len()];
+        assert_eq!(profile_defaults(dir).latency, empty);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (text, expected) in [
+            ("reflex = off", [0, UNSET]),
+            ("reflex = on", [1, UNSET]),
+            ("reflex = boost", [2, UNSET]),
+            ("anti_lag = off", [UNSET, 0]),
+            ("anti_lag = on", [UNSET, 1]),
+            ("reflex = boost\nreflex = off\nanti_lag = off", [0, 0]),
+            ("reflex = 2\nanti_lag = 1", [2, 1]),
+            ("reflex = on\nreflex = default\nanti_lag = invalid", empty),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(profile_defaults(dir).latency, expected, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     #[test]

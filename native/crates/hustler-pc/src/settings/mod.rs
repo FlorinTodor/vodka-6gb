@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Separate saved and fixed settings as in Normal's startup report (ce75e9b6).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
@@ -64,7 +65,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -597,6 +598,7 @@ pub fn load(path: PathBuf) {
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
         neural_defaults(&mut opts, keys.neural());
         scaled_defaults(&mut opts, IMAGE_QUALITY, keys.image_quality());
+        scaled_defaults(&mut opts, LATENCY, keys.latency());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -1670,6 +1672,43 @@ mod tests {
             let rows = shown_for(&all);
             let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
             assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
+        }
+    }
+
+    #[test]
+    fn latency_keeps_explicit_off_and_follows_the_profile_after_reset() {
+        let mut all = opts("");
+        let mut count = 0;
+        for (index, (key, unit)) in LATENCY.into_iter().enumerate() {
+            let def = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let mut defaults = [UNSET; LATENCY.len()];
+            for choice in def.choices {
+                defaults[index] = (choice.value * f64::from(unit)).round() as u8;
+                scaled_defaults(&mut all, LATENCY, defaults);
+                let o = opt(&mut all, key);
+                o.env = None;
+                assert_eq!(o.usual(), choice.text, "{key}");
+                assert_eq!(o.value(), Some(choice.value), "{key}");
+                let other = (o.profile.unwrap() + 1) % o.def.choices.len();
+                let overridden = o.def.choices[other].value;
+                o.pick = Some(other);
+                assert_eq!(o.value(), Some(overridden));
+                o.env = Some(choice.value);
+                assert_eq!(o.value(), o.env);
+                o.env = None;
+                o.pick = None;
+                assert_eq!(o.value(), Some(choice.value));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 5);
+        for missing in [UNSET, 222] {
+            scaled_defaults(&mut all, LATENCY, [missing; LATENCY.len()]);
+            for (key, _) in LATENCY {
+                let o = opt(&mut all, key);
+                assert_eq!(o.value(), None);
+                assert_eq!(o.usual(), o.def.target.layer_default().unwrap());
+            }
         }
     }
 

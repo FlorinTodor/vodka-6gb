@@ -72,7 +72,8 @@ for. `upscaler`, `upscaler_mode`, `frame_generation` and `frame_generator` depen
 (see [PC_RENDER.md](PC_RENDER.md#frame-generation)). `reflex` needs Streamline. HDR10 needs a compatible display with Windows HDR enabled.
 
 In **F10 > Graphics > Smoothness and response**, you can save NVIDIA Reflex (Off, On or Boost) and AMD Anti-Lag 2
-(Off or On) even when the current GPU cannot run them. Reset restores On for Reflex and Off for Anti-Lag 2.
+(Off or On) even when the current GPU cannot run them. With **Play native**, Reset restores the choice from the desktop profile used at launch.
+A saved Native choice takes priority. With no saved choice, Reflex defaults to On and Anti-Lag 2 to Off.
 The notice reports missing support, pending changes and mode refusals. DLSS frame generation requires at least
 Reflex On. Native pauses Reflex while XeSS owns presentation. Anti-Lag 2 pauses during frame generation.
 Changes take effect on a frame or game tick. The environment variables `LARP_REFLEX` and `LARP_ANTI_LAG`

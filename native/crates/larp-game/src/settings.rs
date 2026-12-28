@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Expose the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Include skuzadev's 25% and 75% colour filter steps (ce38f2db).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
@@ -350,6 +351,8 @@ pub const RR_NVIDIA_DEFAULT: f64 = -1.0;
 
 const FRAME_RATES: &[Choice] = &[
     c("auto", AUTO_RATE),
+    // Only the named choice opts in. Old numeric zeroes must not remove a cap.
+    c("sync", 0.0),
     c("20", 20.0),
     c("25", 25.0),
     c("30", 30.0),
@@ -518,6 +521,9 @@ impl Setting {
         };
         self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
             let number = value.parse::<f64>().ok()?;
+            if self.key == "frame_rate" && number.abs() < 1e-4 {
+                return None;
+            }
             self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
         })
     }
@@ -831,7 +837,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the game aims for. Auto: as many as the screen shows, held just below that so a screen of variable refresh stays in its range.",
+        about: "Frames per second. Auto stays just below the screen's refresh rate. Sync uses the game's Sync interval.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply.
@@ -1327,7 +1333,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        about: "Display refreshes per frame when Frame rate limit is set to Sync. V-Sync is separate.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],

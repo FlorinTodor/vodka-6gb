@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Explain when the game uses Sync interval (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
@@ -488,6 +489,10 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                             && key != "frame_generator" {
                             row.about = if key == "upscaler_sharpener" {
                                 "RCAS, CAS and NIS work with DLSS, FSR and XeSS. Set Sharpness to Off to disable the filter."
+                            } else if key == "frame_rate" {
+                                "Defaults to 60 FPS. Auto stays just below the display's refresh rate. Sync uses Sync interval in Advanced."
+                            } else if key == "sync_interval" {
+                                "Refreshes per frame. Set Frame rate limit to Sync in Display to use this setting. V-Sync is separate."
                             } else if key == "taa" {
                                 "Smooths jagged edges. 0 turns TAA off. By default, DLSS, FSR and XeSS temporarily keep TAA on for jitter without changing your saved 0."
                             } else if key == "frame_warp" {

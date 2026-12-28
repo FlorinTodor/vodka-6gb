@@ -147,10 +147,10 @@ mod tests {
         assert_eq!(settings(&report), saved);
         report.desktop.push("hdr=off".into());
         report.fixed.push("upscaler=fsr (LARP_UPSCALER)".into());
-        report.inactive.push("sync_interval=1".into());
+        report.inactive.push("scaling_mode=1/2".into());
         let text = settings(&report);
         assert_eq!(text.split(';').next().unwrap(), saved);
-        assert_eq!(text, format!("{saved}; desktop defaults: hdr=off; fixed by the environment: upscaler=fsr (LARP_UPSCALER); inactive in Native: sync_interval=1"));
+        assert_eq!(text, format!("{saved}; desktop defaults: hdr=off; fixed by the environment: upscaler=fsr (LARP_UPSCALER); inactive in Native: scaling_mode=1/2"));
         assert_eq!(line("console", "Xbox Series S"), "console        Xbox Series S");
         // The program of these tests, as Windows' own tool for such sums has it.
         let text = program().unwrap();

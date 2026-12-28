@@ -118,8 +118,14 @@ The startup log lists saved preferences before the launcher defaults and environ
 shows inherited values only where neither the file nor the environment supplies a value. A fixed setting names its
 environment variable. The resolution line shows the resolved size and includes the request if Native
 had to choose a listed fallback. These settings are read before
-device setup. Check F10 for runtime availability. Native controls presentation and render size independently of
-the title's `sync_interval` and `scaling_mode`, which are listed separately when set.
+device setup. Check F10 for runtime availability. The title's `scaling_mode` is listed separately when set.
+
+Set **Display → Frame rate limit** to **Sync** (`frame_rate = sync`) to use **Advanced → Sync interval**
+(`sync_interval = 1` through `4`). Each game frame lasts that many display refreshes. For example, 2 on a
+120 Hz display targets 60 FPS. Native gives the game and renderer the same positive limit, rounded down
+to a whole frame per second. It assumes 60 Hz if the refresh rate is unknown. Changing display updates
+the limit. A numeric cap or Auto takes precedence
+and keeps the interval saved. Numeric zero remains invalid. **V-Sync** still controls presentation independently.
 
 `frame_rate = auto` goes by the screen the window is on, and follows it to another one or to another rate (`system/window.rs`). The engine's field
 gets the lowest of the menu's rates that is no lower than the screen's, 60 at the least: its clock moves on by one such frame at the least, so frames
@@ -130,7 +136,8 @@ use 60 FPS, matching Normal. Selecting 30 restores the original title cap. The 2
 For separate **Play native**, an explicit rate in the active desktop profile is the default for that session.
 A Native selection takes priority, and **Default** returns to the profile value or 60 FPS. Use the desktop frame rate control
 to set this value. The launcher clears inherited `LARP_FRAME_RATE` and rejects it under **Environment variables**.
-For a direct runtime launch or a manual helper launch with `--hosted`, a valid `LARP_FRAME_RATE` overrides the file.
+For a direct runtime launch or a manual helper launch with `--hosted`, `LARP_FRAME_RATE` accepts
+`auto`, `sync` or a whole number from 1 to 1000 and overrides the file.
 
 **While the game runs** the player changes them in the menu (F10, `src/panels/`). Ours change by themselves. For the engine's own, the function its
 keeper of settings is asked by once a frame, whether there is anything to do (+0x4F6C90), gets a step before it: a copy of what is current with the

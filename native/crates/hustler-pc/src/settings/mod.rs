@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
@@ -125,6 +126,10 @@ impl Opt {
         self.def.key == "frame_rate" && self.value() == Some(AUTO_RATE)
     }
 
+    fn by_interval(&self) -> bool {
+        self.def.key == "frame_rate" && self.value() == Some(0.0)
+    }
+
     /// What of it goes into the engine's settings, on a screen that shows `refresh` pictures a second.
     fn given(&self, refresh: Option<u32>) -> Option<f64> {
         if self.by_screen() { Some(auto_frame_rate(refresh).into()) } else { self.value().or_else(|| self.default_limit()) }
@@ -132,7 +137,10 @@ impl Opt {
 
     /// Override only the title's block, never the saved TAA choice. A live
     /// block may still contain our zero from the previous TAAU frame.
-    fn block_value(&self, refresh: Option<u32>, protect: bool) -> Option<f64> {
+    fn block_value(&self, refresh: Option<u32>, sync: Option<u32>, protect: bool) -> Option<f64> {
+        if self.by_interval() {
+            return sync.map(f64::from);
+        }
         let value = self.given(refresh);
         if protect && self.def.key == "taa" && value == Some(0.0) {
             static NOTE: std::sync::Once = std::sync::Once::new();
@@ -280,7 +288,8 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         // The desktop sends "default" for NVIDIA default. In the file
         // "default" resets the override, so that choice is spelled "nvidia".
         Target::RayReconstructionPreset if word == "default" => Some(larp_game::settings::RR_NVIDIA_DEFAULT),
-        Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
+        Target::Field { .. } if of.key == "frame_rate" && matches!(word.as_str(), "auto" | "sync") =>
+            choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
         // The legacy environment switch uses 1 for Full, unlike the INI.
@@ -642,6 +651,7 @@ pub fn load(path: PathBuf) {
     report.report(&path);
     raw::load(&opts);
     opts.iter().for_each(tell);
+    apply_interval(&opts, crate::system::window::refresh());
     let hdr = opts.iter().find(|o| o.def.target == Target::Hdr).and_then(Opt::value) == Some(1.0);
     hdr_refresh::STARTUP.start(hdr, std::env::var("LARP_HDR_REFRESH").ok().as_deref());
     let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
@@ -670,7 +680,7 @@ fn tell(o: &Opt) {
             }
             crate::render::frames::limit(Some(most));
         }
-        Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(o.given(None).map(|v| v.round() as u32)),
+        Target::Field { .. } if o.def.key == "frame_rate" && !o.by_interval() => crate::render::frames::limit(o.given(None).map(|v| v.round() as u32)),
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::Hdr => crate::render::hdr::enable(value == Some(1.0)),
         Target::HdrPaperWhite => crate::render::hdr::set_white(value.map(|v| v as f32)),
@@ -741,12 +751,31 @@ fn below(refresh: Option<u32>) -> u32 {
     refresh.map_or(60, |hz| hz - (hz * hz).div_ceil(3600).min(hz / 2))
 }
 
+// The title sees a fixed 60 Hz mode. Resolve Sync to the same positive
+// rate in both clocks so a faster display cannot outrun the game timer.
+fn interval_rate(opts: &[Opt], refresh: Option<u32>) -> Option<u32> {
+    if !opts.iter().any(Opt::by_interval) { return None; }
+    let interval = opts.iter().find(|o| o.def.key == "sync_interval")
+        .and_then(|o| o.value().or(o.own))
+        .filter(|n| (1.0..=4.0).contains(n))
+        .unwrap_or(1.0) as u32;
+    let hz = refresh.filter(|&n| n != 0).unwrap_or(60);
+    Some((hz / interval).max(1))
+}
+
+fn apply_interval(opts: &[Opt], refresh: Option<u32>) -> Option<u32> {
+    let rate = interval_rate(opts, refresh)?;
+    crate::render::frames::limit(Some(rate));
+    Some(rate)
+}
+
 /// The window is on a screen that shows another number of pictures a second than before.
 pub(crate) fn screen_changed() {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
-    let Some(o) = s.opts.iter().find(|o| o.by_screen()) else { return };
+    let Some(o) = s.opts.iter().find(|o| o.by_screen() || o.by_interval()) else { return };
     tell(o);
+    apply_interval(&s.opts, crate::system::window::refresh());
     // (Before its first settings the engine has none to change: those get it.)
     if s.output.is_some() {
         s.changed.push(o.def.key);
@@ -889,7 +918,7 @@ fn neural_defaults(opts: &mut [Opt], bytes: [u8; NEURAL.len()]) {
 // and environment overrides retain their usual precedence through Opt::value.
 fn frame_rate_default(opts: &mut [Opt], fps: Option<u16>) {
     if let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate") {
-        o.profile = fps.and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
+        o.profile = fps.filter(|&v| v != 0).and_then(|v| o.def.choices.iter().position(|c| c.value == f64::from(v)));
     }
 }
 
@@ -1071,8 +1100,7 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
 }
 
 fn inactive(of: &Setting) -> bool {
-    // The title's own render scale and sync interval do not control Native presentation.
-    matches!(of.key, "sync_interval" | "scaling_mode")
+    of.key == "scaling_mode"
 }
 
 /// F10 availability depends on both implementation and installed runtimes.
@@ -1142,6 +1170,9 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
+    if matches!(key, "frame_rate" | "sync_interval") {
+        apply_interval(&s.opts, crate::system::window::refresh());
+    }
     if def.target.in_block() && !matches!(def.when, When::Start(_)) {
         s.changed.push(def.key);
         CHANGED.store(true, Release);
@@ -1294,8 +1325,21 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
 /// # Safety
 /// Same preconditions as `applying`.
 unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refresh::Refresh, protect: bool) -> Option<String> {
+    // SAFETY: the same engine-owned block.
+    unsafe { apply_for_display(s, block, startup, protect, crate::system::window::refresh()) }
+}
+
+/// # Safety
+/// As for [`applying`].
+unsafe fn apply_for_display(s: &mut State, block: Block, startup: &hdr_refresh::Refresh, protect: bool, refresh: Option<u32>) -> Option<String> {
     let first = s.output.is_none();
-    let refresh = crate::system::window::refresh();
+    // The cap precedes the interval in the catalog. Read the game's
+    // original interval before resolving the cap on the first apply.
+    if first && let Some(o) = s.opts.iter_mut().find(|o| o.def.key == "sync_interval") {
+        // SAFETY: the same settings block as below.
+        o.own = unsafe { block.has(o.def.target) };
+    }
+    let sync = apply_interval(&s.opts, refresh);
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
     let mut ours = Vec::new();
     // SAFETY: by contract; the places of the fields are the table's.
@@ -1306,7 +1350,7 @@ unsafe fn applying_with_refresh(s: &mut State, block: Block, startup: &hdr_refre
                 startup.applying(was, s.changed.contains(&hdr_refresh::KEY))
             } else { (was, None) };
             let own = *o.own.get_or_insert(was);
-            let now = o.block_value(refresh, protect).or_else(|| at_distance(o.def.key, own, scale?));
+            let now = o.block_value(refresh, sync, protect).or_else(|| at_distance(o.def.key, own, scale?));
             let now = step.or(now);
             if let Some(v) = now {
                 block.takes(o.def.target, v);
@@ -1405,19 +1449,27 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
 /// # Safety
 /// As for [`changing`].
 unsafe fn changing_with_jitter(s: &mut State, block: Block, protect: bool) -> String {
+    // SAFETY: the same private copy.
+    unsafe { change_for_display(s, block, protect, crate::system::window::refresh()) }
+}
+
+/// # Safety
+/// As for [`changing`].
+unsafe fn change_for_display(s: &mut State, block: Block, protect: bool, refresh: Option<u32>) -> String {
     let changed = std::mem::take(&mut s.changed);
     let farther = changed.contains(&"draw_scale");
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
-    let refresh = crate::system::window::refresh();
+    let sync = apply_interval(&s.opts, refresh);
+    let interval_changed = sync.is_some() && changed.contains(&"sync_interval");
     let mut given = Vec::new();
     for o in &s.opts {
         let key = o.def.key;
         // The renderer can change without an edit to the title's own settings.
         // Honour pending edits first and avoid resubmitting an unchanged block.
-        let edited = changed.contains(&key) || (farther && BY_DISTANCE.contains(&key));
+        let edited = changed.contains(&key) || (interval_changed && key == "frame_rate") || (farther && BY_DISTANCE.contains(&key));
         if !edited && !(key == "taa" && o.value() == Some(0.0)) { continue; }
         let Some(own) = o.own else { continue };
-        let v = o.block_value(refresh, protect).or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
+        let v = o.block_value(refresh, sync, protect).or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
         // SAFETY: same private copy and field table as the write below.
         if !edited && unsafe { block.has(o.def.target) } == Some(v) { continue; }
         // SAFETY: by contract.
@@ -2530,6 +2582,89 @@ mod tests {
     }
 
     #[test]
+    fn sync_interval_is_opt_in_and_follows_the_screen_and_title_default() {
+        let mut all = opts("frame_rate = sync\nsync_interval = 3\nlive_vsync = half\n");
+        frame_rate_default(&mut all, Some(25));
+        let shown = shown_for(&all);
+        let row = shown.iter().find(|o| o.def.key == "sync_interval").unwrap();
+        assert_eq!(row.pick, Some(2));
+        assert!(row.fixed.is_none() && matches!(row.def.when, When::Reset));
+        assert!(opt(&mut all, "frame_rate").by_interval());
+        for (hz, rate) in [(None, 20), (Some(0), 20), (Some(120), 40), (Some(144), 48), (Some(59), 19)] {
+            assert_eq!(interval_rate(&all, hz), Some(rate));
+        }
+        assert_eq!(opt(&mut all, "live_vsync").value(), Some(2.0));
+        let interval = opt(&mut all, "sync_interval");
+        interval.pick = None;
+        interval.own = Some(4.0);
+        assert_eq!(interval_rate(&all, Some(120)), Some(30));
+        opt(&mut all, "frame_rate").env = Some(90.0);
+        assert_eq!(interval_rate(&all, Some(120)), None);
+        let cap = opt(&mut all, "frame_rate");
+        cap.env = None;
+        cap.pick = None;
+        assert_eq!(cap.given(None), Some(25.0));
+        assert_eq!(interval_rate(&all, Some(120)), None);
+        for name in ["0", "0.0", "-0", "default", "auto", "60"] {
+            let mut all = opts(&format!("frame_rate = {name}\nsync_interval = 4\n"));
+            frame_rate_default(&mut all, Some(0));
+            assert_eq!(interval_rate(&all, Some(120)), None);
+            assert!(opt(&mut all, "frame_rate").given(None).unwrap() > 0.0);
+        }
+    }
+
+    #[test]
+    fn interval_edits_and_reset_reach_the_game_without_replacing_an_explicit_cap() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let block = Block(bytes.as_mut_ptr());
+        let mut s = State { last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None,
+            opts: opts("frame_rate = 60\nsync_interval = 3\n"), output: None, changed: Vec::new() };
+        // SAFETY: the synthetic block belongs to this test.
+        unsafe {
+            block.put(0x664, Kind::U32, 2.0);
+            applying_with_refresh(&mut s, block, &hdr_refresh::Refresh::new(), false);
+            assert_eq!(block.get(0x664, Kind::U32), 3.0);
+            for (key, text, cap, interval) in [
+                ("sync_interval", "4", 60.0, 4.0), ("frame_rate", "sync", 30.0, 4.0),
+                ("sync_interval", "1", 120.0, 1.0), ("sync_interval", "3", 40.0, 3.0),
+                ("sync_interval", "default", 60.0, 2.0), ("frame_rate", "default", 60.0, 2.0),
+            ] {
+                let o = opt(&mut s.opts, key);
+                o.pick = choice(o.def, text).unwrap();
+                s.changed.push(key);
+                change_for_display(&mut s, block, false, Some(120));
+                assert_eq!((block.get(0x660, Kind::U32), block.get(0x664, Kind::U32)), (cap, interval));
+            }
+        }
+        crate::render::frames::limit(None);
+    }
+
+    #[test]
+    fn sync_uses_physical_refresh_for_the_game_clock_at_startup_and_after_a_move() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let block = Block(bytes.as_mut_ptr());
+        let mut s = State { last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None,
+            opts: opts("frame_rate = 25\n"), output: None, changed: Vec::new() };
+        let cap = opt(&mut s.opts, "frame_rate");
+        cap.env = meant(cap.def, " Sync ");
+        // SAFETY: the synthetic settings block belongs to this test.
+        unsafe {
+            block.put(0x664, Kind::U32, 2.0);
+            apply_for_display(&mut s, block, &hdr_refresh::Refresh::new(), false, Some(120));
+            assert_eq!(block.get(0x660, Kind::U32), 60.0);
+            for (hz, target) in [(144, 72.0), (60, 30.0), (120, 60.0)] {
+                s.changed.push("frame_rate");
+                change_for_display(&mut s, block, false, Some(hz));
+                assert_eq!(block.get(0x660, Kind::U32), target);
+                assert_eq!(block.get(0x664, Kind::U32), 2.0);
+            }
+        }
+        crate::render::frames::limit(None);
+    }
+
+    #[test]
     fn the_screens_own_rate_is_never_what_the_engine_gets_as_it_stands() {
         let mut all = opts("frame_rate = auto\nlod_scale = 2\n");
         let rate = opt(&mut all, "frame_rate");
@@ -2548,6 +2683,7 @@ mod tests {
     fn a_variable_may_say_it_in_its_own_words() {
         let all = [
             ("frame_rate", " Auto ", Some(AUTO_RATE)),
+            ("frame_rate", " SyNc ", Some(0.0)),
             ("frame_rate", "144", Some(144.0)),
             ("frame_rate", "0", None),
             ("frame_rate", "fast", None),
@@ -2853,13 +2989,14 @@ mod tests {
         opt(&mut all, "upscaler_sharpening").profile = Some(0);
         desktop_report(&mut report, &all);
         assert_eq!(report.total, all.len() - 1);
-        assert_eq!(report.saved.len(), 3);
+        assert_eq!(report.saved.len(), 4);
+        assert!(report.saved.iter().any(|s| s == "sync_interval=2"));
         assert!(report.saved.iter().any(|s| s == "exposure=0.00001"));
         assert!(report.saved.iter().any(|s| s == "upscaler=dlss"));
         assert!(report.saved.iter().any(|s| s == "texture_bias=-0.8125"));
         assert_eq!(report.desktop, ["frame_rate=25"]);
         assert_eq!(report.fixed, ["upscaler=fsr (LARP_UPSCALER)", "upscaler_sharpening=0.00001 (LARP_SHARPENING)"]);
-        assert_eq!(report.inactive, ["scaling_mode=1/2", "sync_interval=2"]);
+        assert_eq!(report.inactive, ["scaling_mode=1/2"]);
         assert_eq!(opt(&mut all, "upscaler").value(), Some(2.0));
     }
 
@@ -3319,7 +3456,8 @@ right_stick_curve = default";
             assert_eq!(hidden.contains(&key), !framegen::available());
         }
         assert_eq!(hidden.contains(&"reflex"), !streamline::there());
-        let nothing = ["ray_reconstruction", "sync_interval"];
+        let nothing = ["ray_reconstruction", "scaling_mode"];
+        assert!(!hidden.contains(&"sync_interval"));
         assert!(!hidden.iter().any(|key| key.starts_with("neural_rendering")));
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
         for key in ["hdr", "hdr_paper_white"] {

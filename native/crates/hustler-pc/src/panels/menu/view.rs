@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Cover the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
@@ -972,6 +973,22 @@ mod tests {
                 let Is::One { of, .. } = &reach.is else { panic!() };
                 assert_eq!(&of[1..], ["1.0°", "1.5°", "1.9°", "2.5°", "3.0°", "4.0°"]);
             }
+        }
+    }
+
+    #[test]
+    fn display_can_select_sync_and_advanced_can_change_its_interval() {
+        let rate = larp_game::settings::SETTINGS.iter().find(|d| d.key == "frame_rate").unwrap();
+        let sync = rate.choice_index("sync").unwrap();
+        let options = vec![option("frame_rate", rate.choice_index("auto")), option("sync_interval", Some(0))];
+        let mut menu = Menu::new(arrange(options, Vec::new(), None, false));
+        for (tab, key, next) in [("Display", "frame_rate", sync + 1), ("Advanced", "sync_interval", 2)] {
+            menu.leaf = menu.leaves.iter().position(|page| page.name == tab).unwrap();
+            let items = &menu.leaves[menu.leaf].items;
+            menu.places[menu.leaf] = items.iter().position(|row| row.key == key).unwrap();
+            assert!(menu.item().unwrap().about.contains("Sync"));
+            menu.act(Do::Right, Instant::now());
+            assert_eq!(menu.settle(), Some(Act::Set { key, to: next }));
         }
     }
 

@@ -103,9 +103,7 @@ test('only a confirmed, saved keyboard file can be shared with the separate nati
 test('the separate native action follows the renderer gate even after confirmation', async () => {
   for (const [arch, os, reason] of [
     ['rdna2', '10.0.26100', 'Radeon'],
-    ['rdna3', '10.0.26100', 'Radeon'],
-    ['rdna4', '10.0.26100', 'Radeon'],
-    ['ada', '10.0.22631', '24H2'],
+    ['ada', '10.0.19044', '22H2'],
   ]) {
     const s = fixture()
     s.hardware = { arch, os }

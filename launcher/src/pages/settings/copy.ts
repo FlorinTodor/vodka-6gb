@@ -21,7 +21,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   renderer: {
     label: 'Renderer',
     description:
-      'Native draws straight from the game’s own data, which can give more FPS. It needs Windows 11 24H2 and works best with Resizable BAR. HDR, Ray Reconstruction, Neural Rendering, FSR and XeSS do not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.',
+      'Native draws straight from the game’s own data, which can give more FPS. It works best on Windows 11 with Resizable BAR. Path tracing does not work with it yet, and some other settings have no effect. Your saves are backed up before it starts.',
     tag: 'Experimental',
   },
   upscaler: {

@@ -64,11 +64,11 @@ pub(super) const ANY_RADEON: &str = "LARP_NATIVE_RADEON";
 /// Why this PC cannot run it, as far as the launcher knows (`nativeBlocked` in `controls.ts` says the same).
 /// The renderer itself checks the card before it prepares anything.
 pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static str> {
-    if matches!(arch, "rdna2" | "rdna3" | "rdna4") && !any_radeon {
-        return Some("Native does not work reliably on Radeon cards yet. The graphics card can stop responding soon after the start. Choose Normal.");
+    if arch == "rdna2" && !any_radeon {
+        return Some("Native does not run on Radeon RX 6000 cards yet. Choose Normal.");
     }
     let build: u32 = os.split("10.0.").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
-    (build < 26100).then_some("Native needs Windows 11 24H2 or newer.")
+    (build < 19045).then_some("Native needs Windows 10 22H2 or newer.")
 }
 
 /// Fetches the native renderer if an update by an older launcher left it out.
@@ -231,18 +231,15 @@ mod tests {
     #[test]
     fn cards_and_windows_versions_it_does_not_run_on_are_refused() {
         let new = "Windows 11 · 10.0.26300";
-        for arch in ["turing", "ampere", "ada", "blackwell", "unknown"] {
+        for arch in ["turing", "ampere", "ada", "blackwell", "rdna3", "rdna4", "unknown"] {
             assert_eq!(refused(arch, new, false), None, "{arch}");
         }
-        for arch in ["rdna2", "rdna3", "rdna4"] {
-            assert!(refused(arch, new, false).unwrap().contains("Radeon"), "{arch}");
-            assert_eq!(refused(arch, new, true), None, "{arch}");
+        assert!(refused("rdna2", new, false).unwrap().contains("Radeon"));
+        assert_eq!(refused("rdna2", new, true), None);
+        assert!(refused("rdna2", "Windows 10 · 10.0.19044", true).unwrap().contains("22H2"));
+        for os in ["Windows 11 · 10.0.26100", "Windows 11 · 10.0.22631", "Windows 10 · 10.0.19045"] {
+            assert_eq!(refused("ada", os, false), None, "{os}");
         }
-        assert!(refused("rdna4", "Windows 11 · 10.0.22631", true).unwrap().contains("24H2"));
-        for old in ["Windows 11 · 10.0.22631", "Windows 10 · 10.0.19045"] {
-            assert!(refused("ada", old, false).unwrap().contains("24H2"), "{old}");
-        }
-        assert_eq!(refused("ada", "Windows 11 · 10.0.26100", false), None);
         assert_eq!(refused("ada", "Windows 11", false), None);
     }
 

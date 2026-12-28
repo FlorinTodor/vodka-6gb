@@ -163,9 +163,9 @@ To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use 
 
 **Settings → Graphics → Renderer** switches between **Normal** and **Native**. Native draws straight from the game's own data. In our city flight without DLSS it reached 65 instead of 60 FPS on an RTX 4070 SUPER that was told to use 8 GB, with about 0.2 GB more video memory. One PC and one route, so yours will differ.
 
-- **It needs** Windows 11 24H2 and a card with mesh shaders and DXR 1.1. If something is missing, the launcher's log says what.
+- **It needs** Windows 10 22H2 or newer and a card with mesh shaders and DXR 1.1. Radeon RX 6000 cards are not supported yet. Before Windows 11 24H2 it uses the Direct3D that comes with VODKA. If something is missing, the launcher's log says what.
 - **Resizable BAR** is used if it is on in your BIOS. Without it native keeps that data in normal memory, which is new and not measured yet. You can turn it off under **Settings → Advanced → Resizable BAR**, for both renderers.
-- **It does not have** HDR, Ray Reconstruction, Neural Rendering, FSR or XeSS yet.
+- **It does not have** path tracing yet.
 - **Mods and Ultrawide** start during play, after preparation and pipeline collection. Choose a resolution preset or select Auto and enable Ultrawide to use the shared `uw-options.ini`.
 - **The first start takes long.** Native prepares its own shaders and then opens the game once to find out which ones it needs. Go through the menu and start the story. The game closes by itself, prepares the rest and opens again. Let that window finish: with **Play now** the game can stand still for a long time.
 - **Your saves and settings are the same** in both. The launcher copies the saves before native starts, if they changed since the last copy. You find the copies under **Saves**.

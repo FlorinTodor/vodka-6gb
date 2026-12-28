@@ -77,14 +77,14 @@ struct Session {
     windows_10: bool,
 }
 
-/// Windows before 11 (build 22000).
+/// Windows before 11 24H2 (build 26100), whose own Direct3D has no enhanced barriers. The pull request that brought this tried it on Windows 10.
 #[cfg(windows)]
 fn windows_10() -> bool {
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     let mut version = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
     // SAFETY: a structure of ours with its size in it.
     let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
-    status >= 0 && version.dwBuildNumber < 22000
+    status >= 0 && version.dwBuildNumber < 26100
 }
 
 #[cfg(not(windows))]

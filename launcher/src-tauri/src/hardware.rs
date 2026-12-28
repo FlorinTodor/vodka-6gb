@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check the shared GPU family classifier.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -196,7 +197,7 @@ pub(crate) fn architecture(name: Option<&str>) -> String {
     adapter_family(name.unwrap_or_default()).into()
 }
 
-// Keep this classifier in sync with larp-gpu's overlay/advisor.rs.
+// Keep this classifier in sync with larp-gpu's overlay/adapter.rs.
 fn adapter_family(adapter: &str) -> &'static str {
     let lower = adapter.trim_end_matches('\0').to_ascii_lowercase();
     // Workstation model numbers overlap multiple GeForce generations.
@@ -255,7 +256,7 @@ mod tests {
             body.lines().take_while(|line| *line != "}").collect()
         }
         let ours = body(include_str!("hardware.rs"), "adapter_family");
-        let overlay = body(include_str!("../../../crates/larp-gpu/src/overlay/advisor.rs"), "architecture");
+        let overlay = body(include_str!("../../../crates/larp-gpu/src/overlay/adapter.rs"), "architecture");
         assert!(ours.len() > 30);
         assert_eq!(ours, overlay);
     }

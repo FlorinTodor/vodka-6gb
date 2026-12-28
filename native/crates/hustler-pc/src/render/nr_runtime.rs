@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share skuzadev's DLSS mode, adapter and exposure choices (a7faaf53, 90aeb8ff, 01a10509).
 // VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Device-specific routing. File pins, map ownership and the direct ABI are
@@ -25,14 +26,12 @@ pub(in crate::render::dlss) struct Models {
     driver: Option<u32>,
 }
 
+#[path = "../../../../../crates/larp-gpu/src/overlay/adapter.rs"]
+mod adapter_info;
+
 fn adapter(device: &ID3D12Device) -> Result<DXGI_ADAPTER_DESC1, &'static str> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    // SAFETY: query the actual device's adapter and the already loaded ntdll.
+    // SAFETY: query the adapter selected for the live device.
     let desc = unsafe {
-        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-        if ntdll.is_null() || GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some() {
-            return Err("Requires native Windows");
-        }
         CreateDXGIFactory1::<IDXGIFactory4>()
             .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
             .and_then(|a| a.GetDesc1())
@@ -49,18 +48,28 @@ pub(super) fn blackwell(device: &ID3D12Device) -> bool {
     adapter(device).is_ok_and(|desc| architecture(&String::from_utf16_lossy(&desc.Description)) == Some(Card::Blackwell))
 }
 
-/// Share the native NVIDIA driver release with Ray Reconstruction, even
-/// when no Neural Rendering model is installed or the driver is too old for it.
+/// Preset selection needs the card even if the optional models are absent.
+/// Keep the driver check and Neural Rendering limited to native Windows.
 pub(in crate::render::dlss) fn discover(
     device: &ID3D12Device,
     dirs: &[String],
-) -> (Option<u32>, Result<Models, &'static str>) {
+) -> (Option<u32>, bool, Result<Models, &'static str>) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     let desc = match adapter(device) {
         Ok(desc) => desc,
-        Err(why) => return (None, Err(why)),
+        Err(why) => return (None, true, Err(why)),
     };
+    let arch = adapter_info::architecture(&String::from_utf16_lossy(&desc.Description));
+    let without_fp8 = adapter_info::without_fp8(arch);
+    // SAFETY: inspect the already loaded ntdll without loading any new libraries.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        if ntdll.is_null() || GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some() {
+            return (None, without_fp8, Err("Requires native Windows"));
+        }
+    }
     let driver = driver_profile::version();
-    (driver, models(&desc, driver, dirs))
+    (driver, without_fp8, models(&desc, driver, dirs))
 }
 
 fn models(desc: &DXGI_ADAPTER_DESC1, driver: Option<u32>, dirs: &[String]) -> Result<Models, &'static str> {

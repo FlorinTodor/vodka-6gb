@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share skuzadev's DLSS mode, adapter and exposure choices (a7faaf53, 90aeb8ff, 01a10509).
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Adapt the Normal RR preset F guard from larp-more-better b72e757d06 via skuzadev (07f9db80, fed3bf99).
 // VODKA Continued, 2026-12-28. Preserve jitter from larp-more-better b72e757d06 via skuzadev (8c0a147c).
@@ -64,13 +65,8 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the second transformer model,
-/// the preset here for every mode but DLAA.
-const PRESET_M: u32 = 13;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: NVIDIA's transformer preset for
-/// DLAA (M is made for the smaller render sizes); unless `LARP_DLSS_PRESET`
-/// names one.
-const PRESET_K: u32 = 11;
+#[path = "../../../../../crates/larp-gpu/src/dlss/sr.rs"]
+mod sr;
 
 /// `NVSDK_NGX_SUCCEED`.
 fn succeeded(result: u32) -> bool {
@@ -242,9 +238,8 @@ struct Ngx {
     evaluate: EvaluateFeature,
     release: ReleaseFeature,
     layout: Layout,
-    preset: u32,
-    /// The preset for DLAA (100%): `LARP_DLSS_PRESET`'s, else K.
-    dlaa_preset: u32,
+    preset: Option<u32>,
+    without_fp8: bool,
     rr_available: bool,
     rr_preset: u32,
 }
@@ -372,23 +367,6 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
         }
     }
     None
-}
-
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
-fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
-                },
-            }
-        }
-        Err(_) => PRESET_M,
-    }
 }
 
 fn preset_name(preset: u32) -> String {
@@ -631,6 +609,13 @@ fn ngx_mode_and_reuse_follow_the_active_rectangle_not_the_capacity() {
     assert_eq!(FeatureSize::request(size, size, size, false, false).quality, 2);
     let performance = FeatureSize::request([640, 352], size, size, false, false);
     assert_eq!(performance.quality, 0);
+    assert_eq!(performance.capacity, size);
+    for (render, output) in [([640, 368], [1920, 1080]), ([1280, 720], [3840, 2160])] {
+        let ultra = FeatureSize::request(render, output, output, false, false);
+        assert_eq!((ultra.quality, ultra.capacity), (3, render));
+        let shifted = [render[0] + 16, render[1]];
+        assert!(!ultra.accepts(FeatureSize::request(shifted, output, output, false, false)));
+    }
     assert_ne!(performance, FeatureSize::request([848, 480], size, size, false, false));
 }
 
@@ -842,7 +827,7 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     let folders = model_dirs();
     // Pin every NR model before the first capability probe. Absence of the
     // optional model does not prevent Super Resolution from initializing.
-    let (driver, nr) = nr::discover(device, &folders);
+    let (driver, without_fp8, nr) = nr::discover(device, &folders);
     // The core also searches these folders during delayed loads.
     let paths: &'static [*const u16] = Box::leak(folders.iter().map(|folder| {
         Box::leak(wide(folder).into_boxed_slice()).as_ptr()
@@ -891,17 +876,17 @@ pub(super) fn initialize(device: &ID3D12Device, warp: bool) -> Result<String, St
     if warp && (!wanted() || there != Some(1)) {
         let _ = REASON.set(super::Unavailable::NoDlss);
     }
-    let preset = preset();
-    let dlaa_preset = if std::env::var_os("LARP_DLSS_PRESET").is_some() { preset } else { PRESET_K };
+    let preset = sr::asked_preset(std::env::var("LARP_DLSS_PRESET").ok().as_deref());
     let requested = RR_PRESET.load(Relaxed);
     let rr_preset = rr_for_driver(requested, driver);
     if rr_available && rr_preset != requested && let Some(version) = driver {
         tracing::warn!("DLSS RR: NVIDIA driver {}.{:02} is below 580.00, using preset E instead of F", version / 100, version % 100);
     }
     tracing::info!("DLSS RR: available {rr_available}, preset {}", preset_name(rr_preset));
-    let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, dlaa_preset, rr_available, rr_preset });
+    let _ = NGX.set(Ngx { capability: get_capability, nr, allocate, destroy, create, evaluate, release, layout, preset, without_fp8, rr_available, rr_preset });
     if warp { framewarp::arm(); }
-    Ok(format!("ready ({core}, preset {})", preset_name(preset)))
+    let policy = preset.map_or_else(|| "Auto".to_owned(), preset_name);
+    Ok(format!("ready ({core}, SR preset {policy})"))
 }
 
 /// Where NVIDIA's model is (`nvngx_dlss.dll`): beside the program in `dlss`, unless somebody says otherwise.
@@ -1216,6 +1201,7 @@ struct FeatureSize {
     capacity: [u32; 2],
     output: [u32; 2],
     quality: i32,
+    auto_exposure: bool,
 }
 
 impl FeatureSize {
@@ -1224,10 +1210,25 @@ impl FeatureSize {
             5 if !allow_dlaa || render != output => 2,
             mode => mode,
         };
-        let capacity = if rr || quality == 5 { render } else {
+        // NGX rejected an output-sized feature at Ultra Performance on
+        // RTX 3060 at both 1080p and 4K. Use the exact tiled input there.
+        let capacity = if rr || matches!(quality, 3 | 5) { render } else {
             std::array::from_fn(|i| maximum[i].min(output[i]).max(render[i]))
         };
-        Self { capacity, output, quality }
+        Self { capacity, output, quality, auto_exposure: false }
+    }
+
+    fn for_sr(self, asked: Option<u32>, without_fp8: bool, flags: u32, has_texture: bool) -> Self {
+        let preset = sr::sr_preset(asked, without_fp8, self.quality);
+        let auto_exposure = flags & FFX_AUTO_EXPOSURE != 0 || !has_texture || sr::needs_auto_exposure(preset);
+        Self { auto_exposure, ..self }
+    }
+
+    // As in Normal, an automatic feature can keep its history if the
+    // texture returns. A manual feature needs replacing if it disappears.
+    fn accepts(self, request: Self) -> bool {
+        self.output == request.output && self.capacity == request.capacity && self.quality == request.quality
+            && (self.auto_exposure || !request.auto_exposure)
     }
 }
 
@@ -1239,7 +1240,8 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr
         return Err(format!("no parameters ({result:#x})"));
     }
     let map = Map { params, layout: ngx.layout };
-    let FeatureSize { capacity: render, output, quality } = size;
+    let FeatureSize { capacity: render, output, quality, auto_exposure } = size;
+    let preset = if rr { ngx.rr_preset } else { sr::sr_preset(ngx.preset, ngx.without_fp8, quality) };
     let has = |flag: u32| flags & flag != 0;
     let mut create = 0;
     for (on, flag) in [
@@ -1247,6 +1249,7 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr
         (!has(FFX_DISPLAY_RESOLUTION_MV), DLSS_MV_LOW_RES),
         (has(FFX_MV_JITTERED), DLSS_MV_JITTERED),
         (has(FFX_DEPTH_INVERTED), DLSS_DEPTH_INVERTED),
+        (auto_exposure, DLSS_AUTO_EXPOSURE),
     ] {
         create |= if on { flag } else { 0 };
     }
@@ -1272,19 +1275,19 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr
             c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
             c"RayReconstruction.Hint.Render.Preset.UltraQuality",
         ] {
-            map.set_u32(hint, ngx.rr_preset);
+            map.set_u32(hint, preset);
         }
         NGX_FEATURE_RAY_RECONSTRUCTION
     } else {
-        map.set_u32(c"DLSS.Hint.Render.Preset.DLAA", ngx.dlaa_preset);
         for hint in [
+            c"DLSS.Hint.Render.Preset.DLAA",
             c"DLSS.Hint.Render.Preset.Quality",
             c"DLSS.Hint.Render.Preset.Balanced",
             c"DLSS.Hint.Render.Preset.Performance",
             c"DLSS.Hint.Render.Preset.UltraPerformance",
             c"DLSS.Hint.Render.Preset.UltraQuality",
         ] {
-            map.set_u32(hint, ngx.preset);
+            map.set_u32(hint, preset);
         }
         NGX_FEATURE_SUPER_SAMPLING
     };
@@ -1296,7 +1299,7 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr
         unsafe { (ngx.destroy)(params) };
         return Err(format!("no feature ({result:#x})"));
     }
-    tracing::info!("DLSS feature {feature_id}: {}x{} becomes {}x{}, mode {quality}, flags {create:#x}", render[0], render[1], output[0], output[1]);
+    tracing::info!("DLSS feature {feature_id}: {}x{} becomes {}x{}, mode {quality}, preset {}, flags {create:#x}", render[0], render[1], output[0], output[1], preset_name(preset));
     Ok(Feature { handle: handle as usize, params: params as usize, size, of })
 }
 
@@ -1514,11 +1517,14 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
 }
 
 impl Slot {
-    fn ensure(&mut self, ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, render: [u32; 2], output: [u32; 2], rr: bool) -> Result<bool, String> {
+    fn ensure(&mut self, ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, render: [u32; 2], output: [u32; 2], rr: bool, has_exposure: bool) -> Result<bool, String> {
         let of = taken();
         let size = FeatureSize::request(render, output, ctx.most, rr,
             dlaa(of, output, series_s(), BUDGETED.get().copied()));
-        if self.feature.as_ref().is_some_and(|f| f.of == of && f.size == size) {
+        let size = if rr { size } else {
+            size.for_sr(ngx.preset, ngx.without_fp8, ctx.flags, has_exposure)
+        };
+        if self.feature.as_ref().is_some_and(|f| f.of == of && f.size.accepts(size)) {
             return Ok(false);
         }
         if self.refused == Some(size) {
@@ -1584,18 +1590,16 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
     let mut run = |guides: Option<&super::rr::Guides>| {
         let rr = guides.is_some();
         let slot = if rr { &mut features.rr } else { &mut features.sr };
-        let made = slot.ensure(ngx, ctx, list, render, output, rr)?;
+        let made = slot.ensure(ngx, ctx, list, render, output, rr, given.exposure.is_some())?;
         let feature = slot.feature.as_ref().expect("feature was ensured");
         given.keep = Some(feature.clone());
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         let _held = lock();
         let mut color = given.color;
-        let mut exposure = given.exposure;
+        let exposure = given.exposure.filter(|_| !rr && !feature.size.auto_exposure);
         if let Some(guides) = guides {
             let [diffuse, specular, normals, clean] = &guides.resources;
             color = clean;
-            // RR has no exposure controls. As in larp-gpu, only SR receives this texture.
-            exposure = None;
             map.set_resource(c"DLSS.Input.DiffuseAlbedo", diffuse.as_raw());
             map.set_resource(c"DLSS.Input.SpecularAlbedo", specular.as_raw());
             map.set_resource(c"GBuffer.Normals", normals.as_raw());
@@ -1666,14 +1670,78 @@ pub(super) mod tests {
         Ok(())
     }
 
-    pub(in crate::render) fn check_sr_mode(context: *mut c_void, quality: i32) {
+    #[test]
+    fn sr_presets_follow_quality_and_adapter_independently_of_rr() {
+        for (width, mode, newer) in [(1920, 5, 11), (1280, 2, 11), (1120, 1, 11), (960, 0, 13), (640, 3, 12)] {
+            let quality = quality(width as f32 / 1920.0);
+            assert_eq!(mode, quality);
+            for without_fp8 in [true, false] {
+                for input in [None, Some("auto"), Some("default"), Some("A"), Some("E"), Some("9"), Some("N"), Some("99")] {
+                    let choice = sr::asked_preset(input);
+                    assert_eq!(choice, None);
+                    assert_eq!(sr::sr_preset(choice, without_fp8, quality), if without_fp8 { 11 } else { newer });
+                }
+                for (word, hint) in [("J", 10), ("K", 11), (" l ", 12), ("M", 13), ("0", 0)] {
+                    for name in [word, &hint.to_string()] {
+                        assert_eq!(sr::sr_preset(sr::asked_preset(Some(name)), without_fp8, quality), hint);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sr_exposure_tracks_the_requested_model_and_available_texture() {
+        let output = [1920, 1080];
+        let size = FeatureSize::request([960, 540], output, output, false, false);
+        for preset in [0, 10, 11, 12, 13] {
+            let size_with = |flags, texture| size.for_sr(Some(preset), false, flags, texture);
+            assert_eq!(size_with(0, true).auto_exposure, !matches!(preset, 10 | 11));
+            assert!(size_with(FFX_AUTO_EXPOSURE, true).auto_exposure);
+            assert!(size_with(0, false).auto_exposure);
+        }
+        let manual = size.for_sr(None, true, 0, true);
+        let auto = size.for_sr(None, true, 0, false);
+        assert!(size.for_sr(None, false, 0, true).auto_exposure);
+        assert!(!manual.auto_exposure && auto.auto_exposure);
+        assert!(auto.accepts(manual) && auto.accepts(auto) && manual.accepts(manual));
+        assert!(!manual.accepts(auto));
+        assert!(!auto.accepts(FeatureSize { quality: 1, ..manual }));
+        assert!(!auto.accepts(FeatureSize { output: [3840, 2160], ..manual }));
+        assert!(!auto.accepts(FeatureSize { capacity: [1280, 720], ..manual }));
+    }
+
+    fn check_sr_preset(map: &Map, feature: &Feature, ngx: &Ngx) {
+        let preset = sr::sr_preset(ngx.preset, ngx.without_fp8, feature.size.quality);
+        println!("NGX SR mode {}, preset {}, auto exposure {}", feature.size.quality, preset_name(preset), feature.size.auto_exposure);
+        for key in [
+            c"DLSS.Hint.Render.Preset.DLAA",
+            c"DLSS.Hint.Render.Preset.Quality",
+            c"DLSS.Hint.Render.Preset.Balanced",
+            c"DLSS.Hint.Render.Preset.Performance",
+            c"DLSS.Hint.Render.Preset.UltraPerformance",
+            c"DLSS.Hint.Render.Preset.UltraQuality",
+        ] {
+            assert_eq!(map.get_u32(key), Some(preset), "{key:?}");
+        }
+        let flags = map.get_i32(c"DLSS.Feature.Create.Flags").unwrap();
+        assert_eq!(flags & DLSS_AUTO_EXPOSURE != 0, feature.size.auto_exposure);
+    }
+
+    pub(in crate::render) fn check_sr_mode(context: *mut c_void, quality: i32, render: [u32; 2], frame: u32, texture_at_start: bool) {
         // SAFETY: a live test context observed between calls on its thread.
         let features = unsafe { &*context.cast::<Context>() }.features.lock().unwrap();
         let feature = features.sr.feature.as_ref().unwrap();
         let _held = lock();
         let map = Map { params: feature.params as *mut Params, layout: NGX.get().unwrap().layout };
         assert_eq!(map.get_i32(c"PerfQualityValue"), Some(quality));
-        assert_eq!(feature.size.capacity, feature.size.output);
+        let ngx = NGX.get().unwrap();
+        let preset = sr::sr_preset(ngx.preset, ngx.without_fp8, quality);
+        let started_manual = texture_at_start && matches!(preset, 10 | 11);
+        assert_eq!(feature.size.auto_exposure, !started_manual || frame >= 2);
+        assert_eq!(map.get_i32(c"Reset"), Some(i32::from(frame == 0 || (started_manual && frame == 2))));
+        check_sr_preset(&map, feature, ngx);
+        assert_eq!(feature.size.capacity, if quality == 3 { render } else { feature.size.output });
     }
 
     pub(in crate::render) fn last_picture(context: *mut c_void) -> (bool, i32) {
@@ -1686,6 +1754,7 @@ pub(super) mod tests {
         let _held = lock();
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         if rr {
+            assert_eq!(map.get_i32(c"DLSS.Feature.Create.Flags").unwrap() & DLSS_AUTO_EXPOSURE, 0);
             println!("NGX RR preset {}", preset_name(ngx.rr_preset));
             assert_eq!(map.get_i32(c"DLSS.Feature.Create.Flags"), Some(0x0b));
             assert_eq!(map.get_i32(c"DLSS.Denoise.Mode"), Some(1));
@@ -1701,6 +1770,9 @@ pub(super) mod tests {
             ] {
                 assert_eq!(map.get_u32(key), Some(ngx.rr_preset), "{key:?}");
             }
+        }
+        if !rr {
+            check_sr_preset(&map, feature, ngx);
         }
         (rr, map.get_i32(c"Reset").unwrap())
     }

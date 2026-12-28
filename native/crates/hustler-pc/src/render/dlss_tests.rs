@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share skuzadev's DLSS mode, adapter and exposure choices (a7faaf53, 90aeb8ff, 01a10509).
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
@@ -41,16 +42,25 @@ fn a_plain_picture_comes_out_plain_and_larger() {
     let Some(mut d) = Desk::new("dlss", &[], &[]) else { panic!("no card") };
     println!("{}", dlss::ready(&d.gpu.device).expect("DLSS"));
     let shape = |[w, h]: [u32; 2], format, flags| [3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, flags, 0u32];
-    let dlaa = dlss::native_available().then_some(([1664, 936], [1664, 936]));
-    for (render, output) in [([1280, 720], [1920, 1080]), ([2560, 1440], [3840, 2160])].into_iter().chain(dlaa) {
+    let dlaa = dlss::native_available().then_some(([1664, 936], [1664, 936], 5));
+    for (index, (render, output, quality)) in [
+        ([1280, 720], [1920, 1080], 2),
+        ([2560, 1440], [3840, 2160], 2),
+        ([1120, 624], [1920, 1080], 1),
+        ([960, 544], [1920, 1080], 0),
+        ([640, 368], [1920, 1080], 3),
+        ([1280, 720], [3840, 2160], 3),
+        ([1472, 832], [1920, 1080], 2),
+    ].into_iter().chain(dlaa).enumerate() {
         dlss::tests::simulate_dlss(true);
-        let base = 0xa000 + output[0] as usize * 0x100;
+        let base = 0xa000 + index * 0x100;
         let want = [0.5, 0.25, 0.125, 1.0];
         let these = [
             (shape(render, 10, TARGET), want),
             (shape(render, 40, DEPTH), [0.25, 0.0, 0.0, 0.0]),
             (shape(render, 34, TARGET), [0.0; 4]),
             (shape(output, 10, UNORDERED | TARGET), [0.0; 4]),
+            (shape([1, 1], 41, TARGET), [1.0; 4]),
         ];
         let textures: Vec<Arc<Tex>> = these.iter().enumerate().map(|(i, (s, _))| d.r.textures.of(base + 0x10 * i, s).expect("a texture")).collect();
         // The engine can allocate the full output for a Quality dispatch.
@@ -63,14 +73,18 @@ fn a_plain_picture_comes_out_plain_and_larger() {
                 sharpen::ask(if frame == 0 { 0.0 } else { 0.5 });
                 sharpen::ask_mode(frame % 3);
                 let mut result = Err("nothing was recorded".to_owned());
-                rec.upscale([base, base + 0x10, base + 0x20, 0, 0, 0, base + 0x30], None, |list, given| {
+                // Lose one exposure sample, then bring the texture back.
+                let manual = render == [1280, 720] && quality == 2;
+                let exposure = if manual && frame != 2 { base + 0x40 } else { 0 };
+                rec.upscale([base, base + 0x10, base + 0x20, exposure, 0, 0, base + 0x30], None, |list, given| {
+                    assert_eq!(given.exposure.is_some(), exposure != 0);
                     given.prepare(output, true);
                     result = dlss::tests::picture(context, list, given, [render, output], false);
                     assert_eq!(given.sharpen.is_some(), frame != 0);
                 })
                 .unwrap();
                 result.unwrap();
-                dlss::tests::check_sr_mode(context, if render == output { 5 } else { 2 });
+                dlss::tests::check_sr_mode(context, quality, render, frame, manual);
                 // Read one settled picture per filter through the normal output.
                 if frame >= 5 {
                     let got = middle(&d, &textures[3].resource, output);

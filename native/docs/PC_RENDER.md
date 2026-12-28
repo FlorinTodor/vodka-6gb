@@ -770,6 +770,16 @@ both pictures and takes captures from the real one. XeSS uses XeLL and its own s
 Choose `xess` before starting to keep Streamline off the device and window. A native swap chain can change to or from XeSS in play.
 Restart to change between Streamline and XeSS. If Intel declines the window, ordinary DXGI presents it. Switching generation off and on
 works in play. Upscaling alone needs none of the frame generation libraries.
+
+## DLSS Super Resolution presets
+
+Auto uses K for DLAA, Quality and Balanced. On Ada and Blackwell it uses M for Performance
+and L for Ultra Performance. Other cards, including RTX 20 and 30, stay on K.
+An explicit J, K, L or M applies across modes. The runtime accepts these letters or numbers
+10 through 13 in `LARP_DLSS_PRESET`. Zero lets NVIDIA choose. Other values leave Auto in control.
+Only J and K can use the game's exposure texture. The feature log shows the requested hint.
+Ray Reconstruction uses its own preset.
+
 ## DLSS Ray Reconstruction
 
 Enable DLSS in the native launcher (or set `LARP_PC_DLSS=1`) and select DLSS as the upscaler. When the pinned `nvngx_dlssd.dll` is present in the installation's or `sdk`'s `dlss` folder, preparation and play stage it automatically alongside `nvngx_dlss.dll` (`LARP_DLSS_PATH` also works). The native NVIDIA fetch does not

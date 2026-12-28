@@ -204,13 +204,34 @@ fn hindered() -> Option<&'static str> {
         None
     }
 }
-fn whole(c: &Control) -> u32 {
-    if c.on && c.strength > 0.0 && hindered().is_none() {
+fn whole(c: &Control, ready: bool) -> u32 {
+    if c.on && c.strength > 0.0 && ready {
         1 | u32::from(c.lamps) << 1 | u32::from(c.mirrors) << 2 | u32::from(c.glow) << 3
     } else {
         0
     }
 }
+
+/// Serialize the menu and the first gather of each frame. Keep only the request
+/// we suspended. Disabling through NR's normal switch retires its guides and
+/// lets the presenter drain outstanding work on its own fences.
+fn lighting(ready: impl FnOnce() -> bool) -> (Control, u32) {
+    static RESUME_NR: Mutex<bool> = Mutex::new(false);
+    let mut resume = RESUME_NR.lock().unwrap_or_else(|e| e.into_inner());
+    let c = *CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    // Read readiness without CONTROL held. Ray Reconstruction consults it too.
+    let whole = whole(&c, c.on && ready());
+    if whole != 0 {
+        if crate::dlss::nr::asked() {
+            *resume = true;
+            crate::dlss::nr::ask(Some(false));
+        }
+    } else if std::mem::take(&mut *resume) {
+        crate::dlss::nr::ask(Some(true));
+    }
+    (c, whole)
+}
+
 fn folder() -> Option<&'static PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| std::env::var_os("VODKA_PT_OUT").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir()))
@@ -437,7 +458,7 @@ fn in_front() -> bool {
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
     process == std::process::id()
 }
-fn control(frame: u64) -> Control {
+fn control(frame: u64) {
     static TEXT: Mutex<String> = Mutex::new(String::new());
     static DOWN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
     let mut c = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,7 +487,6 @@ fn control(frame: u64) -> Control {
             tracing::info!(on = c.on, split = c.split, "PT full: key");
         }
     }
-    *c
 }
 
 /// The title's near top level as the probe trace bound it: its address in the
@@ -1117,14 +1137,14 @@ fn gather(
         return false;
     }
     let frame = FRAMES.fetch_add(1, Relaxed);
-    let c = control(frame);
+    control(frame);
+    let (c, whole) = lighting(|| hindered().is_none());
     if census() {
         census_frame(frame);
     }
     let (Some(own), Some(shifts), Some(host)) = (own(), shifts(), crate::host::host()) else { return false };
     let Some((at, near)) = self::scenes(list) else { return false };
     let second = p.stages[0].shader.hash == GATHER_B;
-    let whole = whole(&c);
     if WHOLE.swap(whole, Relaxed) != whole {
         tracing::info!(whole, "PT full: way");
     }

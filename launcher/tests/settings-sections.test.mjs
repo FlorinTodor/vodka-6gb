@@ -43,8 +43,14 @@ function runHandlers(context, ...names) {
 }
 
 test('Resolution fallback matches the native catalog and prefers the live definitions', () => {
-  const native = title.split('key: "resolution"')[1].split('when: When::')[0]
-  const sizes = [...native.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
+  // VODKA Continued, 2026-12-28. Both renderers use one list of presets.
+  const native = rust('../../native/crates/larp-game/src/settings.rs')
+  for (const source of [title, native]) {
+    assert.match(source.split('key: "resolution"')[1].split('when: When::')[0], /choices: RESOLUTIONS,/)
+  }
+  assert.match(native, /pub use crate::normal::(?:RESOLUTIONS;|\{[^}]*\bRESOLUTIONS\b)/)
+  const presets = title.split('pub const RESOLUTIONS:')[1].split('];')[0]
+  const sizes = [...presets.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
   assert.equal(sizes.length, 24)
   assert.deepEqual(controls.resolutionChoices(new Map()), sizes)
   const definitions = new Map([['resolution', { choices: ['1920x1080'] }]])

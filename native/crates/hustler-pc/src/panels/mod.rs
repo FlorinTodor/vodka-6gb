@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
@@ -382,21 +383,22 @@ fn leaves() -> Vec<Leaf> {
 /// be appended a second time as a Native-specific setting.
 fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstation: bool) -> Vec<Leaf> {
     use catalog::{Item as Entry, Tab};
-    let value = |key: &str| {
+    let selection = |key: &str| {
         let row = options.iter().find(|i| i.key == key)?;
         let def = larp_game::settings::SETTINGS.iter().find(|d| d.key == key)?;
         let index = match &row.is {
             Is::One { at, .. } => at.checked_sub(1).or_else(|| row.style.default?.checked_sub(1)),
+            Is::Fixed { value, .. } if key == "upscaler_sharpening" => return value.parse().ok(),
             Is::Fixed { value, .. } => def.choice_index(value),
             Is::Custom { value, .. } => return value.parse().ok(),
             _ => None,
         };
-        let selected = index.and_then(|i| def.choices.get(i))?.value;
-        Some(if key == "upscaler" && selected == 4.0 {
-            f64::from(crate::render::dlss::auto_backend())
-        } else {
-            selected
-        })
+        Some(index.and_then(|i| def.choices.get(i))?.value)
+    };
+    let auto = (selection("upscaler") == Some(4.0)).then(render::dlss::auto_backend);
+    let value = |key: &str| {
+        if key == "upscaler" && let Some(id) = auto { return Some(f64::from(id)); }
+        selection(key)
     };
     let mut assigned = std::collections::HashSet::new();
     let mut filtering_levels = None;
@@ -474,6 +476,7 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                                     (Some(vk) != other && mnk::check_shortcut(vk as u8).is_ok())
                             });
                         }
+                        if key == "upscaler" { row.style.auto_backend = auto; }
                         row.label = words.label;
                         if !matches!(row.is, Is::Unavailable(_)) && !key.starts_with("controller_touchpad")
                             && !matches!(key, "anti_lag" | "frame_generator") {
@@ -525,22 +528,6 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
     pages
 }
 
-fn unavailable(why: render::Unavailable) -> (&'static str, &'static str) {
-    use render::Unavailable::*;
-    match why {
-        NotRequested => ("Not requested", "Prepare with --nvidia and launch with NVIDIA support to request DLSS and Streamline."),
-        MissingRuntime => ("Runtime missing", "Check the NVIDIA driver and native runtime files, then prepare again with --nvidia."),
-        Unsupported => ("Unsupported", "Streamline found no support for the required features on this adapter."),
-        UpdateDriver => ("Driver too old", "Streamline needs a newer graphics driver."),
-        UpdateWindows => ("OS too old", "Streamline needs a newer version of Windows."),
-        Scheduling => ("Scheduling off", "Streamline requires hardware-accelerated GPU scheduling in Windows."),
-        InitFailed => ("Startup failed", "The NVIDIA runtime could not start. Check the play log for details."),
-        NotReady => ("Not ready", "The renderer is still waiting for the NVIDIA runtime or display. Reopen settings to check again."),
-        DlssOff => ("DLSS off", "Select DLSS as the upscaler to use this option. Your preference is preserved."),
-        NoDlss => ("Unavailable", "NGX did not offer DLSS. Check the driver and installed DLSS model."),
-    }
-}
-
 fn item(o: &settings::Shown) -> Item {
     let mut row = native_item(o);
     row.style.started = o.started.map(|i| i + 1);
@@ -577,10 +564,6 @@ fn item(o: &settings::Shown) -> Item {
 
 fn native_item(o: &settings::Shown) -> Item {
     use larp_game::settings::When;
-    if let Some(why) = o.unavailable {
-        let (value, about) = unavailable(why);
-        return Item { style: Default::default(), key: o.def.key, label: o.def.label, about: about.into(), when: None, is: Is::Unavailable(value) };
-    }
     let when = match o.def.when {
         When::Now => None,
         When::Reset => Some("Now, the picture resets once"),
@@ -715,6 +698,7 @@ impl Panels {
             }
             if menu.connection_changed("controller_edge_left_fn", hustler_input::edge::unavailable)
                 || menu.connection_changed("controller_touchpad", hustler_input::touchpad::unavailable)
+                || menu.auto_changed(render::dlss::auto_backend)
             {
                 menu.renew(leaves());
                 menu_changed = true;
@@ -1118,7 +1102,7 @@ mod tests {
     #[test]
     fn a_custom_texture_bias_shows_its_value_and_can_turn_back_to_default() {
         let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "texture_bias").unwrap();
-        let shown = settings::Shown { def, usual: "off".into(), pick: None, started: None, custom: Some(("-0.35".into(), 0)), fixed: None, unavailable: None };
+        let shown = settings::Shown { def, usual: "off".into(), pick: None, started: None, custom: Some(("-0.35".into(), 0)), fixed: None };
         let bias = item(&shown);
         let Is::One { of, at } = &bias.is else { panic!("the file's offset is editable") };
         assert_eq!(of[*at], "-0.35");

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -25,6 +26,7 @@ pub(super) struct Visual {
     drag: Option<Drag>,
     sampled: Option<Instant>,
     neural: Option<String>,
+    quality: Option<(&'static str, String)>,
     playstation: bool,
     stats: (Option<f32>, Option<Vram>),
     fps_sample: Option<(Instant, u64)>,
@@ -39,6 +41,10 @@ fn settings_fps(last: &mut Option<(Instant, u64)>, now: Instant, frames: u64) ->
 impl Visual {
     fn neural_changed(&self, read: impl FnOnce() -> String) -> bool {
         self.neural.as_ref().is_some_and(|drawn| *drawn != read())
+    }
+
+    fn quality_changed(&self, read: impl FnOnce(&str) -> String) -> bool {
+        self.quality.as_ref().is_some_and(|(key, drawn)| *drawn != read(key))
     }
 
     // Hit targets refer to the last painted rows. A save or hotplug
@@ -198,6 +204,7 @@ impl Menu {
         let changed = std::mem::replace(&mut v.playstation, look) != look;
         std::mem::replace(&mut v.stats, stats.clone()) != stats || changed
             || v.neural_changed(crate::render::nr::status)
+            || v.quality_changed(crate::render::dlss::feedback::status)
     }
 
     pub(super) fn build(&mut self, limiter: Option<Limiter>) -> SettingsView {
@@ -228,6 +235,7 @@ impl Menu {
         let mut selected = 0;
         self.visual.mapping.clear();
         self.visual.neural = None;
+        self.visual.quality = None;
         let confirm = self.unconfirmed.is_some();
         let capturing = self.capturing();
         let mut status = self.said.as_ref().map(|(text, what)| Status { text: text.clone(), problem: !matches!(what, Notice::Good) });
@@ -277,6 +285,13 @@ impl Menu {
                     status = Some(Status { text: text.into(), problem: false });
                 }
                 info = item.info(&snapshot, changed, report);
+                if matches!(item.key, "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction")
+                    && !matches!(item.is, Is::Unavailable(_)) && !confirm
+                    && !matches!(self.said, Some((_, Notice::Failed(_)))) {
+                    let message = crate::render::dlss::feedback::status(item.key);
+                    info.notice = Some(message.clone());
+                    self.visual.quality = Some((item.key, message));
+                }
                 if item.key.starts_with("neural_rendering") {
                     // Compare against the last painted value, including
                     // transient states drawn between regular samples.
@@ -486,7 +501,7 @@ mod tests {
             other => other.unwrap_or_default().into(),
         };
         item(&settings::Shown { def, usual,
-            pick, started: pick, custom: None, fixed: None, unavailable: None })
+            pick, started: pick, custom: None, fixed: None })
     }
 
     #[test]
@@ -588,6 +603,49 @@ mod tests {
         assert!(!visual.neural_changed(|| "Updating".into()));
         assert!(visual.neural_changed(|| "Active".into()));
         assert!(visual.neural_changed(String::new));
+    }
+
+    #[test]
+    fn locked_sharpness_only_hides_the_filter_at_zero() {
+        for (value, visible) in [("0.25", true), ("0.00001", true), ("0.0", false), ("off", false)] {
+            let mut strength = option("upscaler_sharpening", Some(0));
+            strength.is = Is::Fixed { value: value.into(), by: "LARP_SHARPENING" };
+            let options = vec![option("upscaler", Some(1)), strength, option("upscaler_sharpener", Some(1))];
+            let menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+            let row = menu.leaves[0].items.iter().find(|i| i.key == "upscaler_sharpener");
+            assert_eq!(row.is_some(), visible, "{value}");
+            if let Some(row) = row { assert!(matches!(row.is, Is::One { at: 2, .. })); }
+        }
+    }
+
+    #[test]
+    fn quality_notices_refresh_while_environment_locks_and_pending_edits_survive() {
+        let mut row = option("upscaler", Some(4));
+        row.is = Is::Fixed { value: "auto".into(), by: "LARP_UPSCALER" };
+        let mut m = Menu::new(arrange(vec![row], controller::leaf(false).items, None, false));
+        m.places[0] = m.leaves[0].items.iter().position(|i| i.key == "upscaler").unwrap();
+        let shown = m.item().unwrap().style.auto_backend.unwrap();
+        assert!(!m.auto_changed(|| shown));
+        assert!(m.auto_changed(|| shown ^ 1));
+        let view = m.build(None);
+        assert!(view.info.about.contains("LARP_UPSCALER"));
+        let message = view.info.notice.unwrap();
+        assert!(!message.is_empty());
+        assert!(!m.visual.quality_changed(|key| { assert_eq!(key, "upscaler"); message.clone() }));
+        assert!(m.visual.quality_changed(|_| String::new()));
+        assert!(m.act(Do::Right, Instant::now()).is_empty());
+        assert!(m.unconfirmed.is_none());
+
+        let mut m = Menu::new(arrange(vec![option("upscaler", Some(4))], controller::leaf(false).items, None, false));
+        m.places[0] = m.leaves[0].items.iter().position(|i| i.key == "upscaler").unwrap();
+        m.act(Do::Left, Instant::now());
+        assert!(m.unconfirmed.is_some());
+        assert!(!m.auto_changed(|| panic!("no rebuild during preview")));
+        assert!(m.build(None).info.notice.is_none());
+        assert!(m.visual.quality.is_none());
+        m.act(Do::Down, Instant::now());
+        assert!(m.unconfirmed.is_none());
+        assert!(m.auto_changed(|| shown ^ 1));
     }
 
     #[test]

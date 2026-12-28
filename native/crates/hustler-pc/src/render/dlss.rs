@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
@@ -22,6 +23,7 @@ use windows::core::Interface;
 /// Both sides of the size the engine draws at are multiples of this: it makes targets of a sixteenth of them.
 const GRID: i32 = 16;
 
+pub(crate) mod feedback;
 pub(super) mod latewarp;
 pub(super) mod resolve;
 use super::framewarp;
@@ -586,6 +588,7 @@ pub(crate) fn request_at(address: usize) {
 /// In place of that function: from here on the engine hears of the change.
 pub(crate) extern "system" fn resets() {
     DISPATCH_SIZE.store(0, Relaxed);
+    feedback::clear();
     let wanted = choice();
     super::mip_bias::set_scale(used(wanted).map(|s| s as f32));
     crate::engine::reflections::reset();
@@ -1242,10 +1245,14 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     };
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
+    let mut pass = feedback::Pass::default();
     let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, reset });
     let recorded = super::hooks::upscale(list, objects, rr, |list: &ID3D12GraphicsCommandList7, given: &mut Given| {
         let capture = taken() == NATIVE_CAPTURE;
-        if !capture { given.prepare(output, ctx.flags & FFX_HDR != 0); }
+        if !capture {
+            given.prepare(output, ctx.flags & FFX_HDR != 0);
+            pass.filter = given.sharpen.as_ref().map(|flight| flight.mode());
+        }
         if capture || framewarp::wants_inputs() || super::framegen::on() || nr::active() {
             // SAFETY: an open list both are at home for, which keeps them.
             copies = unsafe { super::framegen::copies(list, given.depth, given.motion) }.inspect_err(|why| failed(why)).ok();
@@ -1274,7 +1281,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
                 render, output, reset, jitter, motion_scale, milliseconds, before_exposure,
                 matrices: given.guides.as_ref().and_then(|_| super::framegen::rr_matrices(&said)),
             };
-            result = evaluate(ngx, ctx, list, given, &picture);
+            result = evaluate(ngx, ctx, list, given, &picture).map(|rr| pass.rr = rr);
         };
         dispatch();
         if result.is_ok() {
@@ -1286,11 +1293,13 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
             history.valid = true;
             if taken() != NATIVE_CAPTURE {
                 DISPATCH_SIZE.store(packed_size(render, output), Relaxed);
+                pass.recorded(id);
                 MADE.fetch_add(1, Relaxed);
             }
             FFX_OK
         }
         Err(why) => {
+            feedback::clear();
             DISPATCH_SIZE.store(0, Relaxed);
             ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr = None;
             if id == 0 { framewarp::failed(); } else { unavailable(id, &why); }
@@ -1362,7 +1371,7 @@ impl Picture {
     }
 }
 
-fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: &mut Given, picture: &Picture) -> Result<(), String> {
+fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: &mut Given, picture: &Picture) -> Result<bool, String> {
     let Picture { render, output, reset, .. } = *picture;
     let mut features = ctx.features.lock().unwrap_or_else(PoisonError::into_inner);
     let last = features.last_rr.take();
@@ -1404,14 +1413,14 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
     };
     if let Some(guides) = guides.as_deref().filter(|_| ngx.rr_available) {
         match run(Some(guides)) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(why) => {
                 static SAID: AtomicBool = AtomicBool::new(false);
                 once(&SAID, || tracing::warn!("DLSS RR: {why}, falling back to SR"));
             }
         }
     }
-    run(None)
+    run(None).map(|()| false)
 }
 
 #[cfg(test)]
@@ -1447,7 +1456,9 @@ pub(super) mod tests {
         let picture = Picture {
             render, output, reset, jitter: [0.0; 2], motion_scale: [1.0; 2], milliseconds: 16.0, before_exposure: 1.0, matrices: None,
         };
-        evaluate(NGX.get().unwrap(), ctx, list, given, &picture)
+        let used = evaluate(NGX.get().unwrap(), ctx, list, given, &picture)?;
+        assert_eq!(ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr, Some(used));
+        Ok(())
     }
 
     pub(in crate::render) fn last_picture(context: *mut c_void) -> (bool, i32) {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
@@ -870,7 +871,6 @@ pub(crate) fn appearance(preview: Option<(&str, Option<usize>)>) -> Appearance {
 
 /// An option as a menu shows it.
 pub(crate) struct Shown {
-    pub(crate) unavailable: Option<crate::render::Unavailable>,
     pub(crate) def: &'static Setting,
     /// What it is if nothing is chosen, if that is known.
     pub(crate) usual: String,
@@ -880,17 +880,6 @@ pub(crate) struct Shown {
     pub(crate) custom: Option<(String, usize)>,
     /// An environment variable says it: the value, and which.
     pub(crate) fixed: Option<(String, &'static str)>,
-}
-
-/// Include read-only status for implemented NVIDIA features when unavailable.
-/// Keep unimplemented backends out of the list.
-fn blocked(target: Target) -> Option<crate::render::Unavailable> {
-    use crate::render::Unavailable::DlssOff;
-    match target {
-        Target::Upscaler if !dlss::any() => dlss::dlss_unavailable(),
-        Target::UpscalerScale if !dlss::any() => dlss::dlss_unavailable().or(Some(DlssOff)),
-        _ => None,
-    }
 }
 
 pub(crate) fn shown() -> Vec<Shown> {
@@ -913,11 +902,11 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
         if o.def.target == Target::PanelSide {
             return None;
         }
-        let unavailable = blocked(o.def.target);
-        // An unavailable generator is still a preference. Keep both rows
-        // editable, including Off. F10 reports the current provider separately.
-        let generation = matches!(o.def.target, Target::FrameGenerator | Target::FrameGeneration);
-        if o.def.at_launch() || o.def.ini_only() || (!generation && unavailable.is_none() && idle(o.def)) {
+        // Availability affects the current session, not the preference.
+        // Keep Off and reset accessible. The catalog handles conditional rows.
+        let preference = matches!(o.def.target, Target::FrameGenerator | Target::FrameGeneration
+            | Target::Upscaler | Target::UpscalerScale | Target::Sharpener | Target::Sharpening | Target::RayReconstruction);
+        if o.def.at_launch() || o.def.ini_only() || (!preference && idle(o.def)) {
             return None;
         }
         let mut usual = o.usual();
@@ -945,7 +934,16 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
         if matches!(o.def.target, Target::MenuOpacity | Target::PanelOpacity) {
             usual = "Overlay opacity".into();
         }
-        let mut fixed = o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default()));
+        let mut fixed = o.env.map(|v| {
+            // Sharpening accepts any fraction. Rounding a small positive
+            // value to Off would hide the independently editable filter.
+            let label = if o.def.target == Target::Sharpening && v as f32 > 0.0 {
+                (v as f32).to_string()
+            } else {
+                o.text(v)
+            };
+            (label, o.def.env.unwrap_or_default())
+        });
         if o.def.target == Target::PanelPosition && let Some(side) = side {
             if let Some(v) = side.value() {
                 usual = o.text(v);
@@ -955,7 +953,6 @@ fn shown_for(opts: &[Opt]) -> Vec<Shown> {
             }
         }
         Some(Shown {
-            unavailable,
             def: o.def,
             usual,
             pick: o.pick,
@@ -1522,13 +1519,46 @@ mod tests {
                 let visible = shown_for(&all);
                 let row = visible.iter().find(|o| o.def.key == key).unwrap();
                 assert_eq!(row.pick, Some(i), "{key}");
-                assert!(row.unavailable.is_none());
+                assert!(row.fixed.is_none());
                 ini.set(key, "default", local.page);
                 assert_eq!(opt(&mut opts(&ini.text()), key).value(), None);
                 tested += 1;
             }
         }
         assert_eq!(tested, 38);
+    }
+
+    #[test]
+    fn sharpness_locks_keep_the_renderers_fraction_between_presets() {
+        let mut all = opts("upscaler = dlss\nupscaler_sharpening = off\n");
+        for (text, label) in [("0.25", "0.25"), ("25%", "0.25"), ("0.00001", "0.00001"), ("0", "off")] {
+            let o = opt(&mut all, "upscaler_sharpening");
+            o.env = meant(o.def, text);
+            let rows = shown_for(&all);
+            let row = rows.iter().find(|row| row.def.key == "upscaler_sharpening").unwrap();
+            assert_eq!(row.fixed, Some((label.to_owned(), "LARP_SHARPENING")));
+        }
+    }
+
+    #[test]
+    fn saved_image_quality_choices_and_environment_locks_survive_missing_providers() {
+        let mut all = opts("upscaler = xess\nupscaler_mode = balanced\nupscaler_sharpening = 0.8\n\
+            upscaler_sharpener = nis\nray_reconstruction = on\n");
+        for locked in [false, true] {
+            for (key, _) in IMAGE_QUALITY {
+                let o = opt(&mut all, key);
+                o.env = locked.then_some(o.def.choices[0].value);
+            }
+            let visible = shown_for(&all);
+            for ((key, _), saved) in IMAGE_QUALITY.into_iter().zip(["xess", "balanced", "0.8", "nis", "on"]) {
+                let mut matching = visible.iter().filter(|o| o.def.key == key);
+                let row = matching.next().unwrap();
+                assert!(matching.next().is_none());
+                assert_eq!(row.def.choices[row.pick.unwrap()].text, saved);
+                assert_eq!(row.fixed.is_some(), locked);
+                if let Some((_, by)) = row.fixed.as_ref() { assert_eq!(Some(*by), row.def.env); }
+            }
+        }
     }
 
     #[test]
@@ -1724,7 +1754,7 @@ mod tests {
         let rows = shown_for(&all);
         let switch = rows.iter().find(|r| r.def.key == "frame_warp").unwrap();
         assert_eq!(switch.pick, Some(1));
-        assert!(switch.unavailable.is_none());
+        assert!(switch.fixed.is_none());
         let reach = rows.iter().find(|r| r.def.key == "frame_warp_reach").unwrap();
         assert_eq!(reach.usual, "1.9");
         assert_eq!(reach.custom, Some(("3.75".to_owned(), 5)));
@@ -2839,12 +2869,12 @@ right_stick_curve = default";
         for (key, text) in [("frame_generation", "6x"), ("frame_generator", "xess")] {
             let row = visible.iter().find(|o| o.def.key == key).unwrap();
             assert_eq!(row.def.choices[row.pick.unwrap()].text, text);
-            assert!(row.unavailable.is_none() && row.fixed.is_none());
+            assert!(row.fixed.is_none());
         }
     }
 
     #[test]
-    fn a_menu_has_only_what_does_something() {
+    fn startup_report_distinguishes_preferences_from_available_features() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
         for key in ["upscaler", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener"] {
             assert_eq!(hidden.contains(&key), !dlss::any());

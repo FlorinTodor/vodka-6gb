@@ -15,6 +15,7 @@ This beta is about the native renderer. It is still an option under **Settings â
 - **Native, incomplete installations** are noticed before the start. By **Sinkleberg** ([#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442)).
 - **Native is not faster yet:** in our city drive at 4K from 1440p it ran at 34 instead of 36 FPS, with about 1 GB more video memory.
 - **Native, F9:** the performance display is now the same as in the normal renderer, with **Native** on it. It also counts the frames that FSR and XeSS generate.
+- **Normal renderer, video memory:** two buffers are now given back: one of Frame Warp after the picture size changes, and one of the sharpening filter when FSR goes back to its own. By **Sinkleberg** ([#656](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/656), [#657](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/657)).
 - **Not in native yet:** path tracing and Linux. We are still looking for the cause of flickering lights that some players see ([#633](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/633), [#569](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/569)).
 - **The first start of native prepares its shaders again**, which takes several minutes.
 

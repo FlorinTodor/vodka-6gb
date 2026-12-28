@@ -765,11 +765,11 @@ fn switching_fsr_off_between_presents_keeps_sleep_until_the_pair_retires() {
     let tick = || should_sleep(CpuSleep::Never, true, pairs.held(|| false));
     assert!(!tick());
     let show = |fail| -> Result<(), ()> {
-        let (_, _guard) = pairs.begin(|| (Some(framegen::Generator::Fsr), false));
+        let (_, _guard) = pairs.begin(|| (Some(framegen::Generator::Fsr), framegen::Owner::Plain));
         assert!(std::thread::scope(|s| s.spawn(tick).join().unwrap()));
         if fail { return Err(()); }
         // Another snapshot without a pair cannot release this one.
-        let (_, next) = pairs.begin(|| (None, false));
+        let (_, next) = pairs.begin(|| (None, framegen::Owner::Plain));
         assert!(next.is_none() && tick());
         Ok(())
     };

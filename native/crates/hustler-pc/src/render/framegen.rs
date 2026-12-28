@@ -43,6 +43,15 @@ pub(super) enum Generator {
     Xess(u32),
 }
 
+/// Whose swap chain the window has. (Streamline's stays a plain one here.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Owner {
+    #[default]
+    Plain,
+    Amd,
+    Intel,
+}
+
 static CHOICE: AtomicU32 = AtomicU32::new(0);
 
 /// Only an explicit LARP_XESS_FG overrides the profile. The desktop's
@@ -145,7 +154,7 @@ fn direct_request(choice: u32, count: u32, fsr: bool, intel: bool) -> bool {
 }
 
 /// Take one decision for both presents. F10 can change it concurrently.
-pub(super) fn plan() -> (Option<Generator>, bool) {
+pub(super) fn plan() -> (Option<Generator>, Owner) {
     let xess = Xess::current();
     let (choice, count) = xess.request();
     let dlss = streamline::frames_there() && dlss::active_dlss();
@@ -158,9 +167,20 @@ pub(super) fn plan() -> (Option<Generator>, bool) {
         if !SAID.swap(true, Relaxed) {
             tracing::warn!("Streamline already owns the swap chain. Restart with frame_generator = xess for XeSS frame generation");
         }
-        return (None, false);
+        return (None, Owner::Plain);
     }
-    (select(choice, count, dlss::active(), dlss, fsr, intel), wants_intel)
+    let generator = select(choice, count, dlss::active(), dlss, fsr, intel);
+    let amd = fsrfg::swap::presents() || (count != 0 && fsr && (choice == 2 || (choice == 0 && !dlss)) && fsrfg::swap::wanted());
+    (generator, window(wants_intel, amd, streamline::ready()))
+}
+
+/// AMD's swap chain keeps the window once it has it (it shows the title's pictures alone just as well), unless Intel's is to have it.
+fn window(intel: bool, amd: bool, streamline: bool) -> Owner {
+    match (intel, amd) {
+        (true, _) => Owner::Intel,
+        (_, true) if !streamline => Owner::Amd,
+        _ => Owner::Plain,
+    }
 }
 
 pub(super) fn on() -> bool {
@@ -920,7 +940,7 @@ mod tests {
                     let selected = select(which, extra, true, true, true, request.available());
                     if which == 3 {
                         assert_eq!(selected, (extra > 0 && intel).then_some(Generator::Xess(extra.min(3))));
-                        assert_eq!(plan().1, extra > 0 && intel);
+                        assert_eq!(plan().1 == Owner::Intel, extra > 0 && intel);
                     } else if extra != 0 {
                         assert_eq!(selected, Some(if which == 2 { Generator::Fsr } else { Generator::Dlss(extra) }));
                     }
@@ -967,6 +987,14 @@ mod tests {
         assert!(!direct_request(1, 1, true, true));
         assert!(!direct_request(3, 1, true, false));
         assert!(direct_request(3, 1, false, true));
+    }
+
+    #[test]
+    fn one_swap_chain_has_the_window_and_none_lies_over_streamlines() {
+        assert_eq!(window(false, true, false), Owner::Amd);
+        assert_eq!(window(true, true, false), Owner::Intel);
+        assert_eq!(window(false, true, true), Owner::Plain);
+        assert_eq!(window(false, false, false), Owner::Plain);
     }
 
     #[test]

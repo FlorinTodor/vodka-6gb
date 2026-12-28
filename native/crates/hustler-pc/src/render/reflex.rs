@@ -43,7 +43,7 @@ fn ready() -> bool {
 }
 
 fn intel_pause() -> bool {
-    paused(super::xefg::presents() || (nvapi::bound() && super::framegen::plan().1))
+    paused(super::xefg::presents() || (nvapi::bound() && super::framegen::plan().1 == super::framegen::Owner::Intel))
 }
 
 /// Streamline's numbers for what a marker says.

@@ -825,7 +825,7 @@ impl Drop for Pair<'_> {
     }
 }
 
-type Plan = (Option<framegen::Generator>, bool);
+type Plan = (Option<framegen::Generator>, framegen::Owner);
 
 impl Pairs {
     fn begin(&self, plan: impl FnOnce() -> Plan) -> (Plan, Option<Pair<'_>>) {

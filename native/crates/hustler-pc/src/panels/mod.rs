@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -477,6 +478,9 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
                             });
                         }
                         if key == "upscaler" { row.style.auto_backend = auto; }
+                        if key == "upscaler_mode" {
+                            mode_choices(&mut row, render::dlss::native_available());
+                        }
                         row.label = words.label;
                         if !matches!(row.is, Is::Unavailable(_)) && !key.starts_with("controller_touchpad")
                             && !matches!(key, "anti_lag" | "frame_generator") {
@@ -526,6 +530,23 @@ fn arrange(options: Vec<Item>, pads: Vec<Item>, follow: Option<Item>, playstatio
         advanced.extend(extras);
     }
     pages
+}
+
+/// Removing a choice from the navigation order must not renumber the file
+/// indices. Show the actual fallback and keep the saved value for next time.
+fn mode_choices(row: &mut Item, available: bool) {
+    row.style.native_mode = Some(available);
+    if available { return; }
+    let Some(def) = larp_game::settings::SETTINGS.iter().find(|d| d.key == row.key) else { return };
+    let (Some(native), Some(quality)) = (def.choice_index("native"), def.choice_index("quality")) else { return };
+    let (native, quality) = (native + 1, quality + 1);
+    row.style.order.retain(|&index| index != native);
+    if row.style.default == Some(native) { row.style.default = Some(quality); }
+    match &mut row.is {
+        Is::One { at, .. } if *at == native => *at = quality,
+        Is::Fixed { value, .. } if value.eq_ignore_ascii_case("native") => *value = "Quality".into(),
+        _ => {}
+    }
 }
 
 fn item(o: &settings::Shown) -> Item {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Verify Sinkleberg's Native sharpening (#454) with FSR and XeSS.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
@@ -603,6 +604,39 @@ mod tests {
         assert!(!visual.neural_changed(|| "Updating".into()));
         assert!(visual.neural_changed(|| "Active".into()));
         assert!(visual.neural_changed(String::new));
+    }
+
+    #[test]
+    fn series_s_fallback_preserves_the_saved_native_choice_and_step_indices() {
+        let saved = option("upscaler_mode", Some(0));
+        let mut row = saved.clone();
+        row.style.default = Some(1);
+        super::super::super::mode_choices(&mut row, false);
+        assert_eq!(row.style.default, Some(3));
+        assert!(matches!(row.is, Is::One { at: 3, .. }));
+        assert!(!row.style.order.contains(&1));
+        assert_eq!(row.style.order.len(), saved.style.order.len() - 1);
+        let mut m = Menu::new(vec![super::super::Leaf { name: "Graphics", items: vec![row] }]);
+        let view = m.build(None);
+        let Row::Setting(setting) = &view.rows[view.selected] else { panic!() };
+        assert!(matches!(&setting.control, Control::Stepper { value, .. } if value == "Quality"));
+        let now = Instant::now();
+        for _ in 0..8 {
+            m.act(Do::Right, now);
+            assert!(!matches!(m.item().unwrap().is, Is::One { at: 1, .. }));
+        }
+        for _ in 0..8 {
+            m.act(Do::Left, now);
+            assert!(!matches!(m.item().unwrap().is, Is::One { at: 1, .. }));
+        }
+        let mut locked = saved.clone();
+        locked.is = Is::Fixed { value: "native".into(), by: "LARP_UPSCALER_SCALE" };
+        super::super::super::mode_choices(&mut locked, false);
+        assert!(matches!(&locked.is, Is::Fixed { value, by: "LARP_UPSCALER_SCALE" } if value == "Quality"));
+        let mut restored = saved;
+        super::super::super::mode_choices(&mut restored, true);
+        assert!(matches!(restored.is, Is::One { at: 1, .. }));
+        assert!(restored.style.order.contains(&1));
     }
 
     #[test]

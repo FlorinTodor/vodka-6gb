@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -27,6 +28,7 @@ pub(super) struct Style {
     pub(super) order: Vec<usize>,
     pub(super) default: Option<usize>,
     pub(super) auto_backend: Option<u32>,
+    pub(super) native_mode: Option<bool>,
     pub(super) started: Option<usize>,
     /// An on/off switch can be presented in a different order from its file.
     pub(super) on: Option<usize>,
@@ -220,8 +222,10 @@ impl Menu {
             || self.armed || self.dragging() {
             return false;
         }
-        self.leaves.get(self.leaf).and_then(|leaf| leaf.items.iter().find_map(|row| row.style.auto_backend))
-            .is_some_and(|previous| previous != read())
+        let Some(leaf) = self.leaves.get(self.leaf) else { return false };
+        leaf.items.iter().find_map(|row| row.style.auto_backend).is_some_and(|previous| previous != read())
+            || leaf.items.iter().find_map(|row| row.style.native_mode)
+                .is_some_and(|previous| previous != crate::render::dlss::native_available())
     }
 
     /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.

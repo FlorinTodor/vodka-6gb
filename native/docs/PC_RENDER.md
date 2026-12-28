@@ -709,12 +709,19 @@ may make the same one at once; the first in stays), and each of the engine's sha
 
 The Picture menu (F10) and `settings.ini` share `upscaler` and `upscaler_mode`. The default `auto` tries DLSS, FSR and XeSS in that order.
 An unavailable explicit choice falls back to the game's own upscaler, as do `off`, `taa` and `native`. In `upscaler_mode`, `native` instead
-means full resolution on the renderer's grid. Changing backend or size resets temporal history.
+requests full resolution. DLSS uses the exact output rectangle for DLAA. Other providers use the renderer's grid.
+Changing backend or size resets temporal history.
 
 Reset **Upscaling mode** in F10 under **Graphics > Image quality** or set `upscaler_mode = auto` in `settings.ini`.
 Native then follows an explicit desktop profile choice, if present. Otherwise it uses Performance (half size per axis)
 on Series X and Quality (two thirds) on Series S, matching skuzadev's change in 8792e784.
 A valid `LARP_PC_DLSS_SCALE` from 0.33 to 1 replaces the console default. `LARP_UPSCALER_SCALE` overrides saved choices.
+
+For a Series S launch, **Native** in **Upscaling mode** requires DLSS with a verified render pool and back-buffer budget
+at 1280×720, 1280×800, 1664×936, 1680×1050, 1920×1080, 1920×1200 or 2560×1440. These follow skuzadev's limits in bc10254c.
+F10 hides that step when unavailable. If the engine reports a different size, a saved Native choice uses Quality
+until the approved size returns. On Series S, custom scales
+from 0.98 up to but excluding 1 also use Quality. Series X retains all modes.
 
 Use `shadermaker fetch <sdk folder> amd intel` for the pinned FidelityFX 2.4.0 and XeSS 3.0.2 files. Either package can be fetched alone.
 The native launcher stages installed packages automatically. A standalone renderer looks for the libraries in `fsr` and `xess` beside the executable,

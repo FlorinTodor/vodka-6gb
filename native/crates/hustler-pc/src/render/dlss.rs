@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
@@ -488,19 +489,155 @@ pub(super) fn rr_runtime_present(folder: &str) -> bool {
         || std::env::current_exe().ok().is_some_and(|exe| exe.with_file_name(DLL).is_file())
 }
 
+// Native installs its own pool table and heap before the first settings
+// apply. Only that apply can certify the settled back-buffer dimensions.
+static BUDGETED: OnceLock<(u32, u32)> = OnceLock::new();
+const QUALITY: f32 = 2.0 / 3.0;
+const NEAR_NATIVE: f32 = 0.98;
+
+pub(crate) fn approve_output(output: (u32, u32)) {
+    let _ = BUDGETED.set(output);
+}
+
+fn series_s() -> bool {
+    static SMALL: OnceLock<bool> = OnceLock::new();
+    *SMALL.get_or_init(|| std::env::var("LARP_CONSOLE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("series-s")))
+}
+
+fn eligible(small: bool, id: u32, output: Option<(u32, u32)>) -> bool {
+    !small || (id == DLSS && matches!(output,
+        Some((1280, 720 | 800) | (1664, 936) | (1680, 1050) | (1920, 1080 | 1200) | (2560, 1440))))
+}
+
+// F10 follows the last size the engine supplied, even on a scaled mode.
+// Keep the original budget for the renderer so returning to that size
+// restores a saved DLAA request without another menu change or reset.
+static OBSERVED: AtomicU64 = AtomicU64::new(0);
+
+fn output_key(w: i32, h: i32) -> u64 {
+    if w <= 0 || h <= 0 { u64::MAX } else { (w as u64) << 32 | h as u64 }
+}
+
+fn matching_budget(approved: Option<(u32, u32)>, observed: u64) -> Option<(u32, u32)> {
+    approved.filter(|&(w, h)| observed == 0 || observed == output_key(w as i32, h as i32))
+}
+
+fn menu_budget() -> Option<(u32, u32)> {
+    matching_budget(BUDGETED.get().copied(), OBSERVED.load(Relaxed))
+}
+
+pub(crate) fn native_available() -> bool {
+    eligible(series_s(), select(ASKED.load(Relaxed), READY.load(Acquire)), menu_budget())
+}
+
+fn resolved_scale(scale: f32, small: bool, id: u32, output: Option<(u32, u32)>) -> f32 {
+    if small && scale >= NEAR_NATIVE && (scale != 1.0 || !eligible(small, id, output)) { QUALITY } else { scale }
+}
+
+pub(crate) fn default_mode() -> f32 {
+    resolved_scale(usual_scale(), series_s(), select(ASKED.load(Relaxed), READY.load(Acquire)), menu_budget())
+}
+
+fn requested_scale() -> f32 {
+    match SCALE.load(Relaxed) {
+        0 => usual_scale(),
+        bits => f32::from_bits(bits),
+    }
+}
+
 /// Match Normal's default_scale. A valid legacy scale remains the fallback
 /// for a profile without an explicit upscaler mode.
 fn fallback_scale(series_s: bool, asked: Option<f32>) -> f32 {
-    asked.filter(|s| LEAST.contains(s)).unwrap_or(if series_s { 2.0 / 3.0 } else { 0.5 })
+    asked.filter(|s| LEAST.contains(s)).unwrap_or(if series_s { QUALITY } else { 0.5 })
 }
 
 pub(crate) fn usual_scale() -> f32 {
     static SCALE: OnceLock<f32> = OnceLock::new();
     *SCALE.get_or_init(|| {
-        let small = std::env::var("LARP_CONSOLE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("series-s"));
         let asked = std::env::var("LARP_PC_DLSS_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok());
-        fallback_scale(small, asked)
+        fallback_scale(series_s(), asked)
     })
+}
+
+#[test]
+fn series_s_menu_recovers_on_return_to_the_budgeted_output() {
+    let approved = Some((1920, 1080));
+    for (observed, available) in [
+        (0, true), (output_key(1920, 1080), true), (output_key(3840, 2160), false),
+        (output_key(1920, 1200), false), (output_key(0, 0), false), (output_key(1920, 1080), true),
+    ] {
+        let budget = matching_budget(approved, observed);
+        assert_eq!(eligible(true, DLSS, budget), available);
+        assert_eq!(resolved_scale(1.0, true, DLSS, budget), if available { 1.0 } else { QUALITY });
+        assert!(eligible(false, DLSS, budget));
+    }
+}
+
+#[test]
+fn dlaa_checks_the_real_rectangle_in_both_directions() {
+    let full = (u64::from(DLSS) << 32) | u64::from(1.0f32.to_bits());
+    for (w, h) in [(1280, 720), (1280, 800), (1664, 936), (1680, 1050),
+        (1920, 1080), (1920, 1200), (2560, 1440)] {
+        let output = [w, h];
+        let size = [w as i32, h as i32];
+        let approved = Some((w, h));
+        assert_eq!(render_size(full, size, true, approved), (size, false));
+        assert_eq!(render_size(full, size, false, None), (size, false));
+        assert!(dlaa(full, output, true, approved));
+        for other in [None, Some((w + 1, h)), Some((w, h + 1))] {
+            assert!(!dlaa(full, output, true, other));
+            assert_eq!(render_size(full, size, true, other), (size.map(|n| side(n, 2.0 / 3.0)), true));
+        }
+    }
+    assert_eq!(render_size(full, [3840, 2160], true, Some((1920, 1080))), ([2560, 1440], true));
+    assert!(!dlaa(full, [3840, 2160], true, Some((3840, 2160))));
+    assert!(!dlaa(full, [0, 720], false, None));
+    let scaled = (u64::from(DLSS) << 32) | u64::from(QUALITY.to_bits());
+    assert!(!dlaa(scaled, [1280, 720], false, None));
+    assert!(!dlaa(NATIVE_CAPTURE, [1280, 720], false, None));
+    let fsr = (u64::from(FSR) << 32) | u64::from(1.0f32.to_bits());
+    assert_eq!(render_size(fsr, [1920, 1080], false, None), ([1920, 1072], false));
+}
+
+#[test]
+fn ngx_mode_and_reuse_follow_the_active_rectangle_not_the_capacity() {
+    let size = [1280, 720];
+    let native = FeatureSize::request(size, size, [1920, 1080], false, true);
+    assert_eq!((native.quality, native.capacity), (5, size));
+    for render in [[1280, 704], [1264, 720], [848, 480]] {
+        let sr = FeatureSize::request(render, size, size, false, true);
+        assert_eq!((sr.quality, sr.capacity), (2, size));
+        assert_ne!(sr, native);
+        assert_eq!(FeatureSize::request(render, size, size, true, true).capacity, render);
+    }
+    assert_eq!(FeatureSize::request(size, size, size, false, false).quality, 2);
+    let performance = FeatureSize::request([640, 352], size, size, false, false);
+    assert_eq!(performance.quality, 0);
+    assert_ne!(performance, FeatureSize::request([848, 480], size, size, false, false));
+}
+
+#[test]
+fn only_budgets_supported_by_normal_enable_series_s_native_mode() {
+    let supported = [(1280, 720), (1280, 800), (1664, 936), (1680, 1050),
+        (1920, 1080), (1920, 1200), (2560, 1440)];
+    for output in supported.into_iter().map(Some).chain([None, Some((0, 0)), Some((3840, 2160)),
+        Some((2560, 1600)), Some((3840, 1080)), Some((5120, 1440))]) {
+        for id in [0, DLSS, FSR, XESS] {
+            let allowed = id == DLSS && output.is_some_and(|s| supported.contains(&s));
+            assert_eq!(eligible(true, id, output), allowed);
+            assert_eq!(resolved_scale(1.0, true, id, output), if allowed { 1.0 } else { QUALITY });
+            assert!(eligible(false, id, output));
+            for scale in [0.33, 0.5, 0.77, 0.979, 0.98, 0.999, 1.0] {
+                assert_eq!(resolved_scale(scale, false, id, output), scale);
+                if scale < 1.0 {
+                    assert_eq!(resolved_scale(scale, true, id, output), if scale < 0.98 { scale } else { QUALITY });
+                }
+            }
+        }
+    }
+    let output = Some((1920, 1080));
+    assert!(eligible(true, select(AUTO, (1 << DLSS) | (1 << FSR)), output));
+    assert!(!eligible(true, select(AUTO, 1 << FSR), output));
 }
 
 #[test]
@@ -553,10 +690,7 @@ fn choice() -> u64 {
         // (The size is no matter then: a change of it is none.)
         return 0;
     }
-    let scale = match SCALE.load(Relaxed) {
-        0 => usual_scale(),
-        bits => f32::from_bits(bits),
-    };
+    let scale = resolved_scale(requested_scale(), series_s(), selected, BUDGETED.get().copied());
     u64::from(selected) << 32 | u64::from(scale.to_bits())
 }
 
@@ -572,6 +706,7 @@ fn used(taken: u64) -> Option<f64> {
     (taken >> 32 != 0).then(|| (f64::from(f32::from_bits(taken as u32)) * 1e6).round() / 1e6)
 }
 
+#[cfg(test)]
 fn scale() -> f64 {
     used(taken()).unwrap_or_else(|| if taken() == NATIVE_CAPTURE { 1.0 } else { 2.0 / 3.0 })
 }
@@ -785,20 +920,42 @@ pub(crate) extern "system" fn mode() -> u32 {
     if chosen == 7 { 6 } else { chosen }
 }
 
+/// A changed output cannot inherit another output's authorization.
+fn dlaa(selected: u64, output: [u32; 2], small: bool, approved: Option<(u32, u32)>) -> bool {
+    backend(selected) == DLSS && f32::from_bits(selected as u32) == 1.0 && !output.contains(&0)
+        && (!small || (approved == Some((output[0], output[1])) && eligible(true, DLSS, approved)))
+}
+
+fn render_size(selected: u64, output: [i32; 2], small: bool, approved: Option<(u32, u32)>) -> ([i32; 2], bool) {
+    if output.iter().all(|&v| v > 0) && dlaa(selected, output.map(|v| v as u32), small, approved) {
+        // DLAA uses the exact output, including 1080-line modes.
+        return (output, false);
+    }
+    let mismatch = small && backend(selected) != 0 && f32::from_bits(selected as u32) == 1.0;
+    let scale = if mismatch { f64::from(QUALITY) } else {
+        used(selected).unwrap_or(if selected == NATIVE_CAPTURE { 1.0 } else { 2.0 / 3.0 })
+    };
+    (output.map(|n| side(n, scale)), mismatch)
+}
+
 /// In place of the engine's size for that library, which is the whole output on any console but the smaller one.
 pub(crate) extern "system" fn size(of: usize, width: *mut i32, height: *mut i32, out_width: i32, out_height: i32) -> i32 {
     // SAFETY: the function whose place this took, and the two numbers it writes.
     unsafe {
         let engine: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 = std::mem::transmute(SIZE.load(Acquire));
         engine(of, width, height, out_width, out_height);
-        let ratio = used(taken());
-        let scale = scale();
-        let rendered_w = side(out_width, scale);
-        if out_width > 0 && ratio.is_some() {
+        let selected = taken();
+        let ([rendered_w, rendered_h], mismatch) = render_size(
+            selected, [out_width, out_height], series_s(), BUDGETED.get().copied());
+        let observed = output_key(out_width, out_height);
+        if series_s() && OBSERVED.swap(observed, Relaxed) != observed && mismatch {
+            tracing::warn!(out_width, out_height, "Series S native mode unavailable for this output. Using Quality.");
+        }
+        if out_width > 0 && used(selected).is_some() {
             super::mip_bias::set_scale(Some(rendered_w as f32 / out_width as f32));
         }
         width.write(rendered_w);
-        height.write(side(out_height, scale));
+        height.write(rendered_h);
         height.read()
     }
 }
@@ -820,8 +977,7 @@ struct Feature {
     of: u64,
     handle: usize,
     params: usize,
-    render: [u32; 2],
-    output: [u32; 2],
+    size: FeatureSize,
 }
 
 impl Drop for Feature {
@@ -879,7 +1035,7 @@ struct Features {
 struct Slot {
     feature: Option<Arc<Feature>>,
     /// The sizes there could be none for: not tried again.
-    refused: Option<[[u32; 2]; 2]>,
+    refused: Option<FeatureSize>,
 }
 
 fn kind(desc: *const u8) -> u64 {
@@ -1026,7 +1182,29 @@ fn quality(ratio: f32) -> i32 {
     }
 }
 
-fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32; 2], rr: bool) -> Result<Feature, String> {
+/// Match Normal's feature request. The allocated ceiling may equal the
+/// output even when the current frame is a much smaller SR subrectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeatureSize {
+    capacity: [u32; 2],
+    output: [u32; 2],
+    quality: i32,
+}
+
+impl FeatureSize {
+    fn request(render: [u32; 2], output: [u32; 2], maximum: [u32; 2], rr: bool, allow_dlaa: bool) -> Self {
+        let quality = match quality(render[0] as f32 / output[0].max(1) as f32) {
+            5 if !allow_dlaa || render != output => 2,
+            mode => mode,
+        };
+        let capacity = if rr || quality == 5 { render } else {
+            std::array::from_fn(|i| maximum[i].min(output[i]).max(render[i]))
+        };
+        Self { capacity, output, quality }
+    }
+}
+
+fn make(ngx: &Ngx, flags: u32, list: *mut c_void, size: FeatureSize, of: u64, rr: bool) -> Result<Feature, String> {
     let mut params = std::ptr::null_mut();
     // SAFETY: the core's function, which writes the pointer.
     let result = unsafe { (ngx.allocate)(&mut params) };
@@ -1034,7 +1212,7 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
         return Err(format!("no parameters ({result:#x})"));
     }
     let map = Map { params, layout: ngx.layout };
-    let quality = quality(render[0] as f32 / output[0].max(1) as f32);
+    let FeatureSize { capacity: render, output, quality } = size;
     let has = |flag: u32| flags & flag != 0;
     let mut create = 0;
     for (on, flag) in [
@@ -1092,7 +1270,7 @@ fn make(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32
         return Err(format!("no feature ({result:#x})"));
     }
     tracing::info!("DLSS feature {feature_id}: {}x{} becomes {}x{}, mode {quality}, flags {create:#x}", render[0], render[1], output[0], output[1]);
-    Ok(Feature { handle: handle as usize, params: params as usize, render, output, of: taken() })
+    Ok(Feature { handle: handle as usize, params: params as usize, size, of })
 }
 
 /// Pictures DLSS made, and those it did not.
@@ -1310,25 +1488,25 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
 
 impl Slot {
     fn ensure(&mut self, ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, render: [u32; 2], output: [u32; 2], rr: bool) -> Result<bool, String> {
-        // RR requires a fixed render size. SR can use a subrectangle of the existing allocation.
-        if self.feature.as_ref().is_some_and(|f| f.of == taken() && f.output == output
-            && (f.render == render || (!rr && render[0] <= f.render[0] && render[1] <= f.render[1]))) {
+        let of = taken();
+        let size = FeatureSize::request(render, output, ctx.most, rr,
+            dlaa(of, output, series_s(), BUDGETED.get().copied()));
+        if self.feature.as_ref().is_some_and(|f| f.of == of && f.size == size) {
             return Ok(false);
         }
-        let capacity = if rr { render } else { std::array::from_fn(|i| ctx.most[i].max(render[i])) };
-        if self.refused == Some([capacity, output]) {
+        if self.refused == Some(size) {
             return Err("there is no feature for this size".into());
         }
         drop(self.feature.take());
         let _held = lock();
-        match make(ngx, ctx.flags, list.as_raw(), capacity, output, rr) {
+        match make(ngx, ctx.flags, list.as_raw(), size, of, rr) {
             Ok(feature) => {
                 self.feature = Some(Arc::new(feature));
                 self.refused = None;
                 Ok(true)
             }
             Err(why) => {
-                self.refused = Some([capacity, output]);
+                self.refused = Some(size);
                 Err(why)
             }
         }
@@ -1459,6 +1637,16 @@ pub(super) mod tests {
         let used = evaluate(NGX.get().unwrap(), ctx, list, given, &picture)?;
         assert_eq!(ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr, Some(used));
         Ok(())
+    }
+
+    pub(in crate::render) fn check_sr_mode(context: *mut c_void, quality: i32) {
+        // SAFETY: a live test context observed between calls on its thread.
+        let features = unsafe { &*context.cast::<Context>() }.features.lock().unwrap();
+        let feature = features.sr.feature.as_ref().unwrap();
+        let _held = lock();
+        let map = Map { params: feature.params as *mut Params, layout: NGX.get().unwrap().layout };
+        assert_eq!(map.get_i32(c"PerfQualityValue"), Some(quality));
+        assert_eq!(feature.size.capacity, feature.size.output);
     }
 
     pub(in crate::render) fn last_picture(context: *mut c_void) -> (bool, i32) {
@@ -1617,7 +1805,9 @@ pub(super) mod tests {
         frame_begins();
         assert_eq!(byte, 1);
         resets();
-        assert_eq!((scale(), used(taken())), (1.0, Some(1.0)));
+        // No output has been certified by a title in this fixture.
+        let full = if series_s() { 0.666667 } else { 1.0 };
+        assert_eq!((scale(), used(taken())), (full, Some(full)));
         assert!(active_dlss());
         crate::render::streamline::generate(Some(2.0));
         for id in [FSR, XESS, DLSS] {
@@ -1627,12 +1817,12 @@ pub(super) mod tests {
             frame_begins();
             assert_eq!((byte, backend(taken())), (1, before));
             resets();
-            assert_eq!((backend(taken()), active_dlss(), scale()), (id, id == DLSS, 1.0));
+            assert_eq!((backend(taken()), active_dlss(), scale()), (id, id == DLSS, full));
             assert_eq!(crate::render::streamline::count(), if id == DLSS && crate::render::streamline::frames_there() { 2 } else { 0 });
         }
         assert_eq!(crate::render::streamline::requested(), 2);
         crate::render::streamline::generate(None);
-        assert_eq!(mip_bias::render_ratio(), 1.0);
+        assert_eq!(mip_bias::render_ratio(), full as f32);
         // Off, and another size meanwhile: one change, and none for the size.
         choose(Some(0.0));
         resets();
@@ -1655,7 +1845,7 @@ pub(super) mod tests {
         assert_eq!(mip_bias::render_ratio(), 1712.0 / 2560.0);
         choose_scale(None);
         // Reset to the standalone default at the next engine size reset.
-        let usual = usual_scale();
+        let usual = resolved_scale(usual_scale(), series_s(), DLSS, None);
         byte = 0;
         frame_begins();
         assert_eq!(byte, u8::from(usual != 2.0 / 3.0));

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's console-dependent upscaler defaults (8792e784).
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
@@ -88,7 +89,7 @@ impl Opt {
 
     fn usual(&self) -> String {
         self.profile.map(|i| self.def.choices[i].text.to_owned())
-            .or_else(|| (self.def.target == Target::UpscalerScale).then(|| self.text(f64::from(dlss::usual_scale()))))
+            .or_else(|| (self.def.target == Target::UpscalerScale).then(|| self.text(f64::from(dlss::default_mode()))))
             .or_else(|| self.def.target.layer_default().map(str::to_owned))
             .or_else(|| self.default_limit().map(|v| self.text(v)))
             .or_else(|| self.own.map(|v| self.text(v))).unwrap_or_default()
@@ -1219,22 +1220,34 @@ unsafe fn interface(block: Block, output: (u32, u32)) {
 }
 
 static BASE: OnceLock<usize> = OnceLock::new();
+static EARLY_BUDGET: OnceLock<(u32, u32)> = OnceLock::new();
+
+/// A successful early fit only covers that exact output. With Auto the
+/// first apply may be the first time a size is known. Never patch twice.
+fn budget_matches(early: Option<(u32, u32)>, output: (u32, u32), fit: impl FnOnce() -> bool) -> bool {
+    output.0 > 0 && output.1 > 0 && early.map_or_else(fit, |size| size == output)
+}
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn apply(manager: usize, block: *mut u8, flag: u32) -> u64 {
     let told = state().as_mut().map(|s| {
-        let given = s.opts.iter().any(|o| o.def.at_launch() && o.value().is_some());
         // SAFETY: the engine's settings, which it is about to copy.
         let said = unsafe { applying(s, Block(block)) };
-        (said, s.output.filter(|_| !given))
+        (said, s.output)
     });
     if let Some((Some(said), output)) = told {
         tracing::info!("settings: the engine's first ones: {said}");
-        // (A size it kept itself is not known before.)
         if let (Some((w, h)), Some(&base)) = (output, BASE.get()) {
-            // SAFETY: the program of this build, which makes its pictures after this.
-            if let Err(why) = unsafe { engine::budget::fit(base, w, h) } {
-                tracing::error!("{why}");
+            // system::memory::install must have installed both the enlarged
+            // shared heap and the render pool before title code can run.
+            if budget_matches(EARLY_BUDGET.get().copied(), (w, h), || {
+                // SAFETY: the first settings apply precedes picture creation.
+                match unsafe { engine::budget::fit(base, w, h) } {
+                    Ok(()) => true,
+                    Err(why) => { tracing::error!("{why}"); false }
+                }
+            }) {
+                dlss::approve_output((w, h));
             }
         }
     }
@@ -1372,6 +1385,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     unsafe {
         if let Some((w, h)) = output() {
             engine::budget::fit(base, w, h)?;
+            let _ = EARLY_BUDGET.set((w, h));
         }
         let ours = [(f, apply as *const () as usize, &ORIGINAL), (&manager.needs_update, asked as *const () as usize, &ASKED)];
         for (f, ours, original) in ours {
@@ -1529,6 +1543,16 @@ mod tests {
     }
 
     #[test]
+    fn series_s_needs_a_budget_for_the_settled_size() {
+        let hd = (1920, 1080);
+        assert!(budget_matches(Some(hd), hd, || panic!("already fitted")));
+        assert!(!budget_matches(Some(hd), (2560, 1440), || panic!("cannot patch twice")));
+        assert!(!budget_matches(None, (0, 0), || panic!("invalid output")));
+        assert!(!budget_matches(None, hd, || false));
+        assert!(budget_matches(None, hd, || true));
+    }
+
+    #[test]
     fn sharpness_locks_keep_the_renderers_fraction_between_presets() {
         let mut all = opts("upscaler = dlss\nupscaler_sharpening = off\n");
         for (text, label) in [("0.25", "0.25"), ("25%", "0.25"), ("0.00001", "0.00001"), ("0", "off")] {
@@ -1568,7 +1592,7 @@ mod tests {
             assert_eq!(opt(&mut all, "upscaler").value(), Some(4.0));
             let mode = opt(&mut all, "upscaler_mode");
             assert_eq!((mode.pick, mode.value()), (None, None));
-            assert_eq!(mode.usual(), mode.text(f64::from(dlss::usual_scale())));
+            assert_eq!(mode.usual(), mode.text(f64::from(dlss::default_mode())));
             scaled_defaults(&mut all, IMAGE_QUALITY, [UNSET, 58, UNSET, UNSET, UNSET]);
             let mode = opt(&mut all, "upscaler_mode");
             assert_eq!(mode.value(), Some(0.58));
@@ -1614,7 +1638,7 @@ mod tests {
                 let o = opt(&mut all, key);
                 assert_eq!(o.value(), None);
                 if o.def.target == Target::UpscalerScale {
-                    assert_eq!(o.usual(), o.text(f64::from(dlss::usual_scale())));
+                    assert_eq!(o.usual(), o.text(f64::from(dlss::default_mode())));
                 } else {
                     assert_eq!(o.usual(), o.def.target.layer_default().unwrap());
                 }

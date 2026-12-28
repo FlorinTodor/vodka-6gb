@@ -41,7 +41,9 @@ fn a_plain_picture_comes_out_plain_and_larger() {
     let Some(mut d) = Desk::new("dlss", &[], &[]) else { panic!("no card") };
     println!("{}", dlss::ready(&d.gpu.device).expect("DLSS"));
     let shape = |[w, h]: [u32; 2], format, flags| [3, 0, 0, 0, w, 0, h, 1 | 1 << 16, format, 1, 0, 0, flags, 0u32];
-    for (render, output) in [([1280, 720], [1920, 1080]), ([2560, 1440], [3840, 2160])] {
+    let dlaa = dlss::native_available().then_some(([1664, 936], [1664, 936]));
+    for (render, output) in [([1280, 720], [1920, 1080]), ([2560, 1440], [3840, 2160])].into_iter().chain(dlaa) {
+        dlss::tests::simulate_dlss(true);
         let base = 0xa000 + output[0] as usize * 0x100;
         let want = [0.5, 0.25, 0.125, 1.0];
         let these = [
@@ -51,7 +53,8 @@ fn a_plain_picture_comes_out_plain_and_larger() {
             (shape(output, 10, UNORDERED | TARGET), [0.0; 4]),
         ];
         let textures: Vec<Arc<Tex>> = these.iter().enumerate().map(|(i, (s, _))| d.r.textures.of(base + 0x10 * i, s).expect("a texture")).collect();
-        let context = dlss::tests::begins(render);
+        // The engine can allocate the full output for a Quality dispatch.
+        let context = dlss::tests::begins(output);
         // SAFETY: the context's thread.
         unsafe {
             let mut rec = std::mem::replace(&mut d.rec, Recorder::new(d.r.clone(), d.ctx, false, Arc::default()).unwrap());
@@ -67,6 +70,7 @@ fn a_plain_picture_comes_out_plain_and_larger() {
                 })
                 .unwrap();
                 result.unwrap();
+                dlss::tests::check_sr_mode(context, if render == output { 5 } else { 2 });
                 // Read one settled picture per filter through the normal output.
                 if frame >= 5 {
                     let got = middle(&d, &textures[3].resource, output);
@@ -79,6 +83,7 @@ fn a_plain_picture_comes_out_plain_and_larger() {
         }
         dlss::tests::finish(context);
     }
+    dlss::tests::simulate_dlss(false);
     sharpen::ask(0.0);
     sharpen::ask_mode(0);
     sharpen::trim_disabled();

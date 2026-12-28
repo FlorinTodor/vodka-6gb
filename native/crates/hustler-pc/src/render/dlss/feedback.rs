@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Series S DLAA guard (bc10254c) to Native's checked render pools.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 //! F10 reads existing renderer state. It must not latch a new backend,
 //! request a size reset, initialize a runtime or probe the filesystem.
@@ -59,6 +60,7 @@ struct Status {
     wanted: u64,
     taken: u64,
     prepared: bool,
+    fallback: bool,
     live: bool,
     missing: Option<Unavailable>,
     preset: Option<u32>,
@@ -104,6 +106,9 @@ impl Status {
                 else { "Using TAAU." };
             return format!("{missing} {fallback}").trim_start().to_owned();
         }
+        if self.fallback && !rr && !sharp {
+            return "Series S native mode unavailable. Using Quality.".into();
+        }
         if rr && id != DLSS {
             return format!("Ray Reconstruction needs DLSS. Current selection is {}.", provider(id));
         }
@@ -140,6 +145,8 @@ pub(crate) fn status(key: &str) -> String {
     let wanted = choice();
     Status {
         asked, wanted, taken: TAKEN.load(Acquire), prepared,
+        fallback: backend(wanted) != 0 && requested_scale() >= NEAR_NATIVE
+            && (wanted as u32 == QUALITY.to_bits() || !native_available()),
         live: REQUEST.load(Acquire) != 0,
         missing: if asked == DLSS && backend(wanted) == 0 { dlss_unavailable() } else { None },
         preset: ngx().filter(|n| n.rr_available).map(|n| n.rr_preset),
@@ -157,7 +164,7 @@ mod tests {
     fn state(id: u32) -> Status {
         let wanted = (u64::from(id) << 32) | u64::from(0.5f32.to_bits());
         Status {
-            asked: id, wanted, taken: wanted, prepared: true, live: true, missing: None,
+            asked: id, wanted, taken: wanted, prepared: true, fallback: false, live: true, missing: None,
             preset: Some(4), rr: true, sharpening: true, filter: sharpen::Mode::Rcas, last: 0,
         }
     }
@@ -194,6 +201,10 @@ mod tests {
     fn fallback_and_model_requirements_are_explicit() {
         let mut s = state(DLSS);
         s.last = Pass::default().pack(DLSS);
+        s.fallback = true;
+        for key in ["upscaler", "upscaler_mode"] {
+            assert!(s.text(key).contains("Using Quality"));
+        }
         assert!(s.text("ray_reconstruction").contains("Super Resolution"));
         s.rr = false;
         assert!(s.text("ray_reconstruction").contains("off"));

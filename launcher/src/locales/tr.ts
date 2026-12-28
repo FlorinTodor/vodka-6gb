@@ -2422,4 +2422,7 @@ export default {
   "A mod crashed the game.": "Bir mod oyunu çökertti.",
   "Turn off this mod on the Mods page, or look for an update of it.": "Bu modu Modlar sayfasında kapat veya güncellemesini ara.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Legacy için yapılan modlar Yerel ile çalışmayabilir. Legacy, Ayarlar → Grafikler → Oluşturucu altındadır.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "Oyun yanıt vermeyi bıraktı. Oyun kumanda ararken bir USB veya Bluetooth aygıtı yanıt vermedi.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "İhtiyacın olmayan USB ve Bluetooth aygıtlarını çıkar, sonra tek tek yeniden bağla.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "Yine olursa ayarlardan duraklatma menüsündeki “Oyundan Çık” seçeneğini kapat.",
 } satisfies Record<string, string>

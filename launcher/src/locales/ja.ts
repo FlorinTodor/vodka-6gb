@@ -2570,4 +2570,7 @@ export default {
   "A mod crashed the game.": "MOD が原因でゲームがクラッシュしました。",
   "Turn off this mod on the Mods page, or look for an update of it.": "MOD ページでこの MOD をオフにするか、更新を探してください。",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Legacy 用の MOD はネイティブで動かない場合があります。Legacy は 設定 → グラフィックス → レンダラー にあります。",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "ゲームが応答しなくなりました。コントローラーを探したときに、USB または Bluetooth 機器が応答しませんでした。",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "不要な USB 機器と Bluetooth 機器を外し、1 台ずつ接続し直してください。",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "また起きる場合は、設定でポーズメニューの「ゲームを終了」をオフにしてください。",
 } satisfies Record<string, string>

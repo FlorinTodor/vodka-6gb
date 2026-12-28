@@ -394,6 +394,8 @@ pub(super) struct Diagnostics {
     pub(super) mods: Vec<String>,
     /// How the native renderer's game ended, as its starter says.
     pub(super) native_exit: Option<u32>,
+    /// A USB or Bluetooth device did not answer when the runtime looked for controllers.
+    pub(super) device_stuck: bool,
     /// The runtime printed that it does not know the selected executable.
     pub(super) unknown_build: bool,
     pub(super) shader_pack_error: Option<String>,
@@ -467,6 +469,10 @@ impl Diagnostics {
         }
         self.observe_panic(line, lower);
         self.window_closed |= kind == Kind::Play && lower.contains("title: suspending (window closed)");
+        // The second is what 1.1.3 and earlier said.
+        self.device_stuck |= kind == Kind::Play
+            && lower.contains("host pads:")
+            && (lower.contains("does not answer directinput") || lower.contains("sdl's gamepads did not start within"));
         let trimmed = lower.trim();
         if let Some(file) = loaded_mod(trimmed) {
             self.mods.push(file.to_owned());

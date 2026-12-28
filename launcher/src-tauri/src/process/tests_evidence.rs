@@ -1466,6 +1466,16 @@ fn a_loaded_mod_on_the_crash_stack_is_named_as_a_possible_cause() {
     let watchdog = "larp: unhandled exception 0xc0000005 at larp-image-b99f876b74d4a77f.dll+0x23cf683 (write 0x0)";
     assert_eq!(id(LOADED, &[&[watchdog], &CRASH[1..]].concat()), "watchdog");
     assert_eq!(id(LOADED, &[&[watchdog.replace("23cf683", "29e0880").as_str()], &CRASH[1..]].concat()), "watchdog");
+    // A device that did not answer, as 1.1.3 said it and as it is said now.
+    for stuck in [
+        "2026-12-28T23:10:33.0Z  WARN larp_hle::modules::gameinput: host pads: from XInput, which sees no DualShock 4 or DualSense: SDL's gamepads did not start within 10 s",
+        "2026-12-28T23:10:33.0Z  WARN larp_hle::modules::gameinput::sdl: host pads: a USB or Bluetooth device does not answer DirectInput: SDL starts without it after 4 s.",
+    ] {
+        assert_eq!(id(stuck, &[&[watchdog], &CRASH[1..]].concat()), "device");
+        // Another crash is not its fault.
+        assert_ne!(id(stuck, CRASH), "device");
+        assert!(card(stuck, &[&[watchdog], &CRASH[1..]].concat()).message().starts_with("The game stopped responding. A USB or Bluetooth device"));
+    }
     // The known mission script faults keep their own advice.
     let mission = "larp: unhandled exception 0xc0000005 at larp-image-b99f876b74d4a77f.dll+0x3de5cea";
     assert_eq!(id(LOADED, &[&[mission], &CRASH[1..]].concat()), "mission-call");

@@ -2422,4 +2422,7 @@ export default {
   "A mod crashed the game.": "Mod spowodował awarię gry.",
   "Turn off this mod on the Mods page, or look for an update of it.": "Wyłącz ten mod na stronie Mody lub poszukaj jego aktualizacji.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Mody dla Legacy mogą nie działać z natywnym rendererem. Legacy znajdziesz w Ustawienia → Grafika → Renderer.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "Gra przestała odpowiadać. Urządzenie USB lub Bluetooth nie odpowiedziało, gdy gra szukała kontrolerów.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "Odłącz urządzenia USB i Bluetooth, których nie potrzebujesz, a potem podłączaj je z powrotem pojedynczo.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "Jeśli to się powtórzy, wyłącz w ustawieniach „Wyjdź z gry” w menu pauzy.",
 } satisfies Record<string, string>

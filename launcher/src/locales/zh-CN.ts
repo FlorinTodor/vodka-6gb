@@ -2630,4 +2630,7 @@ export default {
   "A mod crashed the game.": "模组导致游戏崩溃。",
   "Turn off this mod on the Mods page, or look for an update of it.": "请在“模组”页面关闭此模组，或查找它的更新。",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "为 Legacy 制作的模组可能无法用于原生渲染器。Legacy 位于 设置 → 图形 → 渲染器。",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "游戏停止响应。游戏查找手柄时，有一个 USB 或蓝牙设备没有回应。",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "拔下不需要的 USB 设备并断开蓝牙设备，然后逐个重新连接。",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "如果再次发生，请在设置中关闭暂停菜单中的“退出游戏”。",
 } satisfies Record<string, string>

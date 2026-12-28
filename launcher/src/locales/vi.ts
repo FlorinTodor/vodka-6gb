@@ -2593,4 +2593,7 @@ export default {
   "A mod crashed the game.": "Một mod đã làm game gặp sự cố.",
   "Turn off this mod on the Mods page, or look for an update of it.": "Tắt mod này trên trang Mod hoặc tìm bản cập nhật của nó.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Mod làm cho Legacy có thể không chạy với trình gốc. Legacy nằm trong Cài đặt → Đồ họa → Trình kết xuất.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "Trò chơi đã ngừng phản hồi. Một thiết bị USB hoặc Bluetooth không trả lời khi trò chơi tìm tay cầm.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "Rút các thiết bị USB và Bluetooth không cần thiết, rồi kết nối lại từng thiết bị một.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "Nếu lại xảy ra, hãy tắt “Thoát trò chơi” trong menu tạm dừng ở phần cài đặt.",
 } satisfies Record<string, string>

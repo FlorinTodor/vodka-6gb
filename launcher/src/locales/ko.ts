@@ -2622,4 +2622,7 @@ export default {
   "A mod crashed the game.": "모드 때문에 게임이 충돌했습니다.",
   "Turn off this mod on the Mods page, or look for an update of it.": "모드 페이지에서 이 모드를 끄거나 업데이트를 찾아보세요.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Legacy용 모드는 네이티브에서 작동하지 않을 수 있습니다. Legacy는 설정 → 그래픽 → 렌더러에 있습니다.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "게임이 응답을 멈췄습니다. 게임이 컨트롤러를 찾을 때 USB 또는 Bluetooth 장치가 응답하지 않았습니다.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "필요 없는 USB 및 Bluetooth 장치를 분리한 다음 하나씩 다시 연결하세요.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "다시 발생하면 설정에서 일시정지 메뉴의 ‘게임 종료’를 끄세요.",
 } satisfies Record<string, string>

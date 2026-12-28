@@ -2422,4 +2422,7 @@ export default {
   "A mod crashed the game.": "تسبب تعديل في تعطل اللعبة.",
   "Turn off this mod on the Mods page, or look for an update of it.": "أوقف هذا التعديل من صفحة «التعديلات» أو ابحث عن تحديث له.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "قد لا تعمل التعديلات المصممة لـ Legacy مع العارض الأصلي. تجد Legacy في الإعدادات → الرسومات → العارض.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "توقفت اللعبة عن الاستجابة. لم يستجب جهاز USB أو Bluetooth عندما بحثت اللعبة عن أذرع التحكم.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "افصل أجهزة USB و Bluetooth التي لا تحتاج إليها، ثم أعد توصيلها واحدًا تلو الآخر.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "إذا تكرر ذلك، فأوقف «الخروج من اللعبة» في قائمة الإيقاف المؤقت من الإعدادات.",
 } satisfies Record<string, string>

@@ -2647,4 +2647,7 @@ export default {
   "A mod crashed the game.": "Un mod a fait planter le jeu.",
   "Turn off this mod on the Mods page, or look for an update of it.": "Désactivez ce mod sur la page Mods ou cherchez une mise à jour.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Les mods conçus pour Legacy peuvent ne pas fonctionner avec Natif. Legacy se trouve dans Paramètres → Graphismes → Moteur de rendu.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "Le jeu ne répondait plus. Un périphérique USB ou Bluetooth n’a pas répondu quand le jeu a cherché des manettes.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "Débranchez les périphériques USB et Bluetooth dont vous n’avez pas besoin, puis reconnectez-les un par un.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "Si cela se reproduit, désactivez « Quitter le jeu » dans le menu pause dans les paramètres.",
 } satisfies Record<string, string>

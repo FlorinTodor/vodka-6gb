@@ -73,6 +73,7 @@ struct Evidence<'a> {
     archive: Option<&'static str>,
     low_memory: bool,
     watchdog: bool,
+    device_stuck: bool,
     rtss_dlss_fg: bool,
     /// A long wait for the graphics card was under way at the fault.
     card_wait: bool,
@@ -159,6 +160,12 @@ const IN_MOD_STEPS: &[&str] = &[
     "Turn off this mod on the Mods page, or look for an update of it.",
     "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.",
 ];
+const DEVICE_CAUSE: &str = "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.";
+const DEVICE_STEPS: &[&str] = &[
+    "Restart Windows.",
+    "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.",
+    "If it happens again, turn off “Quit Game in the pause menu” in the settings.",
+];
 const MOD_STEPS: &[&str] = &[
     "Turn off Native mods on the Mods page and play the same part again.",
     "If the crash is gone, turn the mods back on one at a time.",
@@ -186,6 +193,7 @@ const RULES: &[Rule] = &[
     Rule("low-memory", |e| e.low_memory, Likely, "Something is using memory the game needs, so the game could not start.", LOW_MEMORY_STEPS),
     Rule("gpu-wait", |e| e.watchdog && e.card_wait, Likely, CARD_WAIT, &[SYSTEM, PROFILE]),
     Rule("gpu-waited", |e| e.watchdog && e.card_waited, Likely, CARD_WAIT, &[SYSTEM, PROFILE]),
+    Rule("device", |e| e.watchdog && e.device_stuck, Likely, DEVICE_CAUSE, DEVICE_STEPS),
     Rule("watchdog", |e| e.watchdog, Likely, "The game may have timed out waiting for a frame or shader compilation.", &["Try Play again to reuse completed shaders.", "Close memory-intensive apps."]),
     Rule("rtss-dlss-fg", |e| e.rtss_dlss_fg, Likely, RTSS_CAUSE, RTSS_STEPS),
     Rule("nvidia-driver", |e| e.module == Some("nvwgf2umx.dll") && e.offset.is_some_and(|at| NVIDIA_SITES.contains(&at)), Likely, NVIDIA_CAUSE, NVIDIA_STEPS),
@@ -248,6 +256,7 @@ pub(super) fn classify(
         native_mod: fault == ACCESS
             && matches!(super::last_unhandled(&lower), Some((ACCESS, _)))
             && stack.native_mod(&diagnostics.mods),
+        device_stuck: diagnostics.device_stuck,
         in_mod: module.is_some_and(|name| diagnostics.mods.iter().any(|m| m.eq_ignore_ascii_case(name))),
         module,
         offset: site.map(|(_, offset)| offset),

@@ -2655,4 +2655,7 @@ export default {
   "A mod crashed the game.": "Игра вылетела из-за мода.",
   "Turn off this mod on the Mods page, or look for an update of it.": "Отключите этот мод на странице «Моды» или найдите его обновление.",
   "Mods made for Legacy may not work with Native. Legacy is under Settings → Graphics → Renderer.": "Моды для Legacy могут не работать с нативным рендерером. Legacy находится в Настройки → Графика → Рендерер.",
+  "The game stopped responding. A USB or Bluetooth device did not answer when the game looked for controllers.": "Игра перестала отвечать. USB- или Bluetooth-устройство не ответило, когда игра искала геймпады.",
+  "Unplug the USB and Bluetooth devices you do not need, then connect them again one at a time.": "Отключите ненужные USB- и Bluetooth-устройства, затем подключайте их обратно по одному.",
+  "If it happens again, turn off “Quit Game in the pause menu” in the settings.": "Если это повторится, отключите в настройках «Выйти из игры» в меню паузы.",
 } satisfies Record<string, string>

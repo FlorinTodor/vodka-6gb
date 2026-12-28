@@ -802,3 +802,74 @@ test('the PortWatch test keeps XeSS, whose Ultra Quality renders the same size',
   assert.equal(app.values.upscaler_mode, 'ultra quality')
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'portwatch')
 })
+
+test('PortWatch returns test-only settings after a tier edit and restart, once', async () => {
+  const storage = new Map()
+  const localStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }
+  const app = fixture()
+  app.localStorage = localStorage
+  Object.assign(app.config.launch, { resolution: '1920x1080', ultrawide: true, rt: 'off' })
+  Object.assign(app.values, { frame_generation: '3x', perf_overlay: 'simple', draw_scale: '92%' })
+  const before = { ...app.config.launch }
+  await clickPreset(app, 'portwatch')
+  app.values.draw_scale = '90%'
+  const next = fixture()
+  Object.assign(next, { config: structuredClone(app.config), values: { ...app.values }, localStorage })
+  await clickPreset(next, 'performance')
+  assert.deepEqual({ ...next.config.launch }, before)
+  assert.equal(next.values.frame_generation, '3x')
+  assert.equal(next.values.perf_overlay, 'simple')
+  assert.equal(next.values.draw_scale, '70%')
+  assert.equal(next.customPreset().settings.draw_scale, '92%')
+  next.values.frame_generation = 'off'
+  await clickPreset(next, 'balanced')
+  assert.equal(next.values.frame_generation, 'off')
+})
+
+test('PortWatch preserves later manual overrides and Undo restores its pending return', async () => {
+  const app = fixture()
+  Object.assign(app.config.launch, { resolution: '1920x1080', ultrawide: true, rt: 'off' })
+  Object.assign(app.values, { frame_generation: '3x', perf_overlay: 'simple' })
+  await clickPreset(app, 'portwatch')
+  app.config.launch.resolution = '2560x1440'
+  app.values.perf_overlay = 'off'
+  await clickPreset(app, 'quality')
+  assert.equal(app.config.launch.resolution, '2560x1440')
+  assert.equal(app.values.perf_overlay, 'off')
+  assert.equal(app.config.launch.ultrawide, true)
+  assert.equal(app.values.frame_generation, '3x')
+  app.undoGraphicsPreset()
+  assert.equal(app.values.frame_generation, 'off')
+  await clickPreset(app, 'balanced')
+  assert.equal(app.values.frame_generation, '3x')
+  assert.equal(app.config.launch.resolution, '2560x1440')
+})
+
+test('matching PortWatch by hand does not give the launcher ownership of those settings', async () => {
+  const app = fixture()
+  app.config.activeProfile = 'Mine'
+  app.boot = { defaultLaunch: { console: 'series-s', resolution: 'default', ultrawide: false, rt: 'off' } }
+  const test = app.graphicsPresets().find(item => item.id === 'portwatch')
+  Object.assign(app.values, test.settings)
+  Object.assign(app.config.launch, test.launch)
+  await clickPreset(app, 'balanced')
+  assert.equal(app.config.launch.resolution, test.launch.resolution)
+  assert.equal(app.values.perf_overlay, test.settings.perf_overlay)
+})
+
+test('reapplying PortWatch never saves the test as Custom or replays a pinned rate', async () => {
+  const app = fixture()
+  Object.assign(app.values, { frame_generation: '3x', draw_scale: '92%' })
+  await clickPreset(app, 'portwatch')
+  app.values.draw_scale = '90%'
+  await clickPreset(app, 'portwatch')
+  app.config.linux = { pins: { frame_generation: '2x' } }
+  await clickPreset(app, 'performance')
+  assert.equal(app.config.launch.console, 'series-s')
+  assert.ok(!('frame_generation' in app.writes.at(-1)))
+  delete app.config.linux
+  app.values.frame_generation = '4x'
+  await clickPreset(app, 'custom')
+  assert.equal(app.values.draw_scale, '92%')
+  assert.equal(app.values.frame_generation, '4x')
+})

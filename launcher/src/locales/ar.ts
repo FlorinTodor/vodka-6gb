@@ -2414,7 +2414,7 @@ export default {
   "The server list could not be loaded.": "تعذّر تحميل قائمة الخوادم.",
   "No server matches.": "لا يوجد خادم مطابق.",
   "Play online": "اللعب عبر الإنترنت",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "تنضم اللعبة إلى الخادم بعد تحميل العالم. قد يطلب منك الخادم أولًا قبول تنزيل. زر اللعب العادي يبدأ من دون خادم.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "تنضم اللعبة إلى الخادم بعد تحميل العالم. قد يطلب منك الخادم أولًا قبول تنزيل. لا يُحمَّل FasterMP إلا عند بدء اللعبة من هنا.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "استخدم من 3 إلى 16 حرفًا إنجليزيًا أو رقمًا. يُسمح بالمسافات و_ و- في الوسط.",
   "This server cannot be joined from here.": "لا يمكن الانضمام إلى هذا الخادم من هنا.",
   "FasterMP": "FasterMP",

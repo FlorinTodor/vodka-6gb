@@ -592,6 +592,8 @@ fn every_action_removes_stale_managed_values_and_inherits_user_overrides() {
                 let mut expected: BTreeMap<_, _> = MANAGED
                     .split_whitespace()
                     .map(|key| (format!("LARP_{key}"), None))
+                    // Only Play online sets these two.
+                    .chain(["VODKA_PLAY_ONLINE", "SIXM_LAUNCH_JOIN"].map(|key| (key.to_owned(), None)))
                     .collect();
                 expected.extend(
                     set.into_iter()

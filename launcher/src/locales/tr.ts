@@ -2414,7 +2414,7 @@ export default {
   "The server list could not be loaded.": "Sunucu listesi yüklenemedi.",
   "No server matches.": "Eşleşen sunucu yok.",
   "Play online": "Çevrimiçi oyna",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "Oyun, dünya yüklenince sunucuya katılır. Sunucu önce bir indirmeyi kabul etmeni isteyebilir. Normal Oyna düğmesi sunucusuz başlatır.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "Oyun, dünya yüklenince sunucuya katılır. Sunucu önce bir indirmeyi kabul etmeni isteyebilir. FasterMP yalnızca oyunu buradan başlattığında yüklenir.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "3 ila 16 İngilizce harf veya rakam kullan. Arada boşluk, _ ve - kullanılabilir.",
   "This server cannot be joined from here.": "Bu sunucuya buradan katılamazsın.",
   "FasterMP": "FasterMP",

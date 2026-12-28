@@ -17,9 +17,9 @@ function fixture(fasterMp, more = {}) {
   const s = {
     calls, nodes, mods: { fasterMp, noMods: false }, ready: true, config: { launch: { disableNativeMods: false } }, icons: {}, stored: 'Alex',
     t: text => text, tx: text => text, esc: text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
-    renderSwitch: (_kind, key, _label, on) => `[${key} ${on}]`, el: id => nodes[id], isBusyProcess: () => !!s.busy, profileEditBlocked: () => !!s.busy,
+    el: id => nodes[id], isBusyProcess: () => !!s.busy, profileEditBlocked: () => !!s.busy,
     renderPane: () => { s.html = s.render() }, refreshMods: async () => s.renderPane(), saveConfig: async () => calls.push('save'),
-    flashSaved() {}, setNotice: text => calls.push(String(text)), setFasterMp: async on => { calls.push(`install ${on}`) },
+    flashSaved() {}, setNotice: text => calls.push(String(text)), installFasterMp: async () => { calls.push('install'); s.mods.fasterMp = s.offline ? s.mods.fasterMp : { installed: true, enabled: true } },
     invoke: async (command, args) => {
       if (command === 'multiplayer_name') return s.stored
       if (command === 'multiplayer_servers') { calls.push('list'); if (s.offline) throw 'offline'; return list }
@@ -32,8 +32,8 @@ function fixture(fasterMp, more = {}) {
 const on = { installed: true, enabled: true }
 const plain = value => JSON.parse(JSON.stringify(value))
 
-test('nothing is asked from the server list before FasterMP is on', async () => {
-  for (const mod of [null, { installed: false, enabled: false }, { installed: true, enabled: false }]) {
+test('nothing is asked from the server list before FasterMP is installed', async () => {
+  for (const mod of [null, { installed: false, enabled: false }]) {
     const s = fixture(mod)
     await s.openMultiplayer()
     assert.deepEqual(s.calls, [])
@@ -68,9 +68,31 @@ test('Play online saves the name and hands the chosen server to this start only'
     ['join_at_start', { server: { join: 'cars.example:30120', fingerprint: 'cd'.repeat(32), mode: 'story' } }],
     ['join_at_start', { server: null }],
   ])
-  const without = fixture({ installed: false, enabled: false })
-  await without.handOverServer()
-  assert.deepEqual(without.calls, [])
+})
+
+test('there is no switch: only Play online starts the game with FasterMP', async () => {
+  const s = fixture({ ...on })
+  await s.openMultiplayer()
+  assert.doesNotMatch(s.html, /checkbox|role="switch"|data-launcher/)
+  assert.match(s.html, /FasterMP loads only when you start the game here/)
+  const shell = modules.find(module => module.fileName === 'shell.ts').getText()
+  assert.match(shell, /playOnline\(\(\) => launchProcess\('play', false, true\)\)/)
+  assert.equal(shell.match(/launchProcess\([^)]*true\)/g).filter(call => !call.includes("'shaders'")).length, 1)
+  assert.match(shell, /if \(online\) await handOverServer\(\)\s+await invoke<void>\('start_process', \{[^}]*\{\}, online \}\)/)
+})
+
+test('files that a mod profile parked are taken back first', async () => {
+  const s = fixture({ installed: true, enabled: false })
+  await s.openMultiplayer()
+  s.calls.length = 0
+  await s.playOnline(async () => s.calls.push('play'))
+  assert.deepEqual(plain(s.calls), ['install', ['set_multiplayer_name', { name: 'Alex' }], 'play'])
+  const locked = fixture({ installed: true, enabled: false })
+  await locked.openMultiplayer()
+  locked.offline = true
+  locked.calls.length = 0
+  await locked.playOnline(async () => locked.calls.push('play'))
+  assert.deepEqual(locked.calls, ['install'])
 })
 
 test('it needs a name, FasterMP and mods that are on', async () => {
@@ -78,7 +100,7 @@ test('it needs a name, FasterMP and mods that are on', async () => {
   for (const [name, fits] of [['abc', 1], ['Alex Rivera', 1], ['a_b-c 9', 1], ['ab', 0], ['-abc', 0], ['a  b', 0], ['Player', 0], ['Zoë', 0], ['x'.repeat(17), 0], ['Sixteen letters1', 1]]) {
     assert.equal(s.nameFits(name), !!fits, name)
   }
-  for (const change of [s => { s.stored = null }, s => { s.mods.fasterMp.enabled = false }, s => { s.config.launch.disableNativeMods = true }, s => { s.busy = true }]) {
+  for (const change of [s => { s.stored = null }, s => { s.config.launch.disableNativeMods = true }, s => { s.busy = true }]) {
     const s = fixture({ ...on })
     change(s)
     await s.openMultiplayer()

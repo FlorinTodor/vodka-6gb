@@ -2647,7 +2647,7 @@ export default {
   "The server list could not be loaded.": "Не удалось загрузить список серверов.",
   "No server matches.": "Подходящих серверов нет.",
   "Play online": "Играть по сети",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "Игра подключится к серверу, когда загрузится мир. Сервер может сначала попросить разрешить загрузку. Обычная кнопка «Играть» запускает игру без сервера.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "Игра подключится к серверу, когда загрузится мир. Сервер может сначала попросить разрешить загрузку. FasterMP загружается, только если запустить игру здесь.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "Используйте от 3 до 16 английских букв или цифр. Внутри допустимы пробелы, _ и -.",
   "This server cannot be joined from here.": "Отсюда к этому серверу подключиться нельзя.",
   "FasterMP": "FasterMP",

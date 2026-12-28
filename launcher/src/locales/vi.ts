@@ -2585,7 +2585,7 @@ export default {
   "The server list could not be loaded.": "Không tải được danh sách máy chủ.",
   "No server matches.": "Không có máy chủ phù hợp.",
   "Play online": "Chơi trực tuyến",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "Game tham gia máy chủ khi thế giới đã tải xong. Máy chủ có thể yêu cầu bạn chấp nhận tải xuống trước. Nút Chơi thông thường khởi động không có máy chủ.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "Game tham gia máy chủ khi thế giới đã tải xong. Máy chủ có thể yêu cầu bạn chấp nhận tải xuống trước. FasterMP chỉ được tải khi bạn khởi động game tại đây.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "Dùng 3 đến 16 chữ cái tiếng Anh hoặc chữ số. Cho phép dấu cách, _ và - ở giữa.",
   "This server cannot be joined from here.": "Không thể tham gia máy chủ này từ đây.",
   "FasterMP": "FasterMP",

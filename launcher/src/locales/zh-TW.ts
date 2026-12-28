@@ -2639,7 +2639,7 @@ export default {
   "The server list could not be loaded.": "無法載入伺服器清單。",
   "No server matches.": "沒有符合的伺服器。",
   "Play online": "線上遊玩",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "世界載入完成後，遊戲會加入伺服器。伺服器可能會先請你接受下載。一般的「開始遊戲」按鈕不會加入伺服器。",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "世界載入完成後，遊戲會加入伺服器。伺服器可能會先請你接受下載。只有從這裡啟動遊戲時才會載入 FasterMP。",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "請使用 3 到 16 個英文字母或數字，中間可使用空格、_ 和 -。",
   "This server cannot be joined from here.": "無法從這裡加入此伺服器。",
   "FasterMP": "FasterMP",

@@ -17,7 +17,7 @@ type Vise = {
 /** Quit Game in the pause menu, an optional download. */
 export type QuitGame = { installed: boolean; enabled: boolean; ownVise: boolean }
 /** FasterMP, a multiplayer mod, an optional download. */
-export type FasterMp = { installed: boolean; enabled: boolean; changing?: boolean }
+export type FasterMp = { installed: boolean; enabled: boolean; changing?: boolean } // Not enabled: a mod profile parked it.
 export interface ModList {
   profiles?: ModProfiles | null
   folders: { path: string; exists: boolean; default: boolean; fromEnv: boolean }[]

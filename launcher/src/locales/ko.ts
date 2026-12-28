@@ -2614,7 +2614,7 @@ export default {
   "The server list could not be loaded.": "서버 목록을 불러오지 못했습니다.",
   "No server matches.": "일치하는 서버가 없습니다.",
   "Play online": "온라인 플레이",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "월드를 불러오면 게임이 서버에 참가합니다. 서버가 먼저 다운로드 허용을 요청할 수 있습니다. 일반 플레이 버튼은 서버 없이 시작합니다.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "월드를 불러오면 게임이 서버에 참가합니다. 서버가 먼저 다운로드 허용을 요청할 수 있습니다. FasterMP는 여기서 게임을 시작할 때만 불러옵니다.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "영문자 또는 숫자 3~16자를 사용하세요. 중간에 공백, _, -를 쓸 수 있습니다.",
   "This server cannot be joined from here.": "여기서는 이 서버에 참가할 수 없습니다.",
   "FasterMP": "FasterMP",

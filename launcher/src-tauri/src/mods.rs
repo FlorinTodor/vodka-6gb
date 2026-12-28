@@ -850,7 +850,7 @@ pub fn list(config: &Config) -> ModList {
     ModList {
         folders,
         faster_mp: fastermp::status(&mods),
-        mods,
+        mods: mods.into_iter().filter(|m| !fastermp::owns(&m.name)).collect(),
         quit_game: quit_game::status(vise.as_ref()),
         vise,
         warnings,

@@ -7,9 +7,9 @@ import { t } from '../i18n'
 import { saveConfig } from '../persistence'
 import { el, isBusyProcess, profileEditBlocked, tx } from '../render'
 import { state } from '../state'
-import { esc, renderSwitch } from '../ui'
+import { esc } from '../ui'
 import { type Page, views } from '../views'
-import { setFasterMp } from './fastermp'
+import { installFasterMp } from './fastermp'
 import './multiplayer.css'
 
 export type Server = {
@@ -73,7 +73,7 @@ function modsOff(): boolean {
 }
 
 function playBlocked(): boolean {
-  return !state.mods?.fasterMp?.enabled || modsOff() || !nameFits(name) || isBusyProcess() || !state.ready
+  return !state.mods?.fasterMp?.installed || modsOff() || !nameFits(name) || isBusyProcess() || !state.ready
 }
 
 function render(): string {
@@ -90,11 +90,10 @@ function render(): string {
   }
   const bad = !!name && !nameFits(name)
   return `<div class="mp-page">${intro}
-    <section class="card">
-      <label class="mod-row"><span><bdi>FasterMP</bdi><small>${tx(mod.enabled ? modsOff() ? 'Mods are off' : 'On' : 'Off')}</small></span>
-        ${renderSwitch('launcher', 'fasterMp', 'FasterMP', mod.enabled, !!mod.changing || profileEditBlocked())}</label>
-      ${mod.enabled && modsOff() && !state.mods.noMods ? `<button type="button" class="btn sm" id="mp-mods-on">${tx('Turn on mods')}</button>` : ''}
-    </section>
+    ${modsOff() ? `<section class="card">
+      <p>${tx('Mods are off')}</p>
+      ${state.mods.noMods ? '' : `<button type="button" class="btn sm" id="mp-mods-on">${tx('Turn on mods')}</button>`}
+    </section>` : ''}
     <section class="card">
       <h2 class="card-title"><label for="mp-name">${tx('Your name')}</label></h2>
       <input class="input" id="mp-name" maxlength="16" autocomplete="off" spellcheck="false" dir="ltr" value="${esc(name)}" aria-describedby="mp-name-help" aria-invalid="${bad}">
@@ -108,7 +107,7 @@ function render(): string {
     </section>
     <section class="card mp-start">
       <button type="button" class="btn primary" id="mp-play" data-action="play-online" ${playBlocked() ? 'disabled' : ''}>${icons.play}${tx('Play online')}</button>
-      <p class="setting-desc">${tx('The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.')}</p>
+      <p class="setting-desc">${tx('The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.')}</p>
     </section>
   </div>`
 }
@@ -134,7 +133,7 @@ async function refreshServers(): Promise<void> {
   }
 }
 
-/** When the page is opened. Nothing asks the server list before the mod is on. */
+/** When the page is opened. Nothing asks the server list before the mod is there. */
 export async function openMultiplayer(): Promise<void> {
   await views.refreshMods()
   if (!nameRead) {
@@ -142,20 +141,24 @@ export async function openMultiplayer(): Promise<void> {
     nameRead = true
     views.renderPane('Multiplayer')
   }
-  if (state.mods?.fasterMp?.enabled && !servers && !failed) await refreshServers()
+  if (state.mods?.fasterMp?.installed && !servers && !failed) await refreshServers()
 }
 
-/** The server for the start that begins now. A start without one takes an earlier choice back. */
+/** The server for the start by Play online that begins now. One without a server takes an earlier choice back. */
 export async function handOverServer(): Promise<void> {
   const server = joining
   joining = undefined
   if (server) await invoke('join_at_start', { server: { join: server.join, fingerprint: server.fingerprint, mode: server.mode } })
   // Not worth a refused start: the mod drops an old choice by itself after 15 minutes.
-  else if (state.mods?.fasterMp?.installed) await invoke('join_at_start', { server: null }).catch(() => undefined)
+  else await invoke('join_at_start', { server: null }).catch(() => undefined)
 }
 
 export async function playOnline(play: () => Promise<void>): Promise<void> {
   if (playBlocked()) return
+  if (!state.mods?.fasterMp?.enabled) {
+    await installFasterMp()
+    if (!state.mods?.fasterMp?.enabled) return
+  }
   try {
     await invoke('set_multiplayer_name', { name })
   } catch (error) {
@@ -170,7 +173,7 @@ function wire(): void {
     const node = el<T>(id)
     if (node) node[event] = () => run(node)
   }
-  on('mp-install', 'onclick', () => { void setFasterMp(true).then(openMultiplayer) })
+  on('mp-install', 'onclick', () => { void installFasterMp().then(openMultiplayer) })
   on('mp-refresh', 'onclick', () => { void refreshServers() })
   on<HTMLInputElement>('mp-search', 'oninput', node => { query = node.value; drawRows() })
   on<HTMLInputElement>('mp-name', 'oninput', node => {

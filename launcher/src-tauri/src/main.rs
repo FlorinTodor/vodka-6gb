@@ -532,10 +532,12 @@ async fn play_native(
 async fn start_process(
     app: AppHandle,
     state: State<'_, Launcher>,
-    config: Config,
+    mut config: Config,
     kind: process::Kind,
     changes: Values,
+    online: bool,
 ) -> Reply<()> {
+    config.online = online && kind == process::Kind::Play;
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || launch_process(app, &state, Some(config), kind, changes))
         .await.map_err(|e| e.to_string())?
@@ -993,11 +995,11 @@ async fn set_quit_game(state: State<'_, Launcher>, config: Config, enabled: bool
         .map_err(|error| error.to_string())?
 }
 
-// The first time, this downloads the mod.
+// Downloads the mod if it is not there yet.
 #[tauri::command]
-async fn set_faster_mp(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
+async fn install_faster_mp(state: State<'_, Launcher>, config: Config) -> Reply<()> {
     let state = state.inner().clone();
-    async_runtime::spawn_blocking(move || change_mod(&state, || mods::fastermp::set(&config, enabled)))
+    async_runtime::spawn_blocking(move || change_mod(&state, || mods::fastermp::install(&config)))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1237,7 +1239,7 @@ fn main() {
             toggle_vise,
             toggle_vise_item,
             set_quit_game,
-            set_faster_mp,
+            install_faster_mp,
             multiplayer_name,
             set_multiplayer_name,
             multiplayer_servers,

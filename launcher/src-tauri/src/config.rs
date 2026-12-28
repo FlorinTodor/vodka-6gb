@@ -388,6 +388,9 @@ pub struct Config {
     pub language: String,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// Only for the start that Play online makes now. Never read or saved.
+    #[serde(skip)]
+    pub online: bool,
 }
 
 impl Default for Config {
@@ -403,6 +406,7 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
+            online: false,
         }
     }
 }

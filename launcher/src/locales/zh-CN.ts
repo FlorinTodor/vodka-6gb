@@ -2622,7 +2622,7 @@ export default {
   "The server list could not be loaded.": "无法加载服务器列表。",
   "No server matches.": "没有匹配的服务器。",
   "Play online": "在线游玩",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "世界加载完成后，游戏会加入服务器。服务器可能会先请你接受下载。普通的“开始游戏”按钮不会加入服务器。",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "世界加载完成后，游戏会加入服务器。服务器可能会先请你接受下载。只有从这里启动游戏时才会加载 FasterMP。",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "请使用 3 到 16 个英文字母或数字，中间可以使用空格、_ 和 -。",
   "This server cannot be joined from here.": "无法从这里加入该服务器。",
   "FasterMP": "FasterMP",

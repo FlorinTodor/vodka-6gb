@@ -571,7 +571,7 @@ function renderPane(...only: Tab[]): void {
   updateChrome()
 }
 
-async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void> {
+async function launchProcess(kind: ProcessKind, playAfter = false, online = false): Promise<void> {
   const installing = kind === 'play' ? state.runtimeAuto?.active : undefined
   if (state.starting && installing) {
     const stopped = state.runtimeAuto!.stop(true)
@@ -617,8 +617,8 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
           edit !== state.cacheEdit || revision !== state.updateRevision || !pathsReady(kind, state.pathStates)) return
     }
     if (kind === 'shaders') setPlayWhenDone(playAfter)
-    if (kind === 'play') await handOverServer()
-    await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+    if (online) await handOverServer()
+    await invoke<void>('start_process', { config: state.config, kind, changes: {}, online })
   } catch (error) {
     if (kind === 'shaders') setPlayWhenDone(false)
     state.telemetry.startedAt = null
@@ -891,7 +891,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await launchProcess('shaders', true)
       break
     case 'play-online':
-      await playOnline(() => launchProcess('play'))
+      await playOnline(() => launchProcess('play', false, true))
       break
     case 'hero-play':
     case 'topbar-launch':

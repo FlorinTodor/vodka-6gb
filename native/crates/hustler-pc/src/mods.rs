@@ -12,6 +12,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+/// Set by the launcher's Play online button, the only start that loads FasterMP.
+const PLAY_ONLINE: &str = "VODKA_PLAY_ONLINE";
+
 /// Plugin hosts that load the `.asi` files beside them themselves.
 const ASI_HOSTS: &[&str] = &["vicehook.dll"];
 
@@ -261,7 +264,9 @@ pub fn load_mods() {
         }
     }
     let (late, now) = split_late(folders);
-    *LATE.lock().unwrap_or_else(|e| e.into_inner()) = late;
+    if enabled(PLAY_ONLINE) {
+        *LATE.lock().unwrap_or_else(|e| e.into_inner()) = late;
+    }
     load_folders(now, load_library, report);
 }
 
@@ -291,10 +296,11 @@ mod tests {
         let exe = env::current_exe().unwrap();
         if exe.ends_with(CHILD) {
             super::load_mods();
+            super::load_late_mods();
             // With one test thread, libtest leaves the test name on the current line.
             println!();
             // DllMain sets each module's name to its actual loaded path.
-            for file in ["first.dll", "ViceHook.dll", "plugin.asi", "installed.dll", "local.dll", "xinput1_4.dll"] {
+            for file in ["first.dll", "ViceHook.dll", "plugin.asi", "installed.dll", "local.dll", "xinput1_4.dll", "sixm.dll"] {
                 if let Some(path) = env::var_os(file) {
                     let path = PathBuf::from(path);
                     let dir = path.parent().unwrap().file_name().unwrap();
@@ -344,7 +350,7 @@ mod tests {
             .arg(source).arg("-o").arg(&dll).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         for file in ["custom/first.dll", "custom/ViceHook.dll", "custom/plugin.asi", "install/mods/FIRST.DLL",
-            "install/mods/installed.dll", "install/xinput1_4.dll", "generation/mods/local.dll"] {
+            "install/mods/installed.dll", "install/mods/sixm.dll", "install/xinput1_4.dll", "generation/mods/local.dll"] {
             fs::copy(&dll, dir.join(file)).unwrap();
         }
         let hash = super::digest::sha256(fs::File::open(&dll).unwrap()).unwrap();
@@ -373,6 +379,15 @@ mod tests {
             (out.lines().filter(|l| l.starts_with("attached ")).collect::<Vec<_>>().join("\n"), log.into_owned())
         };
         let run = |only, off, custom| launch(only, off, custom, true, false);
+        // FasterMP is there in every run here. Only Play online loads it.
+        let online = Command::new(&child)
+            .args(["--exact", "mods::tests::win64_mod_loading", "--nocapture"])
+            .env_remove("LARP_MODS_DIR").env_remove("LARP_MODS_DIR_ONLY").env_remove("LARP_NO_MODS").env_remove("VODKA_NATIVE_VISE")
+            .env("VODKA_NATIVE_INSTALL_DIR", dir.join("install"))
+            .env(super::PLAY_ONLINE, "1")
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&online.stdout);
+        assert!(online.status.success() && log.contains("attached sixm.dll in mods"), "{log}");
         let (loaded, log) = run(false, false, true);
         assert!(log.contains("Mod first loaded (") && log.contains("Mod plugin: left to ViceHook.dll") && !log.contains(r"\\?\"), "{log}");
         let hosted = "attached first.dll in custom\nattached ViceHook.dll in custom";

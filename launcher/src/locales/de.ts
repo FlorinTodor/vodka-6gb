@@ -2414,7 +2414,7 @@ export default {
   "The server list could not be loaded.": "Die Serverliste konnte nicht geladen werden.",
   "No server matches.": "Kein passender Server.",
   "Play online": "Online spielen",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "Das Spiel tritt dem Server bei, sobald die Welt geladen ist. Der Server kann dich vorher um einen Download bitten. Der normale Spielen-Knopf startet ohne Server.",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "Das Spiel tritt dem Server bei, sobald die Welt geladen ist. Der Server kann dich vorher um einen Download bitten. FasterMP wird nur geladen, wenn du das Spiel hier startest.",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "Nimm 3 bis 16 englische Buchstaben oder Ziffern. Dazwischen sind Leerzeichen, _ und - erlaubt.",
   "This server cannot be joined from here.": "Diesem Server kannst du von hier aus nicht beitreten.",
   "FasterMP": "FasterMP",

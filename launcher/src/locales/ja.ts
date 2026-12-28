@@ -2562,7 +2562,7 @@ export default {
   "The server list could not be loaded.": "サーバー一覧を読み込めませんでした。",
   "No server matches.": "一致するサーバーがありません。",
   "Play online": "オンラインでプレイ",
-  "The game joins the server once the world has loaded. The server may ask you to accept a download first. The normal Play button starts without a server.": "ワールドの読み込みが終わるとサーバーに参加します。先にダウンロードの許可を求められることがあります。通常のプレイボタンはサーバーなしで開始します。",
+  "The game joins the server once the world has loaded. The server may ask you to accept a download first. FasterMP loads only when you start the game here.": "ワールドの読み込みが終わるとサーバーに参加します。先にダウンロードの許可を求められることがあります。FasterMP はここからゲームを開始したときだけ読み込まれます。",
   "Use 3 to 16 English letters or digits. Spaces, _ and - are allowed inside.": "英字または数字 3～16 文字にしてください。途中に空白、_、- を使えます。",
   "This server cannot be joined from here.": "このサーバーにはここから参加できません。",
   "FasterMP": "FasterMP",

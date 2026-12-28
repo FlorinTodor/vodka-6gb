@@ -1,7 +1,8 @@
 //! FasterMP, a multiplayer mod by other authors, an optional download.
 //!
 //! It is not part of this package. The launcher fetches its two files from
-//! FasterMP's own site, and only when the player turns the setting on. Its
+//! FasterMP's own site, and only when the player installs it. The game loads
+//! them only in a start by Play online ([`prepare`]), never in another. Its
 //! releases come every few days and servers want a matching one, so no fixed
 //! checksum is kept here: the release key FasterMP publishes with its source
 //! must have signed the manifest that names both files. From then on the mod
@@ -25,6 +26,9 @@ const CLIENT: &str = "sixm.dll";
 /// Goes first: without it the client does nothing.
 const HOST: &str = "sixm_host.dll";
 const FILES: [&str; 2] = [HOST, CLIENT];
+/// Without it the game leaves FasterMP out (`PLAY_ONLINE` in `apps/larp/src/mods.rs` and
+/// `native/crates/hustler-pc/src/mods.rs`). No `LARP_` name: those count for the shader caches.
+const PLAY_ONLINE: &str = "VODKA_PLAY_ONLINE";
 /// Turns off FasterMP's usage counts.
 const NO_ANALYTICS: &str = "FASTERMP_NO_ANALYTICS";
 /// Tells the mod to take the server from [`JOIN_FILE`] at this start.
@@ -36,8 +40,9 @@ const LIST: &str = "https://fastermp.app/api/servers";
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FasterMp {
-    /// Both files are there, on or off.
+    /// Both files are there, maybe parked by a mod profile.
     pub installed: bool,
+    /// Play online can load both as they are.
     pub enabled: bool,
 }
 
@@ -63,13 +68,20 @@ pub(super) fn status(mods: &[ModEntry]) -> Option<FasterMp> {
     })
 }
 
-/// Keeps FasterMP's usage counts off in a game started from here.
-pub(crate) fn private(config: &Config, game: &mut std::process::Command) {
-    if status(&scan_mods(config)).is_some_and(|mod_| mod_.enabled) {
-        game.env(NO_ANALYTICS, "1");
-        if data_dir().is_some_and(|dir| dir.join(JOIN_FILE).is_file()) {
-            game.env(LAUNCH_JOIN, "1");
-        }
+/// Whether this is one of FasterMP's files. The Multiplayer page has them, not the list of mods.
+pub(super) fn owns(name: &str) -> bool {
+    cfg!(windows) && FILES.iter().any(|own| own.eq_ignore_ascii_case(name))
+}
+
+/// Lets the game load FasterMP if Play online starts it, with its usage counts off.
+pub(crate) fn prepare(config: &Config, game: &mut std::process::Command) {
+    game.env_remove(PLAY_ONLINE).env_remove(LAUNCH_JOIN);
+    if !config.online || !cfg!(windows) {
+        return;
+    }
+    game.env(PLAY_ONLINE, "1").env(NO_ANALYTICS, "1");
+    if data_dir().is_some_and(|dir| dir.join(JOIN_FILE).is_file()) {
+        game.env(LAUNCH_JOIN, "1");
     }
 }
 
@@ -237,9 +249,10 @@ fn save_choice(dir: &Path, choice: Option<&Choice>) -> Result<()> {
     quit_game::write(&file, format!("{} {} {mode}", choice.join, choice.fingerprint.to_ascii_lowercase()).as_bytes())
 }
 
-pub fn set(config: &Config, enabled: bool) -> Result<()> {
+/// Puts both files where the game finds them. Downloads only what is not there yet.
+pub fn install(config: &Config) -> Result<()> {
     ensure!(cfg!(windows), "FasterMP is available on Windows only");
-    change(config, enabled, &RELEASE_KEY, fetch)
+    install_from(config, &RELEASE_KEY, fetch)
 }
 
 fn scan_mods(config: &Config) -> Vec<ModEntry> {
@@ -247,10 +260,10 @@ fn scan_mods(config: &Config) -> Vec<ModEntry> {
     native_mods(&native_folders(config, extra_dir(config), &mut warnings), &mut warnings)
 }
 
-fn change(config: &Config, enabled: bool, key: &[u8; 32], fetch: impl Fn(&str, u64) -> Result<Vec<u8>>) -> Result<()> {
+fn install_from(config: &Config, key: &[u8; 32], fetch: impl Fn(&str, u64) -> Result<Vec<u8>>) -> Result<()> {
     let mods = scan_mods(config);
     let missing: Vec<&str> = FILES.into_iter().filter(|name| file(&mods, name).is_none()).collect();
-    if enabled && !missing.is_empty() {
+    if !missing.is_empty() {
         // Beside the other file, if a player's own copy is half there.
         let dir = match FILES.iter().find_map(|name| file(&mods, name)) {
             Some(other) => other.folder.clone(),
@@ -266,8 +279,8 @@ fn change(config: &Config, enabled: bool, key: &[u8; 32], fetch: impl Fn(&str, u
         }
     }
     for name in FILES {
-        if let Some(entry) = file(&scan_mods(config), name).filter(|m| m.enabled != enabled) {
-            set_enabled(config, &entry.path, enabled)?;
+        if let Some(entry) = file(&scan_mods(config), name).filter(|m| !m.enabled) {
+            set_enabled(config, &entry.path, true)?;
         }
     }
     Ok(())
@@ -380,28 +393,46 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn it_installs_two_files_and_goes_off_and_on_without_another_download() {
+    fn it_installs_two_files_and_takes_parked_ones_back_without_another_download() {
         let s = setup();
-        let counts_off = || {
-            let mut game = std::process::Command::new("game");
-            private(&s.config, &mut game);
-            game.get_envs().any(|(name, value)| name == NO_ANALYTICS && value.is_some())
-        };
         assert_eq!(state(&s.config), FasterMp { installed: false, enabled: false });
-        assert!(!counts_off());
-        change(&s.config, true, &key(), site(OLDEST)).unwrap();
-        assert!(counts_off());
+        install_from(&s.config, &key(), site(OLDEST)).unwrap();
         assert_eq!(state(&s.config), FasterMp { installed: true, enabled: true });
         assert_eq!(fs::read(s.mods.join(CLIENT)).unwrap(), b"MZ client");
         assert_eq!(fs::read_dir(&s.mods).unwrap().count(), 2);
         // What the mod's own updater put there stays.
         fs::write(s.mods.join(CLIENT), b"MZ newer").unwrap();
-        change(&s.config, false, &key(), never).unwrap();
+        // As a new mod profile does.
+        for name in FILES {
+            set_enabled(&s.config, &s.mods.join(name), false).unwrap();
+        }
         assert_eq!(state(&s.config), FasterMp { installed: true, enabled: false });
-        assert!(!s.mods.join(CLIENT).exists() && !s.mods.join(HOST).exists(), "the game no longer loads it");
-        change(&s.config, true, &key(), never).unwrap();
+        install_from(&s.config, &key(), never).unwrap();
         assert!(state(&s.config).enabled);
         assert_eq!(fs::read(s.mods.join(CLIENT)).unwrap(), b"MZ newer");
+        // No switch for it among the other mods.
+        fs::write(s.mods.join("menu.dll"), b"MZ").unwrap();
+        let names: Vec<_> = list(&s.config).mods.into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["menu.dll"]);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn only_play_online_lets_the_game_load_it() {
+        let mut s = setup();
+        install_from(&s.config, &key(), site(OLDEST)).unwrap();
+        let env = |config: &Config| {
+            let mut game = std::process::Command::new("game");
+            prepare(config, &mut game);
+            [PLAY_ONLINE, NO_ANALYTICS].map(|key| game.get_envs().any(|(name, value)| name == key && value.is_some()))
+        };
+        assert_eq!(env(&s.config), [false, false]);
+        s.config.online = true;
+        assert_eq!(env(&s.config), [true, true]);
+        // Neither the settings file nor a page's settings can turn it on.
+        let saved = serde_json::to_value(&s.config).unwrap();
+        assert!(saved.get("online").is_none());
+        assert!(!serde_json::from_value::<Config>(saved).unwrap().online);
     }
 
     #[test]
@@ -412,7 +443,7 @@ mod tests {
         fs::create_dir(&extra).unwrap();
         s.config.paths.mods_dir = extra.clone();
         fs::write(extra.join("sixm.dll.disabled"), b"MZ old").unwrap();
-        change(&s.config, true, &key(), site(OLDEST)).unwrap();
+        install_from(&s.config, &key(), site(OLDEST)).unwrap();
         assert!(state(&s.config).enabled);
         assert_eq!(fs::read(extra.join(CLIENT)).unwrap(), b"MZ client");
         assert!(extra.join(HOST).exists() && !s.mods.exists());
@@ -432,13 +463,13 @@ mod tests {
             assert!(why.ends_with("Nothing was changed."), "{why}");
             assert!(!s.mods.exists());
         };
-        refused(change(&s.config, true, &key(), with(CLIENT, b"MZ another")));
-        refused(change(&s.config, true, &key(), with(HOST, b"MZ another")));
-        refused(change(&s.config, true, &key(), with("update.sig", b"00")));
-        refused(change(&s.config, true, &key(), with("update.json", br#"{"build":999,"sha256":"","host_sha256":""}"#)));
-        refused(change(&s.config, true, &key(), site(OLDEST - 1)));
-        refused(change(&s.config, true, &RELEASE_KEY, &good));
-        assert!(change(&s.config, true, &key(), |_, _| bail!("offline")).is_err());
+        refused(install_from(&s.config, &key(), with(CLIENT, b"MZ another")));
+        refused(install_from(&s.config, &key(), with(HOST, b"MZ another")));
+        refused(install_from(&s.config, &key(), with("update.sig", b"00")));
+        refused(install_from(&s.config, &key(), with("update.json", br#"{"build":999,"sha256":"","host_sha256":""}"#)));
+        refused(install_from(&s.config, &key(), site(OLDEST - 1)));
+        refused(install_from(&s.config, &RELEASE_KEY, &good));
+        assert!(install_from(&s.config, &key(), |_, _| bail!("offline")).is_err());
         assert!(!s.mods.exists());
     }
 

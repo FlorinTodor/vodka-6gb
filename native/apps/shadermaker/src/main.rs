@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Makes `render.pack`, the PC programs the game is drawn with, on the player's own PC and from the player's own copy of the game: nothing
 //! made from the game has to come with the port. `MAKE.cmd` starts it (docs/PC_RENDER.md, "A pack from your own game").
@@ -55,8 +56,15 @@ const STOPPED: i32 = 0xC000_013A_u32 as i32;
 type Result<T> = std::result::Result<T, String>;
 type Pairs = BTreeSet<(u64, u64)>;
 
+#[path = "../../runner_hint.rs"]
+mod runner_hint;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(message) = runner_hint::explain_wrong_program(env!("CARGO_BIN_NAME"), &args) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let done = match args.first().map(String::as_str) {
         Some("settings") => Job::of(&args[1..]).and_then(|job| {
             println!("{}", asked_settings(&job)?);

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 //! The native renderer (`native/` in the repository): another program that draws
 //! from the game's own data instead of what the console version records. It
 //! understands the same settings, saves and `LARP_*` variables, so its command
@@ -72,13 +73,16 @@ pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static
 }
 
 /// Fetches the native renderer if an update by an older launcher left it out.
-pub(super) fn ensure_there(root: &Path, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
-    if root.join(FOLDER).join(EXE).is_file() {
-        return Ok(());
+pub(super) fn ensure_there(root: &Path, can_fetch: bool, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
+    const MISSING: &str = "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.";
+    let folder = root.join(FOLDER);
+    let complete = || crate::updater::native_binaries().all(|name| folder.join(name).is_file());
+    if !complete() {
+        ensure!(can_fetch, MISSING);
+        fetch().context(MISSING)?;
+        ensure!(complete(), MISSING);
     }
-    fetch().context(
-        "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Normal under Settings → Graphics → Renderer.",
-    )
+    Ok(())
 }
 
 fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind: Kind, nvidia: bool) -> Command {
@@ -116,6 +120,9 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
         .arg("--hosted");
     if nvidia {
         child.arg("--nvidia");
+    }
+    if kind == Kind::Play && launch.prepare_mode == "full" && !launch.lazy_pipelines {
+        child.arg("--warmup-learned");
     }
     child
 }
@@ -157,6 +164,9 @@ mod tests {
             assert_eq!(child.get_program(), exe);
             let mut want = vec![args.into(), config.paths.game_dir.clone().into_os_string(), "--hosted".into()];
             want.extend(nvidia.then(|| std::ffi::OsString::from("--nvidia")));
+            if kind == Kind::Play {
+                want.push("--warmup-learned".into());
+            }
             assert_eq!(child.get_args().collect::<Vec<_>>(), want);
             let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
             let has = |name: &str| envs[std::ffi::OsStr::new(name)].unwrap().to_owned();
@@ -259,17 +269,54 @@ mod tests {
     }
 
     #[test]
+    fn shorter_preparation_and_lazy_pipelines_skip_learned_warmup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = config(root);
+        for (mode, lazy) in [("balanced", false), ("fast", false), ("full", true)] {
+            config.launch.prepare_mode = mode.into();
+            config.launch.lazy_pipelines = lazy;
+            let child = command_for(Path::new(EXE), &Command::new("normal"), &config, root, Kind::Play, false);
+            assert!(!child.get_args().any(|arg| arg == "--warmup-learned"));
+        }
+    }
+
+    #[test]
+    fn only_complete_native_installations_can_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let missing = ensure_there(root, false, || unreachable!()).unwrap_err();
+        assert!(format!("{missing:#}").ends_with("Graphics → Renderer."));
+        let offline = ensure_there(root, true, || anyhow::bail!("offline")).unwrap_err();
+        assert_eq!(format!("{offline:#}"), format!("{missing}: offline"));
+        let folder = root.join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        let binaries = [EXE, "hustler.exe", "hustler_game.dll", "shadermaker.exe", "packtool.exe"];
+        for name in binaries {
+            fs::write(folder.join(name), b"binary").unwrap();
+        }
+        for name in binaries {
+            let path = folder.join(name);
+            fs::remove_file(&path).unwrap();
+            for can_fetch in [false, true] {
+                let error = ensure_there(root, can_fetch, || {
+                    assert!(can_fetch);
+                    Ok(())
+                }).unwrap_err();
+                assert_eq!(format!("{error:#}"), missing.to_string());
+            }
+            ensure_there(root, true, || Ok(fs::write(&path, b"binary")?)).unwrap();
+            ensure_there(root, true, || unreachable!()).unwrap();
+        }
+    }
+
+    #[test]
     fn only_play_and_preparation_are_the_native_renderers() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = config(temp.path());
         assert!(chosen(&config, Kind::Play) && chosen(&config, Kind::Shaders) && !chosen(&config, Kind::Profile));
         let normal = Command::new("normal");
         let root = temp.path().join("app");
-        let missing = ensure_there(&root, || anyhow::bail!("offline")).unwrap_err();
-        assert!(format!("{missing:#}").contains("choose Normal") && format!("{missing:#}").ends_with("offline"));
-        fs::create_dir_all(root.join(FOLDER)).unwrap();
-        fs::write(root.join(FOLDER).join(EXE), b"exe").unwrap();
-        ensure_there(&root, || unreachable!()).unwrap();
         command(&normal, &config, &root, Kind::Play).unwrap();
         config.launch.renderer = "normal".into();
         assert!(!chosen(&config, Kind::Play));

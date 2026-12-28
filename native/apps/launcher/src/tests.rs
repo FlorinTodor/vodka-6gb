@@ -532,7 +532,7 @@ fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
     let config = ["--launcher-config", path.to_str().unwrap()];
     fs::write(
         &path,
-        r#"{"launch":{"resolution":"3440x1440","streamBudget":1024,"cardBudget":4096,
+        r#"{"launch":{"resolution":"3441x1440","streamBudget":1024,"cardBudget":4096,
         "dstorageCacheGb":4,"gpuCrashDiagnostics":true,"allowNvidiaProfile":true,"nvidia":true}}"#,
     )
     .unwrap();
@@ -897,6 +897,9 @@ fn optional_upscalers_are_enabled_only_for_staged_packages() {
         for (name, value, folder) in [("FSR", amd, "fsr"), ("XESS", intel, "xess")] {
             assert_eq!(vars[OsStr::new(&format!("LARP_PC_{name}"))], Some(OsStr::new(value)));
             assert_eq!(vars[OsStr::new(&format!("LARP_{name}_PATH"))], Some(dir.0.join(folder).as_os_str()));
+        }
+    }
+}
 
 #[test]
 fn standalone_mods_require_consent_and_validation_always_disables_them() {
@@ -936,6 +939,7 @@ fn only_windows_10_gets_direct3d_from_the_package_for_preparation() {
     assert_eq!(folder(false, true), None);
     assert_eq!(folder(true, false), Some(dir.0.join("player files").join("sdk").join("D3D12")));
     assert_eq!(folder(true, true), Some(dir.0.parent().unwrap().join("D3D12")));
+}
 
 #[test]
 fn every_launcher_preset_reaches_standalone_play() {
@@ -945,6 +949,7 @@ fn every_launcher_preset_reaches_standalone_play() {
         let session = dir.session("play", &["--resolution", size]).unwrap();
         assert!(session.runtime(&dir.0, false).get_envs().any(|(key, v)| key == "LARP_RESOLUTION" && v == Some(OsStr::new(size))));
     }
+    assert!(dir.session("play", &["--resolution", "3440x1440"]).is_ok());
     assert!(dir.session("play", &["--resolution", "3441x1440"]).is_err());
 }
 

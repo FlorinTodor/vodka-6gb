@@ -527,10 +527,7 @@ impl Session {
             "default" => "auto",
             other => other,
         });
-        if !matches!(
-            resolution,
-            "auto" | "1280x720" | "1664x936" | "1920x1080" | "2560x1440" | "3840x2160"
-        ) {
+        if resolution != "auto" && larp_game::settings::output_choice(resolution).is_none() {
             return Err(
                 "Unsupported native resolution. Use --resolution auto or a listed size.".into(),
             );

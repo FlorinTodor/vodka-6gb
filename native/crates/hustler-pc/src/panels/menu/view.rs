@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -67,6 +68,24 @@ impl Visual {
         self.drag = None;
         self.mapping.clear();
     }
+}
+
+fn generation_report(state: &MenuState, choice: Choice, key: &str) -> Report {
+    let Some(rate) = state.forced_xess.filter(|_| matches!(key, MULTIPLIER | GENERATOR)) else {
+        return generation::report(&state.live, choice, key);
+    };
+    // F10 still edits the profile. Diagnose the session's actual request,
+    // including a lower device limit, even while previewing another provider.
+    let forced = Choice { rate, saved: Some(Backend::Xess), run: Some(Backend::Xess) };
+    let mut report = generation::report(&state.live, forced, key);
+    let why = format!("LARP_XESS_FG requests XeSS {rate}x.");
+    report.notice = Some(match report.notice {
+        Some(advice) => format!("{why} {advice}"),
+        None => format!("{why} Remove it and restart to use saved settings."),
+    });
+    report.tag.get_or_insert_with(|| "Environment".into());
+    report.applies = Some("Without override");
+    report
 }
 
 impl Item {
@@ -271,7 +290,7 @@ impl Menu {
             let here = self.places[self.leaf] == index;
             let changed = item.changed(&layout);
             let control = item.control(here && (self.listening || capturing), here && self.armed, &layout, look, &snapshot);
-            let report = generation::report(&snapshot.live, choice, item.key);
+            let report = generation_report(&snapshot, choice, item.key);
             let tag = if here && confirm {
                 Some(Tag { text: "Not applied".into(), warn: true })
             } else if let Some(text) = &report.tag {
@@ -993,6 +1012,26 @@ mod tests {
         m.act(Do::Down, now);
         assert_eq!(m.act(Do::Enter, now), []);
         assert_eq!(m.act(Do::Enter, now), [Act::Told("reset_pad")]);
+    }
+
+    #[test]
+    fn xess_override_keeps_the_actual_limit_and_missing_runtime_visible_on_both_rows() {
+        use generation::{Blocked, Cap};
+        let mut state = MenuState { forced_xess: Some(4), ..Default::default() };
+        state.live.upscaling = true;
+        state.live.switch_xess = true;
+        let choice = Choice { rate: 1, saved: Some(Backend::Fsr), run: None };
+        for key in [MULTIPLIER, GENERATOR] {
+            state.live.generators[2] = Ok(Cap { most: 2, known: true });
+            let report = generation_report(&state, choice, key);
+            assert_eq!(report.applies, Some("Without override"));
+            assert_eq!(report.tag.as_deref(), Some("2x maximum"));
+            assert!(report.notice.unwrap().contains("LARP_XESS_FG requests XeSS 4x. Limited to 2x."));
+            state.live.generators[2] = Err(Blocked::NotInstalled);
+            let report = generation_report(&state, choice, key);
+            assert!(report.blocked && report.notice.unwrap().contains("XeSS frame generation is not installed"));
+        }
+        assert_eq!(generation_report(&state, choice, "upscaler"), Report::default());
     }
 
     #[test]

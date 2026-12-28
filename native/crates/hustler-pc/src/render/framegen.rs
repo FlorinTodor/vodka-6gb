@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -44,20 +45,73 @@ pub(super) enum Generator {
 
 static CHOICE: AtomicU32 = AtomicU32::new(0);
 
+/// Only an explicit LARP_XESS_FG overrides the profile. The desktop's
+/// regular Native launch passes settings.ini, so F10 can still change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Xess {
+    Profile,
+    Disabled,
+    Rate(u32),
+}
+
+impl Xess {
+    fn from_env(text: Option<&str>) -> Self {
+        match text.map(str::trim) {
+            None | Some("") => Self::Profile,
+            Some(value) => match value.trim_end_matches(['x', 'X']).parse() {
+                Ok(rate @ 2..=4) => Self::Rate(rate),
+                _ => Self::Disabled,
+            },
+        }
+    }
+
+    fn current() -> Self {
+        static REQUEST: std::sync::OnceLock<Xess> = std::sync::OnceLock::new();
+        *REQUEST.get_or_init(|| {
+            let request = Self::from_env(std::env::var("LARP_XESS_FG").ok().as_deref());
+            match request {
+                Self::Rate(n) => tracing::info!("LARP_XESS_FG requests XeSS {n}x for this run"),
+                Self::Disabled => tracing::info!("LARP_XESS_FG disables XeSS frame generation for this run"),
+                Self::Profile => {}
+            }
+            request
+        })
+    }
+
+    fn rate(self) -> Option<u32> {
+        if let Self::Rate(rate) = self { Some(rate) } else { None }
+    }
+
+    // These are extra frames, not the multiplier displayed in the menu.
+    fn request(self) -> (u32, u32) {
+        match self {
+            Self::Rate(rate) => (3, rate - 1),
+            _ => (CHOICE.load(Relaxed), streamline::requested()),
+        }
+    }
+
+    fn available(self) -> bool {
+        self != Self::Disabled && !xefg::failed() && xefg::there()
+    }
+}
+
 pub(crate) fn choose(value: Option<f64>) {
     CHOICE.store(value.unwrap_or_default() as u32, Relaxed);
 }
 
 pub(crate) fn available() -> bool {
-    dlss::any() && (streamline::frames_there() || fsrfg::there() || xefg::there())
+    let xess = Xess::current();
+    dlss::any() && (xess.available() || (xess.rate().is_none() && (streamline::frames_there() || fsrfg::there())))
 }
 
 pub(super) fn intel_requested() -> bool {
-    CHOICE.load(Relaxed) == 3
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
+    choice == 3 && count != 0 && xess.available()
 }
 
 pub(super) fn allows_dlss() -> bool {
-    CHOICE.load(Relaxed) <= 1
+    Xess::current().request().0 <= 1
 }
 
 fn select(choice: u32, count: u32, active: bool, dlss: bool, fsr: bool, intel: bool) -> Option<Generator> {
@@ -80,13 +134,13 @@ fn owner(choice: u32, dlss: bool, fsr: bool, intel: bool) -> bool {
 
 /// Take one decision for both presents. F10 can change it concurrently.
 pub(super) fn plan() -> (Option<Generator>, bool) {
-    let choice = CHOICE.load(Relaxed);
+    let xess = Xess::current();
+    let (choice, count) = xess.request();
     let dlss = streamline::frames_there() && dlss::active_dlss();
-    let (fsr, intel) = (fsrfg::there(), xefg::there());
-    let count = streamline::requested();
-    // Auto need not initialize XeLL for a run with generation off. Keep an
-    // existing proxy through a live disable and through menus.
-    let wants_intel = owner(choice, dlss, fsr, intel) && (choice == 3 || count != 0 || xefg::presents());
+    let (fsr, intel) = (fsrfg::there(), xess.available());
+    // Off never reserves the Intel proxy at startup. Keep an existing
+    // proxy across live disables and menus until another provider takes over.
+    let wants_intel = intel && owner(choice, dlss, fsr, intel) && (count != 0 || xefg::presents());
     if wants_intel && streamline::ready() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -98,7 +152,7 @@ pub(super) fn plan() -> (Option<Generator>, bool) {
 }
 
 pub(super) fn on() -> bool {
-    streamline::requested() != 0 && plan().0.is_some()
+    Xess::current().request().1 != 0 && plan().0.is_some()
 }
 
 /// Facts about one completed base frame. A pending F10 edit must never
@@ -170,6 +224,7 @@ pub(crate) struct MenuState {
     pub(crate) rate: u32,
     pub(crate) presenting: &'static str,
     pub(crate) provider: Option<larp_overlay::generation::Backend>,
+    pub(crate) forced_xess: Option<u32>,
 }
 
 // Report the renderer's selection only if that path can present.
@@ -187,7 +242,8 @@ fn available_auto(selected: Option<Generator>, ready: bool, intel_failed: bool) 
 pub(crate) fn generation() -> Option<MenuState> {
     use larp_overlay::generation::{Backend, Blocked, Cap, Live};
     let last = last_output()?;
-    let (dlss, fsr, intel) = (streamline::frames_there(), fsrfg::there(), xefg::there());
+    let xess = Xess::current();
+    let (dlss, fsr, intel) = (streamline::frames_there(), fsrfg::there(), xess.available());
     let ready = streamline::ready();
     // Match plan(), including its DLSS upscaler requirement and proxy ownership.
     let active = dlss::active();
@@ -204,7 +260,7 @@ pub(crate) fn generation() -> Option<MenuState> {
         most: last.frames.limit.clamp(2, if provider == Backend::Dlss { 6 } else { 4 }),
         known: backend == Some(provider) && last.frames.limit >= 2 && last.frames.accepted > 1,
     };
-    let generators = [
+    let mut generators = [
         if ready && nvidia {
             Ok(measured(Backend::Dlss))
         } else if ready && dlss {
@@ -219,7 +275,9 @@ pub(crate) fn generation() -> Option<MenuState> {
         } else {
             Err(Blocked::NotInstalled)
         },
-        if xefg::failed() {
+        if xess == Xess::Disabled {
+            Err(Blocked::Unsupported("LARP_XESS_FG disables XeSS frame generation. Remove it and restart."))
+        } else if xefg::failed() {
             Err(Blocked::Stopped)
         } else if !intel {
             Err(Blocked::NotInstalled)
@@ -229,6 +287,11 @@ pub(crate) fn generation() -> Option<MenuState> {
             Ok(measured(Backend::Xess))
         },
     ];
+    let auto = if xess.rate().is_some() {
+        // A missing Intel runtime cannot fall through to another generator.
+        generators[..2].fill(Err(Blocked::Unsupported("LARP_XESS_FG requests XeSS for this run.")));
+        generators[2].is_ok().then_some(Backend::Xess)
+    } else { auto };
     Some(MenuState {
         live: Live {
             generators,
@@ -241,6 +304,7 @@ pub(crate) fn generation() -> Option<MenuState> {
         frames: last.frames,
         presenting: last.name,
         rate: streamline::requested() + 1,
+        forced_xess: xess.rate(),
         provider: Backend::from_setting(CHOICE.load(Relaxed) as f64),
     })
 }
@@ -811,6 +875,73 @@ mod tests {
         assert!(!owner(0, true, false, true));
         assert!(!owner(0, false, true, true));
         assert!(!owner(2, false, false, true));
+    }
+
+    #[test]
+    fn xess_startup_uses_normal_multipliers_without_replacing_saved_preferences() {
+        // Each process gets one startup decision and its own presentation globals.
+        const CASE: &str = "VODKA_TEST_XESS_OVERRIDE";
+        if let Ok(case) = std::env::var(CASE) {
+            let request = Xess::current();
+            let forced = match case.as_str() {
+                "profile" => None,
+                "disabled" => Some(0),
+                rate => Some(rate.parse::<u32>().unwrap()),
+            };
+            assert_eq!(request, match forced {
+                None => Xess::Profile,
+                Some(0) => Xess::Disabled,
+                Some(n) => Xess::Rate(n),
+            });
+            for provider in 0..=3 {
+                choose(Some(provider as f64));
+                for count in 0..=5 {
+                    streamline::generate(Some(count as f64));
+                    let (which, extra) = match forced {
+                        Some(rate @ 2..=4) => (3, rate - 1),
+                        _ => (provider, count),
+                    };
+                    assert_eq!(request.request(), (which, extra));
+                    assert_eq!(allows_dlss(), which <= 1);
+                    let intel = forced != Some(0) && xefg::there();
+                    assert_eq!(intel_requested(), which == 3 && extra > 0 && intel);
+                    let selected = select(which, extra, true, true, true, request.available());
+                    if which == 3 {
+                        assert_eq!(selected, (extra > 0 && intel).then_some(Generator::Xess(extra.min(3))));
+                        assert_eq!(plan().1, extra > 0 && intel);
+                    } else if extra != 0 {
+                        assert_eq!(selected, Some(if which == 2 { Generator::Fsr } else { Generator::Dlss(extra) }));
+                    }
+                    let menu = generation().unwrap();
+                    assert_eq!(menu.forced_xess, forced.filter(|&n| n != 0));
+                    assert_eq!(menu.rate, count + 1);
+                    assert_eq!(menu.provider, larp_overlay::generation::Backend::from_setting(provider as f64));
+                    if forced == Some(0) {
+                        assert!(matches!(menu.live.generators[2], Err(larp_overlay::generation::Blocked::Unsupported(_))));
+                    }
+                }
+            }
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("native-xess-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for file in ["libxess_fg.dll", "libxell.dll"] {
+            std::fs::write(root.join(file), b"discovery fixture only").unwrap();
+        }
+        for (text, expected) in [("", "profile"), ("  ", "profile"), ("0", "disabled"), ("off", "disabled"),
+            ("junk", "disabled"), ("1", "disabled"), ("5x", "disabled"), ("6", "disabled"),
+            (" 2X ", "2"), ("3x", "3"), ("4", "4")] {
+            for present in ["0", "1"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CASE, expected).env("LARP_XESS_FG", text)
+                    .env("LARP_PC_XESS", present).env("LARP_XESS_PATH", &root)
+                    .output().unwrap();
+                let log = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && log.contains("1 passed"), "{text:?} {present}: {log}");
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

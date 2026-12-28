@@ -745,12 +745,20 @@ from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBU
 FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
 LARP_FRAME_GENERATION accepts 2 through 6 as multipliers, just like 2x through 6x. Use 0 or off to disable generation. The older 1 alias still means 2x.
 
+For direct runtime launches and manual `--hosted` launches, `LARP_XESS_FG` accepts 2, 3 or 4 with an optional x.
+This requests XeSS for the entire run, even if the saved multiplier is Off. The two F10 rows still edit the
+profile. Remove the override and restart to use those edits. A blank value follows the profile. Any other
+nonblank value, including 0 or off, disables XeSS generation only. An explicit XeSS choice never falls
+back to another generator. The Windows desktop launcher clears this managed variable and Native reads
+the profile directly. Standalone helper launches isolate the environment.
+
 DLSS 5x and 6x need [a compatible RTX 50 driver and runtime](https://www.nvidia.com/en-us/geforce/news/dlss-4-5-dynamic-multi-frame-generation-6x-mode-released/).
 Streamline reports the number of frames it can add to each rendered frame. A 6x request needs five extra frames.
 A saved choice can exceed that limit. Check the accepted setting and actual output in F10. The MFG Unlocker,
 DLSS INT8 generation and custom helpers retain their previous 4x ceiling. XeSS stays at up to 4x and FSR at 2x.
 
-In F10, highlight either the multiplier or the generator. The selected value is the request. The status line
+In F10, highlight either the multiplier or the generator. The selected value is the request unless an
+`LARP_XESS_FG` override is shown. The status line
 shows the provider on the last completed frame, its limit, the accepted setting and how many pictures it showed.
 The numbers include the original frame. For example, FSR can accept 2x and show 1x on the first frame.
 A missing driver count appears as `--`. A failed present clears the previous sample. If a switch is refused,
@@ -767,8 +775,10 @@ FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between
 both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
 (2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.
 
-Choose `xess` before starting to keep Streamline off the device and window. A native swap chain can change to or from XeSS in play.
-Restart to change between Streamline and XeSS. If Intel declines the window, ordinary DXGI presents it. Switching generation off and on
+To reserve the window for XeSS at startup, choose `xess` and a multiplier of at least 2x with both
+the XeSS frame generation and XeLL libraries installed. With generation Off or either library missing, Streamline can start.
+If Streamline owns the window, save the XeSS choice and multiplier and restart. An ordinary DXGI swap chain
+can switch to or from XeSS during play. If Intel declines the window, ordinary DXGI presents it. Switching generation off and on
 works in play. Upscaling alone needs none of the frame generation libraries.
 
 ## DLSS Super Resolution presets

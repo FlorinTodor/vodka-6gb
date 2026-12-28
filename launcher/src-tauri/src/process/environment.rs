@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 use super::*;
@@ -447,7 +448,10 @@ fn build_for_adapter(
         Values::new()
     };
     let choice = FrameGenChoice::resolve(|key| ctx.inherited(key), &saved_settings);
+    // Windows clears inherited managed keys. Native reads this profile
+    // directly, so deriving a second LARP_XESS_FG would pin live F10 edits.
     if kind == Kind::Play
+        && !(cfg!(windows) && launch.renderer == "native")
         && let Some(rate) = choice.xess
     {
         child.env("LARP_XESS_FG", rate.to_string());

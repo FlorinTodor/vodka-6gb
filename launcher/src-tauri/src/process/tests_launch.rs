@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 use super::*;
 
 #[test]
@@ -561,6 +562,25 @@ fn play_sets_dlss_int8_environment_only_when_enabled() {
         env[std::ffi::OsStr::new("LARP_DLSS_INT8_DIR")],
         Some(runtime.as_os_str())
     );
+}
+
+#[test]
+fn native_reads_saved_xess_without_an_environment_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut cfg = shader_config(root);
+    let normal = cfg.launch.renderer.clone();
+    for rate in ["2x", "3x", "4x", "off"] {
+        set_frame_generation(&cfg, "xess", rate);
+        cfg.launch.renderer = "native".into();
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_DATA_DIR"), Some(cfg.paths.data_dir.as_os_str()));
+        assert_eq!(child_env(&child, "LARP_XESS_FG"), None);
+        cfg.launch.renderer.clone_from(&normal);
+        let child = prepare_command(&cfg, root, Kind::Play).unwrap();
+        let expected = rate.strip_suffix('x').map(std::ffi::OsStr::new);
+        assert_eq!(child_env(&child, "LARP_XESS_FG"), expected);
+    }
 }
 
 #[test]

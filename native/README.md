@@ -179,7 +179,9 @@ The same options work with plan. Play checks the files before starting. Neither 
 **Play native** uses the desktop's NVIDIA package choices with the settings active at Native startup.
 On RTX 20 and 30, DLSS INT8 takes priority when selected. Otherwise, Unlock frame generation applies to
 DLSS requests starting at 2x on RTX 20 and 30 and 3x on RTX 40. Auto also qualifies. FSR and Off skip
-the unlocker. XeSS reserves presentation at startup and skips both packages. Changing packages requires a restart.
+the unlocker. Selecting XeSS with a multiplier of at least 2x and both XeSS frame generation and XeLL
+libraries installed reserves presentation at startup and skips both packages. With generation Off or either
+library missing, Streamline can start. Changing packages requires a restart.
 
 Managed files are checked on each start, including replacements. Play native checks the standalone SDK first,
 then the desktop installation. The installation's INT8 files are staged in the Native cache so the mode file

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use the shared panel theme and drawing during Native startup.
 // VODKA Continued, 2026-12-28. Report live cache activity on the shared shader card.
 // VODKA Continued, 2026-12-28. Use ClemEsBot1's shared progress and alert layout (6ada08ad).
 // VODKA Continued, 2026-12-28. Show Normal's Render scale when Native falls back to TAAU (ce75e9b6).
@@ -58,7 +59,6 @@ fn pane(picture: larp_overlay::Picture, at: [u32; 2]) -> Pane {
 pub(crate) mod pointer;
 mod load;
 mod menu;
-mod page;
 mod paint;
 mod progress;
 pub(crate) mod waiting;

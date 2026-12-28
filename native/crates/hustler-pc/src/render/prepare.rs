@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Map the Native preparation worker to skuzadev's shader progress stages (47fa12ac).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-27. Forward desktop Stop to the early preparation wait.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
@@ -198,6 +199,19 @@ struct Far {
     done: u32,
 }
 
+impl Far {
+    fn stage(self, elapsed: Duration, part: f32, left: Option<Duration>) -> waiting::Stage {
+        if self.missing == 0 {
+            waiting::Stage::Checking(elapsed.as_secs())
+        } else if self.made >= self.missing {
+            waiting::Stage::Finishing
+        } else {
+            // The cost estimate can run out before the last job returns.
+            waiting::Stage::Preparing { part: part.clamp(0.0, 0.99), left }
+        }
+    }
+}
+
 /// (Noughts at first.)
 #[repr(C)]
 struct Sheet {
@@ -390,7 +404,7 @@ fn compiled_for(head: &[u8], places: &Places, amd: bool, early: bool) {
         }
         // (When the rest turns out to take longer, the time says so; what is done does not become less.)
         part = part.max(far.done as f32 / far.work.max(1) as f32);
-        waiting::at(part, speed.left(Instant::now(), far));
+        waiting::at(far.stage(began.elapsed(), part, speed.left(Instant::now(), far)));
         let wish = waiting::wish();
         // (What the other process has begun may take some more seconds.)
         match wish {

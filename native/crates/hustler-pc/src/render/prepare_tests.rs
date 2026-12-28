@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check the startup stage against actual worker counts.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 // VODKA Continued, 2026-12-26. Learned pipeline warmup inspired by Nyutt, Hustler PR 2 (GPL-3.0-or-later).
@@ -196,6 +197,22 @@ fn both_see_the_same_sheet() {
     let read = one.names();
     assert_eq!(read, many[..read.len()]);
     assert_eq!(read.len(), (16 << 10) / (many[0].len() + 1));
+}
+
+#[test]
+fn startup_stages_follow_outstanding_jobs_even_when_the_estimate_runs_out() {
+    use waiting::Stage::{Checking, Finishing, Preparing};
+    let elapsed = Duration::from_secs(67);
+    let left = Some(Duration::from_secs(10));
+    let mut far = Far { looked: 25, ..Far::default() };
+    assert_eq!(far.stage(elapsed, 0.0, None), Checking(67));
+    far.missing = 3;
+    assert_eq!(far.stage(elapsed, 0.0, None), Preparing { part: 0.0, left: None });
+    far.made = 2;
+    assert_eq!(far.stage(elapsed, 0.75, left), Preparing { part: 0.75, left });
+    assert_eq!(far.stage(elapsed, 1.0, left), Preparing { part: 0.99, left });
+    far.made = 3;
+    assert_eq!(far.stage(elapsed, 1.0, left), Finishing);
 }
 
 #[test]

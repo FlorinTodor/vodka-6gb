@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
@@ -527,6 +528,53 @@ fn texture_cache_limit_only_applies_to_play() {
             assert_eq!(limit(&session.tool("shadermaker.exe")), None);
             assert_eq!(default.packages(), session.packages());
         }
+    }
+}
+
+#[test]
+fn rr_preset_only_reaches_nvidia_play_from_the_selected_profile() {
+    const KEY: &str = "LARP_RR_PRESET";
+    const CHILD: &str = "VODKA_TEST_RR_PROFILE";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::rr_preset_only_reaches_nvidia_play_from_the_selected_profile"])
+            .env(CHILD, "1")
+            .env(KEY, "E")
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("rr profile");
+    let path = dir.0.join("launcher-config.json");
+    let file = path.to_str().unwrap();
+    let id = "0123456789abcdef0123456789abcdef";
+    let value = |cmd: Command| {
+        cmd.get_envs().find(|(k, _)| *k == KEY).map(|(_, v)| v.map(|s| s.to_owned()))
+    };
+    let play = |args: &[&str]| dir.session("play", args).unwrap().runtime(&dir.0, false);
+    // In this child an inherited E must be removed unless the launcher chose it.
+    assert_eq!(value(play(&["--nvidia"])), Some(None));
+    assert_eq!(value(play(&["--nvidia", "--hosted"])), None);
+    assert_eq!(value(play(&["--nvidia", "--desktop-stop", id])), Some(Some("E".into())));
+    assert_eq!(value(play(&["--desktop-stop", id])), Some(None));
+    for preset in ["auto", "default", "D", "E", "F", "bad", "6", ""] {
+        let text = serde_json::json!({"launch": {"rrPreset": preset}}).to_string();
+        fs::write(&path, &text).unwrap();
+        let expected: Option<std::ffi::OsString> = matches!(preset, "default" | "D" | "E" | "F").then(|| preset.into());
+        for action in ["play", "plan"] {
+            let mut session = dir.session(action, &["--launcher-config", file]).unwrap();
+            assert_eq!(value(session.runtime(&dir.0, false)), Some(None));
+            session.nvidia = true; // Remembered from preparation.
+            assert_eq!(value(session.runtime(&dir.0, false)), Some(expected.clone()));
+            assert_eq!(value(session.runtime(&dir.0, true)), Some(None));
+            assert_eq!(value(session.tool("shadermaker.exe")), Some(None));
+            session.skip_nvidia = true;
+            assert_eq!(value(session.runtime(&dir.0, false)), Some(None));
+        }
+        let explicit = play(&["--nvidia", "--desktop-stop", id, "--launcher-config", file]);
+        assert_eq!(value(explicit), Some(expected));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 }
 

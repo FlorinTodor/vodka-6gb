@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuzadev's Ray Reconstruction preset (01a10509) into separate Native play.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
 // VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
@@ -89,6 +90,11 @@ fn play_command(
         cmd.env_remove(key);
     }
     crate::process::environment::dualsense_output(&mut cmd, launch);
+    // The helper accepts a preset only from the active profile for this play.
+    cmd.env_remove("LARP_RR_PRESET");
+    if launch.rr_preset != "auto" {
+        cmd.env("LARP_RR_PRESET", &launch.rr_preset);
+    }
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
     } else if launch.ultrawide {
@@ -267,7 +273,7 @@ impl Runner {
         let root = launcher.parent().context("Missing launcher folder")?;
         let mut installation = crate::instance::lock_runner(&app, root, &launcher)?;
         let helper = crate::native_helper(&launcher).context("Missing native package")?;
-        let saved = Config::read_saved(base)?.context("Save the active profile first")?;
+        let mut saved = Config::read_saved(base)?.context("Save the active profile first")?;
         ensure!(
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
@@ -279,6 +285,8 @@ impl Runner {
             "Save the active profile before native play"
         );
         config::validate_path("gameDir", &saved.paths.game_dir)?;
+        // As for hosted play, ignore NVIDIA choices on other adapters for this run only.
+        configure_for_vendor(&mut saved, Kind::Play, hardware.vendor_id)?;
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
@@ -780,6 +788,29 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn native_play_passes_the_saved_rr_preset_only_on_nvidia() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let mut saved = Config::default();
+        saved.paths.game_dir = base.join("game");
+        saved.paths.data_dir = base.join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for &preset in config::RR_PRESETS {
+            saved.launch.rr_preset = preset.into();
+            for vendor in [Some(0x10de), Some(0x1002), None] {
+                let mut effective = saved.clone();
+                configure_for_vendor(&mut effective, Kind::Play, vendor).unwrap();
+                let cmd = play_command(Path::new("helper"), &effective, "id", base, None).unwrap();
+                let (_, value) = cmd.get_envs().find(|(k, _)| *k == "LARP_RR_PRESET").unwrap();
+                let expected = (vendor == Some(0x10de) && preset != "auto").then_some(preset);
+                assert_eq!(value.and_then(|v| v.to_str()), expected);
+                assert_eq!(saved.launch.rr_preset, preset);
+            }
+        }
     }
 
     #[test]

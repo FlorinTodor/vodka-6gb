@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Pass the Neural Rendering choices by amazedturnip via skuzadev to Native.
 // VODKA Continued, 2026-12-28. Port Neural Rendering controls by amazedturnip via skuzadev to Sinkleberg's #445.
 // VODKA Continued, 2026-12-28. Carry skuza-oss's screen effect preferences (16cf2f16, c8f4ca2f) into Play native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
@@ -56,7 +57,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, HDR, KEYS, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -513,6 +514,7 @@ pub fn load(path: PathBuf) {
         camera_defaults(&mut opts, keys.camera());
         scaled_defaults(&mut opts, WARP, keys.warp());
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
+        neural_defaults(&mut opts, keys.neural());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -762,6 +764,14 @@ fn scaled_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], va
     for ((key, unit), value) in fields.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
+        }
+    }
+}
+
+fn neural_defaults(opts: &mut [Opt], bytes: [u8; NEURAL.len()]) {
+    for ((key, unit), code) in NEURAL.into_iter().zip(bytes) {
+        if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
+            o.profile = o.def.choices.iter().position(|c| neural_code(c.value, unit) == code);
         }
     }
 }
@@ -1513,6 +1523,39 @@ mod tests {
             }
         }
         assert_eq!(tested, 38);
+    }
+
+    #[test]
+    fn neural_profile_choices_survive_native_overrides_and_reset() {
+        let mut all = opts("");
+        let mut count = 0;
+        for (index, (key, unit)) in NEURAL.into_iter().enumerate() {
+            let def = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let mut defaults = [UNSET; NEURAL.len()];
+            for (pick, choice) in def.choices.iter().enumerate() {
+                defaults[index] = neural_code(choice.value, unit);
+                neural_defaults(&mut all, defaults);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick));
+                assert_eq!(o.usual(), choice.text);
+                assert_eq!(o.value(), Some(choice.value));
+                let other = (pick + 1) % def.choices.len();
+                o.pick = Some(other);
+                assert_eq!(o.value(), Some(def.choices[other].value));
+                o.pick = None;
+                assert_eq!(o.value(), Some(choice.value));
+                count += 1;
+            }
+            for unknown in [UNSET, 222] {
+                defaults[index] = unknown;
+                neural_defaults(&mut all, defaults);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, None);
+                assert_eq!(o.value(), None);
+                assert_eq!(o.usual(), def.target.layer_default().unwrap());
+            }
+        }
+        assert_eq!(count, 38);
     }
 
     #[test]

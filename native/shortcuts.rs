@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
@@ -104,7 +105,11 @@ const WITH_RATE: usize = WITH_HDR + 2;
 // Append the view and horizontal field of view. Preserve all old offsets.
 // Zero means there was no choice or the launcher predates these defaults.
 pub(crate) const CAMERA: [&str; 2] = ["first_person", "first_person_fov"];
-const SIZE: usize = WITH_RATE + CAMERA.len();
+const WITH_CAMERA: usize = WITH_RATE + CAMERA.len();
+// Preserve earlier offsets. Encode the switch and reach in tenths of a degree.
+// As with the other byte settings, zero on the wire means no preference.
+pub(crate) const WARP: [(&str, u8); 2] = [("frame_warp", 1), ("frame_warp_reach", 10)];
+const SIZE: usize = WITH_CAMERA + WARP.len();
 
 // Zero means no desktop layout. An unset button travels as 1, so even
 // an empty desktop layout is distinct from an older zero-padded mapping.
@@ -157,6 +162,7 @@ pub(crate) struct Defaults {
     pub(crate) hdr: [Option<u16>; HDR.len()],
     pub(crate) frame_rate: Option<u16>,
     pub(crate) camera: [Option<u8>; CAMERA.len()],
+    pub(crate) warp: [u8; WARP.len()],
 }
 
 impl Default for Defaults {
@@ -177,6 +183,7 @@ impl Default for Defaults {
             hdr: [None; HDR.len()],
             frame_rate: None,
             camera: [None; CAMERA.len()],
+            warp: [UNSET; WARP.len()],
         }
     }
 }
@@ -245,6 +252,7 @@ impl Channel {
             hdr,
             frame_rate,
             camera,
+            warp,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -279,8 +287,11 @@ impl Channel {
                 for (byte, part) in bytes[WITH_HDR..WITH_RATE].iter().zip(frame_rate.unwrap_or(0).to_le_bytes()) {
                     byte.store(part, Ordering::Release);
                 }
-                for (byte, value) in bytes[WITH_RATE..].iter().zip(camera) {
+                for (byte, value) in bytes[WITH_RATE..WITH_CAMERA].iter().zip(camera) {
                     byte.store(value.and_then(|v| v.checked_add(1)).unwrap_or(0), Ordering::Release);
+                }
+                for (byte, value) in bytes[WITH_CAMERA..].iter().zip(warp) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
@@ -379,8 +390,14 @@ impl Channel {
         }).unwrap_or([UNSET; DUALSENSE.len()])
     }
 
-    pub(crate) fn camera(&self) -> [Option<u8>; CAMERA.len()] {
+    pub(crate) fn warp(&self) -> [u8; WARP.len()] {
         self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_CAMERA + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; WARP.len()])
+    }
+
+    pub(crate) fn camera(&self) -> [Option<u8>; CAMERA.len()] {
+        self.with_bytes::<WITH_CAMERA, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_RATE + i].load(Ordering::Acquire).checked_sub(1))
         }).unwrap_or([None; CAMERA.len()])
     }
@@ -460,6 +477,7 @@ mod tests {
             hdr: [Some(1), Some(4000), Some(0), None, Some(500)],
             frame_rate: Some(25),
             camera: [Some(2), Some(91)],
+            warp: [0, 19],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -481,6 +499,7 @@ mod tests {
             assert_eq!(game.hdr(), defaults.hdr);
             assert_eq!(game.frame_rate(), defaults.frame_rate);
             assert_eq!(game.camera(), defaults.camera);
+            assert_eq!(game.warp(), defaults.warp);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -498,6 +517,7 @@ mod tests {
         assert_eq!(game.hdr(), [None; HDR.len()]);
         assert_eq!(game.frame_rate(), None);
         assert_eq!(game.camera(), [None; CAMERA.len()]);
+        assert_eq!(game.warp(), [UNSET; WARP.len()]);
         assert_eq!(game.alerts(), None);
         assert!(!game.hide_pipeline_banner());
         assert_eq!(

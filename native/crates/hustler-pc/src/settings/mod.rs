@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
@@ -52,7 +53,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -507,10 +508,11 @@ pub fn load(path: PathBuf) {
         hdr_defaults(&mut opts, keys.hdr());
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
+        scaled_defaults(&mut opts, WARP, keys.warp());
         stick_defaults(&mut opts, keys.sticks());
         edge_defaults(&mut opts, keys.edge());
         touch_defaults(&mut opts, keys.touch());
-        pad_defaults(&mut opts, DUALSENSE, keys.dualsense());
+        scaled_defaults(&mut opts, DUALSENSE, keys.dualsense());
         if let Some(alerts) = keys.alerts()
             && let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::PerfAlerts)
         {
@@ -716,10 +718,10 @@ fn edge_defaults(opts: &mut [Opt], values: [u8; 4]) {
 }
 
 fn touch_defaults(opts: &mut [Opt], values: [u8; TOUCH.len()]) {
-    pad_defaults(opts, TOUCH, values);
+    scaled_defaults(opts, TOUCH, values);
 }
 
-fn pad_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], values: [u8; N]) {
+fn scaled_defaults<const N: usize>(opts: &mut [Opt], fields: [(&str, u8); N], values: [u8; N]) {
     for ((key, unit), value) in fields.into_iter().zip(values) {
         if let Some(o) = opts.iter_mut().find(|o| o.def.key == key) {
             o.profile = o.def.choices.iter().position(|c| (c.value * f64::from(unit)).round() == f64::from(value));
@@ -1345,7 +1347,7 @@ mod tests {
             for (pick, c) in def.choices.iter().enumerate() {
                 values[index] = (c.value * f64::from(unit)).round() as u8;
                 assert_ne!(values[index], UNSET, "{key}");
-                pad_defaults(&mut all, DUALSENSE, values);
+                scaled_defaults(&mut all, DUALSENSE, values);
                 let o = opt(&mut all, key);
                 assert_eq!(o.profile, Some(pick), "{key}");
                 assert_eq!(o.usual(), c.text, "{key}");
@@ -1353,16 +1355,16 @@ mod tests {
                 assert_eq!(o.value(), Some(expected), "{key}");
             }
         }
-        pad_defaults(&mut all, DUALSENSE, [254; DUALSENSE.len()]);
+        scaled_defaults(&mut all, DUALSENSE, [254; DUALSENSE.len()]);
         assert!(all.iter().all(|o| o.profile.is_none()));
         let mut values = [UNSET; DUALSENSE.len()];
         values[2] = 31;
-        pad_defaults(&mut all, DUALSENSE, values);
+        scaled_defaults(&mut all, DUALSENSE, values);
         let boost = opt(&mut all, "controller_haptics_boost");
         assert_eq!(boost.value(), Some(1.0));
         boost.pick = None;
         assert_eq!(boost.value(), Some(7.75));
-        pad_defaults(&mut all, DUALSENSE, [UNSET; DUALSENSE.len()]);
+        scaled_defaults(&mut all, DUALSENSE, [UNSET; DUALSENSE.len()]);
         assert_eq!(opt(&mut all, "controller_haptics_boost").value(), None);
     }
 
@@ -1441,6 +1443,34 @@ mod tests {
         // (Whoever runs the tests may have some of the variables.)
         all.iter_mut().for_each(|o| o.env = None);
         all
+    }
+
+    #[test]
+    fn warp_reset_uses_the_desktop_profile_after_native_values_and_environment() {
+        let mut all = opts("[picture]\nframe_warp = off\nframe_warp_reach = 3.75\n");
+        scaled_defaults(&mut all, WARP, [1, 19]);
+        let mode = opt(&mut all, "frame_warp");
+        assert_eq!(mode.value(), Some(0.0));
+        mode.pick = None;
+        assert_eq!(mode.value(), Some(1.0));
+        let reach = opt(&mut all, "frame_warp_reach");
+        reach.env = Some(5.0);
+        assert_eq!(reach.value(), Some(5.0));
+        reach.env = None;
+        assert_eq!(reach.value(), Some(3.75));
+        reach.custom = None;
+        assert_eq!(reach.value(), Some(1.9));
+        for (byte, expected) in [(10, 1.0), (15, 1.5), (19, 1.9), (25, 2.5), (30, 3.0), (40, 4.0)] {
+            scaled_defaults(&mut all, WARP, [0, byte]);
+            assert_eq!(opt(&mut all, "frame_warp").value(), Some(0.0));
+            assert_eq!(opt(&mut all, "frame_warp_reach").value(), Some(expected));
+        }
+        for invalid in [[UNSET, UNSET], [2, 41]] {
+            scaled_defaults(&mut all, WARP, invalid);
+            for (key, _) in WARP {
+                assert_eq!(opt(&mut all, key).value(), None);
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active profile's Frame Warp preferences into separate Native play.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's default frame cap (142b391f) and share desktop choices.
 // VODKA Continued, 2026-12-28. Carry the active profile's HDR defaults into separate Native play.
@@ -14,7 +15,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, HDR, KEYS, STICKS, TOUCH, UNSET, WARP};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -208,6 +209,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         hdr: HDR.map(integer),
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
+        warp: WARP.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         touch: TOUCH.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         buttons: Some(BUTTON_KEYS.map(|row| row.map(|key| choice(key, false, 1.0).unwrap_or(0)))),
     }
@@ -400,6 +402,27 @@ mod tests {
             assert_eq!(classify(name, UNIX_EPOCH), "game");
         }
         assert_eq!(classify("play-42-../play-42.log", UNIX_EPOCH), "game");
+    }
+
+    #[test]
+    fn native_warp_distinguishes_off_default_and_every_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        assert_eq!(profile_defaults(dir).warp, [UNSET; 2]);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (mode, reach, expected) in [
+            ("off", "1.0", [0, 10]), ("on", "1.5", [1, 15]),
+            ("on", "1.9", [1, 19]), ("on", "2.5", [1, 25]),
+            ("on", "3.0", [1, 30]), ("on", "4.0", [1, 40]),
+            ("default", "default", [UNSET, UNSET]), ("unknown", "NaN", [UNSET, UNSET]),
+        ] {
+            let ini = format!("[picture]\nframe_warp = {mode}\nframe_warp_reach = {reach}\n");
+            std::fs::write(&path, &ini).unwrap();
+            assert_eq!(profile_defaults(dir).warp, expected, "{ini}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        }
     }
 
     #[test]

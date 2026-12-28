@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Identify Native inside the existing F9 header.
 //! The F9 performance panel: compact, or with everything.
 
 use crate::canvas::Picture;
@@ -95,7 +96,12 @@ impl PerfView {
     }
 
     pub fn draw_with_opacity(&self, theme: &Theme, scale: f32, opacity: u32) -> Picture {
-        Layout::new(self).draw(theme, scale, opacity)
+        Layout::new(self).draw(theme, scale, opacity, false)
+    }
+
+    /// The same F9 layout, with the renderer identified in the header.
+    pub fn draw_native(&self, theme: &Theme, scale: f32, opacity: u32) -> Picture {
+        Layout::new(self).draw(theme, scale, opacity, true)
     }
 }
 
@@ -128,6 +134,36 @@ mod tests {
         assert_eq!(picture.width, (size.width * scale).round() as u32);
         assert_eq!(picture.height, (size.height * scale).round() as u32);
         assert_eq!(picture.pixels.len(), (picture.width * picture.height) as usize);
+    }
+
+    #[test]
+    fn native_name_changes_only_the_compact_or_full_header() {
+        use super::layout::HEADER;
+        for (scale, preset) in [
+            (0.5, "ink"), (0.75, "obsidian"), (0.8, "paper"), (0.9, "chalk"), (1.0, "ember"),
+            (1.03, "ember"), (1.1, "vice"), (1.2, "leonida"), (1.5, "ocean"), (2.0, "zinc"),
+        ] {
+            let theme = Theme::parse(preset);
+            for version in ["1.1.3", "1.1.4-beta.1", "1.1.4-beta.1+development"] {
+                for full in [None, Some(Box::default())] {
+                    let view = PerfView { version: version.into(), fps: Some(60.0), full, ..Default::default() };
+                    let plain = view.draw_with_opacity(&theme, scale, 80);
+                    let marked = view.draw_native(&theme, scale, 80);
+                    assert_eq!((plain.width, plain.height), (marked.width, marked.height));
+                    let end = (HEADER * scale).ceil() as usize * plain.width as usize;
+                    let mut changed = 0;
+                    for i in 0..plain.pixels.len() {
+                        if plain.pixels[i] != marked.pixels[i] || plain.alpha[i] != marked.alpha[i] {
+                            assert!(i < end, "mark outside header at {scale} for {version}");
+                            // The 80% panel has alpha 204. Ink raises that value.
+                            assert_eq!(plain.alpha[i], 204, "overlap at {scale} for {version}");
+                            changed += 1;
+                        }
+                    }
+                    assert!(changed > 10);
+                }
+            }
+        }
     }
 
     #[test]

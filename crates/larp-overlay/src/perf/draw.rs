@@ -1,10 +1,11 @@
+// VODKA Continued, 2026-12-28. Identify Native inside the existing F9 header.
 use super::layout::{Block, HEADER, COLUMN_GAP, LABEL, Layout, PAD, POOL_GAP, POOL_LABEL_X, ROW, TITLE, VALUE, gb, pool_rows};
 use super::{FrameGeneration, Lows, Vram, graph};
 use crate::text::{Face, TextStyle, baseline, fit, measure};
 use crate::{CORNER, Canvas, Picture, Point, Rect, Rgb, Theme, widgets};
 
 impl Layout<'_> {
-    pub fn draw(self, t: &Theme, scale: f32, opacity: u32) -> Picture {
+    pub fn draw(self, t: &Theme, scale: f32, opacity: u32, native: bool) -> Picture {
         let mut canvas = Canvas::panel(self.size, scale, t.bg, opacity);
         canvas.sky(Rect::new(0.0, 0.0, self.size.width, HEADER), t.sky_top, t.sky_mid);
         for (r, block) in self.blocks {
@@ -15,7 +16,20 @@ impl Layout<'_> {
                     let brand = TextStyle::new(Face::Heading, 14.5);
                     let end = left(&mut canvas, r.x + ROW + 7.0, y, "Vodka Continued", brand, t.day);
                     let version = fit(version, VALUE, r.right() - end - 10.0);
-                    right(&mut canvas, r.right(), y, &version, VALUE, t.day);
+                    let start = right(&mut canvas, r.right(), y, &version, VALUE, t.day);
+                    if native {
+                        // A prerelease can fill the version column. Keep all
+                        // the existing text and use the space below the brand.
+                        if start - end >= measure("Native", VALUE) + 10.0 {
+                            right(&mut canvas, start - 5.0, y, "Native", VALUE, t.day);
+                        } else {
+                            let small = TextStyle::new(Face::SemiBold, 9.0);
+                            // Keep the translucent glyph backing inside the sky strip at small scales.
+                            canvas.clipped(Rect::new(r.x, r.bottom(), r.width, HEADER - r.bottom()), |c| {
+                                left(c, r.x + ROW + 10.0, HEADER - 4.5, "Native", small, t.day);
+                            });
+                        }
+                    }
                 }
                 Block::Rate { displayed, real } => rate(&mut canvas, t, r, displayed, real),
                 Block::Resolution(render, fg) => resolution(&mut canvas, t, r, render, fg),

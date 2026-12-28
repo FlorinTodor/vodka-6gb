@@ -5,7 +5,7 @@
 //! COM, so it is unit-tested on its own.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const RATE: u32 = 48_000;
 pub const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -141,14 +141,14 @@ impl Biquad {
 }
 
 /// Single-producer, single-consumer ring of stereo frames. The producer is
-/// the title's render thread, the consumer the output thread. `flush` is a
-/// request the consumer honours before its next read.
+/// the title's render thread, the consumer the output thread. A flush moves
+/// the start of the next pop, but only the consumer can release slots.
 pub struct StereoRing {
     slots: Box<[UnsafeCell<[f32; 2]>]>,
     mask: usize,
     written: AtomicUsize,
     read: AtomicUsize,
-    flush: AtomicBool,
+    next_read: AtomicUsize,
 }
 
 // SAFETY: each slot is written only by the producer before `written` is
@@ -165,7 +165,7 @@ impl StereoRing {
             mask: cap - 1,
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
-            flush: AtomicBool::new(false),
+            next_read: AtomicUsize::new(0),
         }
     }
 
@@ -198,22 +198,44 @@ impl StereoRing {
 
     /// Consumer only. Returns how many frames were read.
     pub fn pop(&self, out: &mut [[f32; 2]]) -> usize {
-        if self.flush.swap(false, Ordering::AcqRel) {
-            self.read.store(self.written.load(Ordering::Acquire), Ordering::Release);
-        }
+        self.pop_into(out.iter_mut())
+    }
+
+    fn pop_into<'a>(&self, out: impl Iterator<Item = &'a mut [f32; 2]>) -> usize {
         let r = self.read.load(Ordering::Relaxed);
-        let avail = self.written.load(Ordering::Acquire).wrapping_sub(r);
-        let n = out.len().min(avail);
-        for (i, o) in out[..n].iter_mut().enumerate() {
-            // SAFETY: slot `r + i` was published by the producer and is ours until `read` moves.
-            *o = unsafe { *self.slots[r.wrapping_add(i) & self.mask].get() };
+        let next = self.next_read.load(Ordering::Acquire);
+        let w = self.written.load(Ordering::Acquire);
+        // Only skip within the published window, even across counter wrap.
+        let start = if next.wrapping_sub(r) <= w.wrapping_sub(r) {
+            next
+        } else {
+            r
+        };
+        let mut end = start;
+        for o in out.take(w.wrapping_sub(start)) {
+            // SAFETY: this slot was published and is ours until `read` moves.
+            *o = unsafe { *self.slots[end & self.mask].get() };
+            end = end.wrapping_add(1);
         }
-        self.read.store(r.wrapping_add(n), Ordering::Release);
-        n
+        self.advance_next_read(end);
+        self.read.store(end, Ordering::Release);
+        end.wrapping_sub(start)
+    }
+
+    // Keep the boundary current even between resets. A pop finishing after a
+    // reset, or an older reset arriving late, must never undo newer progress.
+    // Live cursors are at most one capacity apart, including across wrap.
+    fn advance_next_read(&self, end: usize) {
+        let _ = self
+            .next_read
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                let distance = end.wrapping_sub(current);
+                (1..=self.capacity()).contains(&distance).then_some(end)
+            });
     }
 
     pub fn request_flush(&self) {
-        self.flush.store(true, Ordering::Release);
+        self.advance_next_read(self.written.load(Ordering::Acquire));
     }
 }
 
@@ -443,6 +465,109 @@ mod tests {
         assert_eq!(r.push(&[[2.0, 2.0]; 2]), 2);
         assert_eq!(r.pop(&mut out), 2);
         assert_eq!(out[0], [2.0, 2.0]);
+    }
+
+    #[test]
+    fn ring_flush_keeps_frames_queued_before_pop() {
+        let r = StereoRing::new(8);
+        assert_eq!(r.push(&[[1.0; 2]; 5]), 5);
+        r.request_flush();
+        assert_eq!(r.push(&[[2.0; 2]; 2]), 2);
+
+        let mut out = [[0.0; 2]; 4];
+        assert_eq!(r.pop(&mut out), 2);
+        assert_eq!(out[..2], [[2.0; 2]; 2]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn ring_flush_keeps_refill_across_slot_wrap() {
+        let r = StereoRing::new(8);
+        let mut out = [[0.0; 2]; 4];
+        assert_eq!(r.push(&[[0.0; 2]; 2]), 2);
+        assert_eq!(r.pop(&mut out), 2);
+        assert_eq!(r.push(&[[1.0; 2]; 5]), 5);
+        r.request_flush();
+        // The refill straddles slots 7 and 0.
+        assert_eq!(r.push(&[[2.0; 2]; 2]), 2);
+        assert_eq!(r.pop(&mut out), 2);
+        assert_eq!(out[..2], [[2.0; 2]; 2]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn ring_latest_flush_wins_across_counter_wrap() {
+        let r = StereoRing::new(8);
+        let start = usize::MAX - 4;
+        r.read.store(start, Ordering::Relaxed);
+        r.written.store(start, Ordering::Relaxed);
+        r.next_read.store(start, Ordering::Relaxed);
+        assert_eq!(r.push(&[[1.0; 2]; 3]), 3);
+        let older = r.written.load(Ordering::Acquire);
+        r.request_flush();
+        assert_eq!(r.push(&[[2.0; 2]; 2]), 2);
+        r.request_flush();
+        // A concurrent requester sampled the first boundary but publishes late.
+        r.advance_next_read(older);
+        assert_eq!(r.push(&[[3.0; 2]; 3]), 3);
+        assert_eq!(r.push(&[[4.0; 2]]), 0);
+
+        let mut out = [[0.0; 2]; 4];
+        assert_eq!(r.pop(&mut out), 3);
+        assert_eq!(out[..3], [[3.0; 2]; 3]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn ring_flush_during_pop_keeps_slots_owned_and_never_replays() {
+        use std::sync::Barrier;
+
+        let r = StereoRing::new(8);
+        let barrier = Barrier::new(2);
+        let old = std::array::from_fn::<_, 5, _>(|i| [1.0, i as f32]);
+        let fresh = std::array::from_fn::<_, 8, _>(|i| [2.0, i as f32]);
+        assert_eq!(r.push(&old), 5);
+        std::thread::scope(|scope| {
+            let consumer = scope.spawn(|| {
+                let mut out = [[0.0; 2]; 4];
+                let slots = out.iter_mut().enumerate().map(|(i, slot)| {
+                    if i == 1 {
+                        // Pause after copying one frame, before releasing any slots.
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                    slot
+                });
+                assert_eq!(r.pop_into(slots), 4);
+                assert_eq!(out, old[..4]);
+                assert_eq!(r.pop(&mut out), 3);
+                assert_eq!(out[..3], fresh[..3]);
+                assert_eq!(r.pop(&mut out), 0);
+            });
+
+            barrier.wait();
+            r.request_flush();
+            let pushed = r.push(&fresh);
+            barrier.wait();
+            assert_eq!(pushed, 3);
+            consumer.join().unwrap();
+        });
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn ring_late_flush_cannot_rewind_reader() {
+        let r = StereoRing::new(8);
+        assert_eq!(r.push(&[[1.0; 2]; 5]), 5);
+        let boundary = r.written.load(Ordering::Acquire);
+        assert_eq!(r.push(&[[2.0; 2]; 2]), 2);
+        let mut out = [[0.0; 2]; 6];
+        assert_eq!(r.pop(&mut out), 6);
+        assert_eq!(out[5], [2.0; 2]);
+        r.advance_next_read(boundary);
+        assert_eq!(r.pop(&mut out), 1);
+        assert_eq!(out[0], [2.0; 2]);
+        assert!(r.is_empty());
     }
 
     #[test]

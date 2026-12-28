@@ -338,6 +338,9 @@ counts! {
     runs_again,
     /// Entries of ready tables the engine has written.
     ready_written,
+    /// Draws of the lit windows of far buildings, and those the engine did not have wait for the dispatch before them.
+    far_windows,
+    far_windows_unsaid,
     /// Constants copied for a list, and their bytes.
     beside,
     beside_bytes,
@@ -567,8 +570,16 @@ impl Renderer {
             n(&c.changes),
             n(&c.entered),
             n(&c.handed)
-        )
+        ) + &format!("; {} draws of far windows, {} of them right behind a dispatch the engine did not have them wait for", n(&c.far_windows), n(&c.far_windows_unsaid))
     }
+}
+
+/// `LARP_PC_RENDER_WINDOW_WAIT=0`: the lit windows of far buildings are drawn without waiting for what chose them, unless the engine says so. (They
+/// flash then: the card may read the counts and places while they are written. The other renderer has this wait too: LARP_WINDOW_FENCE, by BUZZARDGTA
+/// and Obuk0.)
+fn far_windows_wait() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_PC_RENDER_WINDOW_WAIT").map_or(true, |v| v.trim() != "0"))
 }
 
 /// What a draw draws.
@@ -1332,6 +1343,15 @@ impl Recorder {
                 self.write_down(Pipe::Graphics, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
+            if matches!(work, Work::Indirect { .. }) && self.program.as_ref().is_some_and(|(_, p)| p.draws_far_windows()) {
+                r.counts.far_windows.fetch_add(1, Relaxed);
+                if self.tracker.unsaid() {
+                    r.counts.far_windows_unsaid.fetch_add(1, Relaxed);
+                    if far_windows_wait() {
+                        self.tracker.memory();
+                    }
+                }
+            }
             let list = commands(&self.open);
             self.tracker.emit(list);
             let counted = if listing::on() { listing::count(list) } else { None };
@@ -1415,6 +1435,7 @@ impl Recorder {
                     }
                 }
             }
+            self.tracker.dispatched();
             slow::is_over(began, || format!("to dispatch {} ({pipe:?}, {indirect:x?})", made.past()));
             if listing::on() {
                 let what = indirect.map_or_else(|| format!("dispatch {} {} {}", groups[0], groups[1], groups[2]), |a| format!("dispatch at {a:#x}"));

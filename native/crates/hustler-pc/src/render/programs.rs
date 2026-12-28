@@ -109,7 +109,17 @@ pub(crate) struct Counts {
     waited_us: AtomicU64,
 }
 
+/// The two pixel programs that draw the lit windows of far buildings (`PS_DistantWindowEmissives`, `PS_DistantWindowEmissivesDeferred`).
+const FAR_WINDOWS: [u64; 2] = [0xb611_cae9_27f4_1d36, 0xa09d_cf11_2c93_45a7];
+
 impl Program {
+    /// It draws the lit windows of far buildings: how many there are and where was written by a dispatch just before
+    /// (`CS_DistanceWindowEmissivesCulling`), and the engine does not say that the draw has to wait for it.
+    #[inline]
+    pub(crate) fn draws_far_windows(&self) -> bool {
+        self.of.pixel.is_some_and(|p| FAR_WINDOWS.contains(&p))
+    }
+
     /// Its programs' hashes, for people.
     pub(crate) fn names(&self) -> String {
         let of = &self.of;

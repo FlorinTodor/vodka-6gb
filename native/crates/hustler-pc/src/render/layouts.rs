@@ -363,6 +363,8 @@ pub(crate) struct Tracker {
     pending: Pending,
     /// What was written before must be seen by what comes.
     memory: bool,
+    /// Programs ran in the list behind the last barrier of memory.
+    ran: bool,
     /// Borrowed resource pointers only live through the current batch.
     before: Vec<D3D12_TEXTURE_BARRIER>,
     after: Vec<D3D12_TEXTURE_BARRIER>,
@@ -428,6 +430,16 @@ impl Tracker {
     /// What was written before is seen by what comes.
     pub(crate) fn memory(&mut self) {
         self.memory = true;
+    }
+
+    /// A dispatch is recorded.
+    pub(crate) fn dispatched(&mut self) {
+        self.ran = true;
+    }
+
+    /// Dispatches of this list wrote something the next draw does not wait for, as far as anybody said.
+    pub(crate) fn unsaid(&self) -> bool {
+        self.ran && !self.memory
     }
 
     /// The next draw's targets. (Told again for every draw: nothing to do as long as they are the same and nothing moved them.)
@@ -500,7 +512,7 @@ impl Tracker {
 
     /// A list begins: what the engine said of textures in this segment holds for it too.
     pub(crate) fn enter(&mut self) {
-        self.memory = true;
+        (self.memory, self.ran) = (true, false);
         self.settled = false;
         debug_assert!(self.pending.changes.is_empty());
         // Each state owns a distinct live resource (Textures::make), visited once per list boundary.
@@ -556,6 +568,7 @@ impl Tracker {
     /// Puts the barriers that wait into the list.
     #[inline]
     pub(crate) fn emit(&mut self, list: &ID3D12GraphicsCommandList7) {
+        self.ran &= !self.memory;
         if self.pending.changes.is_empty() {
             if self.memory {
                 self.counts.emitted += u64::from(put(list, true, &[]));
@@ -616,6 +629,30 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A draw behind a dispatch has nothing to wait for as long as the engine does not say so; a barrier is over once it is recorded.
+    #[test]
+    fn a_dispatch_nobody_waits_for_is_known() {
+        let _card_test = crate::d3d::tests::one_at_a_time();
+        let Some(gpu) = Gpu::get() else { return };
+        gpu.run(|list| {
+            let mut t = Tracker::default();
+            t.enter();
+            t.dispatched();
+            assert!(!t.unsaid(), "the list's own first barrier still waits");
+            t.enter();
+            t.emit(list);
+            assert!(!t.unsaid());
+            t.dispatched();
+            assert!(t.unsaid());
+            t.emit(list);
+            assert!(t.unsaid(), "no barrier went out");
+            t.memory();
+            assert!(!t.unsaid());
+            t.emit(list);
+            assert!(!t.unsaid());
+        });
+    }
     use crate::render::testgpu::Gpu;
     use crate::render::textures::{DEPTH, Shape, TARGET, Textures, UNORDERED};
 

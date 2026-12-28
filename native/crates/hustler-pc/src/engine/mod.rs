@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use the same rain fallback for the game and the menu.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! What is changed in the engine itself, apart from the functions that reached for the console (those are [`crate::render`]'s, [`crate::system`]'s
 //! and the sound's): mistakes of its own that a PC brings out, sizes it has for one screen only, and what the player's settings ask of it.
@@ -95,7 +96,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         rain_range::install(base, hooks)?;
         latency::install(base, hooks)?;
     }
-    // (These two only if they are asked for: `LARP_WEATHER_FIX=1`, `LARP_RAIN_FIX=1` or the setting.)
+    // Weather is opt-in. Rain follows the launcher unless the player overrides it in F10.
     weather::install(base);
     rain::install(base, weather::installed());
     tracing::info!("the engine: every change is in place");

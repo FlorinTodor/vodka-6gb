@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuzadev's Rain Fix defaults and overrides (6cbc42c8, def5a82c).
 // VODKA Continued, 2026-12-28. Pass the active profile's driver cache controls to Play native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
@@ -78,7 +79,13 @@ fn play_command(
     let mut cmd = crate::platform::command(helper);
     cmd.arg("play")
         .arg(&config.paths.game_dir)
-        .args(["--desktop-stop", id]);
+        .args(["--desktop-stop", id])
+        .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
+    if launch.weather_fix {
+        cmd.env("LARP_WEATHER_FIX", "1");
+    } else {
+        cmd.env_remove("LARP_WEATHER_FIX");
+    }
     // The separate Play button uses the standalone cache but the same
     // installed mods as Renderer. Only forward folders the Mods page accepts.
     cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
@@ -264,6 +271,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        rain_fix: choice("rain_fix", false, 1.0).map(|n| n != 0),
         raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
         generation: GENERATION.map(|(key, _)| generation_default(key, &text)),
         latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
@@ -319,6 +327,7 @@ impl Runner {
         let mut installation = crate::instance::lock_runner(&app, root, &launcher)?;
         let helper = crate::native_helper(&launcher).context("Missing native package")?;
         let mut saved = Config::read_saved(base)?.context("Save the active profile first")?;
+        saved.migrate_rain_fix();
         ensure!(
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
@@ -928,6 +937,38 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn rain_override_is_distinct_from_the_launch_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        let path = settings::path(&saved.paths.data_dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for enabled in [true, false] {
+            saved.launch.rain_fix = enabled;
+            saved.launch.weather_fix = !enabled;
+            for (text, choice) in [
+                ("", None),
+                ("rain_fix = on", Some(true)),
+                ("rain_fix = off", Some(false)),
+                ("rain_fix = on\nrain_fix = default", None),
+                ("rain_fix = invalid", None),
+            ] {
+                std::fs::write(&path, text).unwrap();
+                let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+                let (_, value) = cmd.get_envs().find(|(k, _)| *k == "LARP_RAIN_FIX").unwrap();
+                assert_eq!(value.and_then(|v| v.to_str()), Some(if enabled { "1" } else { "0" }));
+                let (_, weather) = cmd.get_envs().find(|(k, _)| *k == "LARP_WEATHER_FIX").unwrap();
+                assert_eq!(weather.and_then(|v| v.to_str()), (!enabled).then_some("1"));
+                assert_eq!(launch_defaults(&saved).rain_fix, choice);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
     }
 
     #[test]

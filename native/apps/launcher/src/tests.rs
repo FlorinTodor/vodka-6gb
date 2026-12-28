@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Check active and legacy Rain Fix defaults on both launch paths.
 // VODKA Continued, 2026-12-28. Check driver cache overrides in play and preparation.
 // VODKA Continued, 2026-12-28. Check raw reflections in the standalone NVIDIA launch environment.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
@@ -1054,6 +1055,51 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
             );
         }
     }
+}
+
+#[test]
+fn rain_fix_follows_the_active_profile_only_for_standalone_play() {
+    let dir = Folder::new("rain-fix");
+    let path = dir.0.join("profile.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let value = |cmd: &Command, name: &str| {
+        cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(OsStr::new(name)))
+            .and_then(|(_, v)| v?.to_str()).map(str::to_owned)
+    };
+    let rain = "LARP_RAIN_FIX";
+    let weather = "LARP_WEATHER_FIX";
+    for action in ["plan", "play"] {
+        let plain = dir.session(action, &[]).unwrap();
+        for name in [rain, weather] {
+            assert_eq!(value(&plain.runtime(&dir.0, false), name), None);
+            assert!(isolated(OsStr::new(name)));
+            assert!(is_launchers(OsStr::new(name)));
+        }
+        for (text, expected, opt_in) in [
+            (r#"{"launch":{"rainFix":false}}"#, "1", None),
+            (r#"{"rainFixDefaultV090":false,"launch":{"rainFix":false,"weatherFix":true}}"#, "1", Some("1")),
+            (r#"{"rainFixDefaultV090":true,"launch":{},"profiles":{"other":{"launch":{"rainFix":false,"weatherFix":true}}}}"#, "1", None),
+            (r#"{"rainFixDefaultV090":true,"launch":{"rainFix":true,"weatherFix":false}}"#, "1", None),
+            (r#"{"rainFixDefaultV090":true,"launch":{"rainFix":false,"weatherFix":true}}"#, "0", Some("1")),
+            (r#"{"rainFixDefaultV090":true,"launch":{"rainFix":false}}"#, "0", None),
+        ] {
+            fs::write(&path, text).unwrap();
+            let saved = dir.session(action, &config).unwrap();
+            let cmd = saved.runtime(&dir.0, false);
+            for name in [rain, weather] {
+                assert_eq!(value(&saved.runtime(&dir.0, true), name), None);
+                assert_eq!(value(&saved.tool("shadermaker.exe"), name), None);
+            }
+            assert_eq!(value(&cmd, rain).as_deref(), Some(expected));
+            assert_eq!(value(&cmd, weather).as_deref(), opt_in);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        for bad in [r#"{"launch":{"rainFix":"0"}}"#, r#"{"launch":{"weatherFix":1}}"#, r#"{"rainFixDefaultV090":1,"launch":{}}"#] {
+            fs::write(&path, bad).unwrap();
+            assert!(dir.session(action, &config).is_err());
+        }
+    }
+    assert!(dir.session("prepare", &config).is_err());
 }
 
 #[test]

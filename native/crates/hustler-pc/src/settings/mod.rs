@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Apply the desktop Rain Fix override on launch and after F10 reset.
 // VODKA Continued, 2026-12-28. Keep skuza-oss's restart rule (ad61e457) and tomk134's raw reflection level (3417f477).
 // VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
@@ -646,6 +647,7 @@ pub fn load(path: PathBuf) {
         scaled_defaults(&mut opts, LATENCY, keys.latency());
         scaled_defaults(&mut opts, GENERATION, keys.generation());
         raw::profile(&mut opts, keys.raw_reflections());
+        rain_profile(&mut opts, keys.rain_fix());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -679,6 +681,12 @@ pub fn load(path: PathBuf) {
     let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
     buttons.publish();
     *state() = Some(State { last_view: None, buttons, path, unread, opts, output: None, changed: Vec::new() });
+}
+
+fn rain_profile(opts: &mut [Opt], value: Option<bool>) {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::RainFix) {
+        o.profile = value.map(usize::from);
+    }
 }
 
 /// What the player should know of the file.
@@ -2064,6 +2072,22 @@ mod tests {
             }
         }
         assert_eq!(count, 38);
+    }
+
+    #[test]
+    fn rain_reset_restores_the_desktop_override_or_the_launcher() {
+        for value in [None, Some(true), Some(false)] {
+            for (file, pick) in [("", None), ("rain_fix = off", Some(0.0)), ("rain_fix = on", Some(1.0))] {
+                let mut all = opts(file);
+                rain_profile(&mut all, value);
+                let o = opt(&mut all, "rain_fix");
+                let profile = value.map(|on| f64::from(u8::from(on)));
+                assert_eq!(o.value(), pick.or(profile));
+                assert_eq!(o.usual(), value.map_or("launcher", |on| if on { "on" } else { "off" }));
+                o.pick = None;
+                assert_eq!(o.value(), profile);
+            }
+        }
     }
 
     #[test]

@@ -184,7 +184,8 @@ given one change at a time: while a former one still waits, the next one does to
 | `budget` | room for the back buffers of this output |
 | `rain_range` | the ground's fog jumped in the rain |
 | `first_person`, `view_angle`, `crowds`, `effects` | what the player's settings ask for |
-| `weather`, `rain` | only when asked for |
+| `weather` | optional seasonal and weather progression fixes, enabled by `LARP_WEATHER_FIX=1` |
+| `rain` | free-roam rain correction, on by default. F10 overrides the launcher choice. Reset restores the profile or launch default. |
 
 ### Workers that look on
 

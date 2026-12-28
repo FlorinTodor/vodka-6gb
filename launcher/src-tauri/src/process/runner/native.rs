@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry skuzadev's Steadier sound choices on separate play (d0a59948, 5935fb30).
 // VODKA Continued, 2026-12-28. Honor Skip intro videos on separate Native play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Rain Fix defaults and overrides (6cbc42c8, def5a82c).
 // VODKA Continued, 2026-12-28. Pass the active profile's driver cache controls to Play native.
@@ -94,9 +95,13 @@ fn play_command(
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
+            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_MMCSS" => cmd.env(key, value),
             "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY" if runner.is_ok() => cmd.env(key, value),
             _ => continue,
         };
+    }
+    if launch.steadier_sound {
+        crate::process::environment::audio_defaults(&mut cmd, |key| std::env::var_os(key).is_some());
     }
     if let Ok(root) = runner {
         cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
@@ -941,6 +946,32 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn separate_play_preserves_both_custom_sound_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for enabled in [false, true] {
+            saved.launch.steadier_sound = enabled;
+            for custom in ["", "larp_audio_buffer_ms=200; LARP_AUDIO_MMCSS=off"] {
+                saved.launch.custom_env = custom.into();
+                let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+                for (name, value, default) in [("LARP_AUDIO_BUFFER_MS", "200", "150"), ("LARP_AUDIO_MMCSS", "off", "1")] {
+                    let actual = cmd.get_envs().find(|(key, _)| *key == name).and_then(|(_, v)| v?.to_str());
+                    let expected = if custom.is_empty() {
+                        (enabled && std::env::var_os(name).is_none()).then_some(default)
+                    } else {
+                        Some(value)
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
     }
 
     #[test]

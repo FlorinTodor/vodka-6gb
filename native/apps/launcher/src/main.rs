@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Match skuzadev's local Steadier sound setting (5935fb30).
 // VODKA Continued, 2026-12-28. Match the launcher's intro movie choice on the initial play command.
 // VODKA Continued, 2026-12-28. Follow skuzadev's Rain Fix profile migration (def5a82c) without editing the file.
 // VODKA Continued, 2026-12-28. Keep driver cache controls on play regardless of the installed upscalers.
@@ -29,7 +30,7 @@
 // VODKA Continued, 2026-12-26. Remember the NVIDIA choice per prepared generation.
 //! Opt-in Windows launcher. It never starts the default renderer or writes into the installation.
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, desktop resolution, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -168,6 +169,7 @@ struct Session {
     rain_fix: Option<bool>,
     weather_fix: bool,
     skip_intro: bool,
+    audio: [Option<OsString>; AUDIO.len()],
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_gb: u64,
@@ -197,6 +199,8 @@ struct Launch {
     rain_fix: bool,
     weather_fix: bool,
     skip_intro: bool,
+    steadier_sound: bool,
+    custom_env: serde_json::Value,
     dlss_preset: Option<String>,
     rr_preset: Option<String>,
     #[serde(flatten)]
@@ -215,12 +219,36 @@ impl Default for Launch {
             rain_fix: true,
             weather_fix: false,
             skip_intro: true,
+            steadier_sound: false,
+            custom_env: serde_json::Value::Null,
             dlss_preset: None,
             rr_preset: None,
             pad_output: PadOutput::default(),
             hide_pipeline_banner: false,
         }
     }
+}
+
+const AUDIO: [(&str, &str); 2] = [("LARP_AUDIO_BUFFER_MS", "150"), ("LARP_AUDIO_MMCSS", "1")];
+
+// Copy only these two audio choices. As on desktop, local custom values
+// win over inherited ones, and Steadier sound only fills missing values.
+fn audio_options(saved: &Launch, inherited: impl Fn(&str) -> Option<OsString>) -> Result<[Option<OsString>; AUDIO.len()]> {
+    let mut options = AUDIO.map(|(key, default)| {
+        inherited(key).or_else(|| saved.steadier_sound.then(|| OsString::from(default)))
+    });
+    let mut seen = [false; AUDIO.len()];
+    for entry in saved.custom_env.as_str().unwrap_or_default().split(';') {
+        let (name, value) = entry.split_once('=').unwrap_or((entry, ""));
+        let Some(i) = AUDIO.iter().position(|(key, _)| key.eq_ignore_ascii_case(name.trim())) else { continue };
+        let value = value.trim();
+        if seen[i] || value.is_empty() || value.contains(char::is_control) {
+            return Err("Check the audio overrides in the active launcher profile.".into());
+        }
+        options[i] = Some(value.into());
+        seen[i] = true;
+    }
+    Ok(options)
 }
 
 // Direct --launcher-config accepts these four saved fields. The separate
@@ -733,6 +761,11 @@ impl Session {
         // Merge once so explicit options always win, in either order. Apply
         // the same native range checks to saved and command-line values.
         let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
+        let audio = if hosted || action == Action::Prepare {
+            Default::default()
+        } else {
+            audio_options(&saved, |key| env::var_os(key))?
+        };
         let mut rain_fix = config.map(|_| saved.rain_fix);
         if desktop_stop.is_some() && config.is_none() {
             saved.weather_fix = env::var_os("LARP_WEATHER_FIX").is_some_and(|v| v == "1");
@@ -807,6 +840,7 @@ impl Session {
             rain_fix,
             weather_fix: saved.weather_fix,
             skip_intro: skip_intro.unwrap_or(saved.skip_intro),
+            audio,
             card_budget,
             stream_budget,
             dstorage_gb,
@@ -909,6 +943,13 @@ impl Session {
 
     fn configured(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
+        for ((name, _), value) in AUDIO.into_iter().zip(&self.audio) {
+            if check || self.action == Action::Prepare {
+                cmd.env_remove(name);
+            } else if let Some(value) = value {
+                cmd.env(name, value);
+            }
+        }
         for key in ["LARP_DRIVER_CACHE_WARM", "LARP_DRIVER_CACHE_TRIM"] {
             if check || self.action == Action::Prepare {
                 cmd.env_remove(key);

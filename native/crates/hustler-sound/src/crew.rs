@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt the opt-in audio scheduling from skuzadev (db5079b1).
 //! The threads that decode.
 //!
 //! The engine's mixer must never wait for a decoder, so the decoding happens on two or three threads of our own, at the priority of the mixer's
@@ -11,7 +12,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+use windows::Win32::Foundation::{FARPROC, FreeLibrary, HANDLE, HMODULE};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
+use windows::core::{Error, PCSTR, s, w};
 
 use crate::{Sound, lock};
 
@@ -107,10 +113,86 @@ impl Crew {
         }
     }
 
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        let orders = lock(&self.orders);
+        orders.awake == 0 && orders.resting == worker_count()
+    }
+
     /// The next order, if there is one: for the tests, which do the threads' work themselves.
     #[cfg(test)]
     pub fn take(&self) -> Option<Job> {
         lock(&self.orders).next()
+    }
+}
+
+fn worker_count() -> usize {
+    let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
+    if processors >= 8 { 3 } else { 2 }
+}
+
+// Keep AVRT optional even on systems where the library or one of its exports is missing.
+struct Avrt(HMODULE);
+
+impl Drop for Avrt {
+    fn drop(&mut self) {
+        // SAFETY: this worker owns one successful LoadLibraryExW reference.
+        let _ = unsafe { FreeLibrary(self.0) };
+    }
+}
+
+type Proc = unsafe extern "system" fn() -> isize;
+type Set = unsafe extern "system" fn(*const u16, *mut u32) -> HANDLE;
+type Revert = unsafe extern "system" fn(HANDLE) -> i32;
+
+fn exports(mut find: impl FnMut(PCSTR) -> FARPROC) -> Option<(Proc, Proc)> {
+    Some((find(s!("AvSetMmThreadCharacteristicsW"))?, find(s!("AvRevertMmThreadCharacteristics"))?))
+}
+
+struct ProAudio {
+    task: HANDLE,
+    revert: Revert,
+    _library: Avrt,
+}
+
+impl ProAudio {
+    fn start() -> windows::core::Result<Self> {
+        // SAFETY: the terminated library name is resolved only in the system directory.
+        let library = Avrt(unsafe { LoadLibraryExW(w!("avrt.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? });
+        // SAFETY: the library remains loaded and both names are terminated.
+        let (set, revert) = exports(|name| unsafe { GetProcAddress(library.0, name) }).ok_or_else(Error::from_thread)?;
+        // SAFETY: the two system exports have these respective AVRT signatures. Keep the library until after revert.
+        let (set, revert) = unsafe { (std::mem::transmute::<Proc, Set>(set), std::mem::transmute::<Proc, Revert>(revert)) };
+        let mut index = 0;
+        // SAFETY: the task name is terminated and the index remains writable for this call.
+        let task = unsafe { set(w!("Pro Audio").as_ptr(), &mut index) };
+        if task.is_invalid() {
+            return Err(Error::from_thread());
+        }
+        Ok(Self { task, revert, _library: library })
+    }
+}
+
+impl Drop for ProAudio {
+    fn drop(&mut self) {
+        // SAFETY: the worker owns this successful registration for its entire loop.
+        let _ = unsafe { (self.revert)(self.task) };
+    }
+}
+
+fn register<T>(requested: bool, start: impl FnOnce() -> windows::core::Result<T>) -> Option<T> {
+    if !requested {
+        return None;
+    }
+    match start() {
+        Ok(task) => {
+            tracing::info!("sound: Pro Audio scheduling active for this worker");
+            Some(task)
+        }
+        Err(e) => {
+            tracing::warn!("sound: Pro Audio registration failed, keeping the worker priority: {e}");
+            None
+        }
     }
 }
 
@@ -120,8 +202,7 @@ impl Sound {
         if self.crew.begun.swap(true, Relaxed) {
             return;
         }
-        let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let count = if processors >= 8 { 3 } else { 2 };
+        let count = worker_count();
         for n in 1..=count {
             if let Err(e) = std::thread::Builder::new().name(format!("hustler sound {n}")).spawn(move || self.run()) {
                 tracing::error!("sound: thread {n} of {count} did not begin: {e}");
@@ -135,6 +216,7 @@ impl Sound {
         if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
             tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");
         }
+        let _task = register(self.mmcss, ProAudio::start);
         lock(&self.crew.orders).awake += 1;
         loop {
             self.work(self.crew.wait());
@@ -176,6 +258,29 @@ pub fn soon(mut done: impl FnMut() -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduling_needs_both_exports_before_registering() {
+        unsafe extern "system" fn stub() -> isize {
+            0
+        }
+        for missing in 0..=2 {
+            let mut next = 0;
+            let pair = exports(|_| {
+                let present = next != missing;
+                next += 1;
+                present.then_some(stub as Proc)
+            });
+            assert_eq!(pair.is_some(), missing == 2);
+        }
+    }
+
+    #[test]
+    fn scheduling_is_opt_in_and_registration_failure_is_recoverable() {
+        assert_eq!(register::<bool>(false, || panic!("not requested")), None);
+        assert_eq!(register(true, || Ok(true)), Some(true));
+        assert_eq!(register::<bool>(true, || Err(windows::core::Error::empty())), None);
+    }
 
     #[test]
     fn the_most_urgent_kind_comes_first_and_each_kind_in_its_order() {

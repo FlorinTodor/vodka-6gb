@@ -502,9 +502,13 @@ disk. "All as it was in the beginning" keeps what was there as `bindings.ini.old
 
 ## Sound
 
-`crates/hustler-sound`. The engine mixes on the processor and plays through Windows by itself. Three things it had left to hardware are ours, on three
+`crates/hustler-sound`. The engine mixes on the processor and plays through Windows by itself. Three things it had left to hardware are ours, on two or three
 threads at the mixer's importance: its waves (XMA2), its streams (Opus), its reverb. The mixer never waits for a decoder; when a voice is about to fall
 silent it decodes a frame itself. Every ten seconds the log says how many voices began, and how often something was late.
+
+Steadier sound asks the workers to register for Windows Pro Audio scheduling. If the request fails, the log reports it and the workers keep decoding.
+It also sets the XMA queue target to 150 ms at each voice's decoder rate. Each queue has room for the last whole frame crossing the target.
+Without a buffer setting, each voice still holds four frames. The [launch options](../README.md#desktop-launch-options) describe the two overrides.
 
 The engine plays on the output Windows names, if that has spatial sound (`endpoint.rs`). If it has none, or another program has it for itself, the others
 are tried, each also in plain stereo. The engine looks again only when Windows reports another output, so somebody here tells it to, every two seconds

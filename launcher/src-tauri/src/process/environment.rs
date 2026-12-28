@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share skuzadev's Steadier sound launch defaults with Play native (5935fb30).
 // VODKA Continued, 2026-12-28. Match skuza-oss's XeSS startup overrides (8c65543e) in Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
 // VODKA Continued, 2026-12-28. Forward the controller output choices to separate Native play.
@@ -250,7 +251,7 @@ struct LaunchAdapter<'a> {
 // Windows normally inherits unmanaged variables without copying them
 // onto Command. A wrapped launch uses a captured environment instead.
 // Explicit child settings take precedence on either platform.
-fn audio_defaults(child: &mut Command, inherited: impl Fn(&str) -> bool) {
+pub(super) fn audio_defaults(child: &mut Command, inherited: impl Fn(&str) -> bool) {
     for (key, value) in [("LARP_AUDIO_BUFFER_MS", "150"), ("LARP_AUDIO_MMCSS", "1")] {
         let configured = child.get_envs().any(|(name, _)| name.eq_ignore_ascii_case(key));
         if !configured && !inherited(key) {

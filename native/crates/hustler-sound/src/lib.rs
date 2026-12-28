@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt skuzadev's Steadier sound controls (d0a59948, 5935fb30).
 //! The game's sound on a PC.
 //!
 //! The engine mixes on the processor and plays through Windows by itself; that stays as it is. Three things it had left to sound hardware of the
@@ -48,9 +49,32 @@ impl Host {
     }
 }
 
+#[derive(Default)]
+struct Tuning {
+    lead_ms: Option<u32>,
+    mmcss: bool,
+}
+
+impl Tuning {
+    // Match Normal's duration and switch words. With no duration override
+    // Native keeps its original four-frame queue.
+    fn parse(buffer: Option<&str>, mmcss: Option<&str>) -> Self {
+        let lead_ms = buffer.map(|value| match value.trim() {
+            "off" => 0,
+            "on" | "1" => 60,
+            ms => ms.parse::<u32>().unwrap_or(60).min(500),
+        });
+        let mmcss = mmcss.is_some_and(|value| {
+            ["1", "on", "true", "yes"].iter().any(|word| value.trim().eq_ignore_ascii_case(word))
+        });
+        Self { lead_ms, mmcss }
+    }
+}
+
 /// Everything there is one of.
 struct Sound {
     crew: crew::Crew,
+    mmcss: bool,
     voices: xma::Voices,
     streams: opus::Streams,
     rooms: reverb::Rooms,
@@ -60,9 +84,14 @@ struct Sound {
 
 impl Sound {
     fn new(record: Option<PathBuf>) -> Sound {
+        Self::with_tuning(record, Tuning::default())
+    }
+
+    fn with_tuning(record: Option<PathBuf>, tuning: Tuning) -> Sound {
         Sound {
             crew: crew::Crew::new(),
-            voices: xma::Voices::new(),
+            mmcss: tuning.mmcss,
+            voices: xma::Voices::new(tuning.lead_ms),
             streams: opus::Streams::new(),
             rooms: reverb::Rooms::new(),
             counts: counts::Counts::default(),
@@ -89,7 +118,12 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     if let Some(folder) = &host.record {
         tracing::info!("sound: the first voices are recorded in {}", folder.display());
     }
-    SOUND.set(Sound::new(host.record)).map_err(|_| "the sound is installed already")?;
+    let tuning = Tuning::parse(
+        std::env::var("LARP_AUDIO_BUFFER_MS").ok().as_deref(),
+        std::env::var("LARP_AUDIO_MMCSS").ok().as_deref(),
+    );
+    tracing::info!(lead_ms = ?tuning.lead_ms, mmcss_requested = tuning.mmcss, "sound: decoder settings");
+    SOUND.set(Sound::with_tuning(host.record, tuning)).map_err(|_| "the sound is installed already")?;
     // SAFETY: by contract.
     let count = unsafe { program::install(base) }?;
     tracing::info!("sound: {count} places of the game's program are ours");
@@ -119,6 +153,25 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn decoder_settings_are_optional_and_bounded() {
+        for (value, expected) in [
+            (None, None), (Some("off"), Some(0)), (Some("0"), Some(0)),
+            (Some("1"), Some(60)), (Some("on"), Some(60)), (Some(" 150 "), Some(150)),
+            (Some("501"), Some(500)), (Some("4294967295"), Some(500)), (Some("-8"), Some(60)),
+        ] {
+            let settings = Tuning::parse(value, None);
+            assert_eq!(settings.lead_ms, expected);
+            assert!(!settings.mmcss);
+        }
+        for enabled in ["1", "ON ", "true", " Yes"] {
+            assert!(Tuning::parse(None, Some(enabled)).mmcss);
+        }
+        for disabled in ["", "0", "off", "no", "false", "2", "maybe"] {
+            assert!(!Tuning::parse(None, Some(disabled)).mmcss);
+        }
+    }
 
     #[test]
     fn a_folder_for_recordings_is_there_only_if_it_is_named() {

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Verify audio defaults, overrides and preparation isolation.
 // VODKA Continued, 2026-12-28. Check the initial intro switch independently of validation and restart.
 // VODKA Continued, 2026-12-28. Check active and legacy Rain Fix defaults on both launch paths.
 // VODKA Continued, 2026-12-28. Check driver cache overrides in play and preparation.
@@ -1055,6 +1056,83 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
                     .starts_with("Native game exited with ")
             );
         }
+    }
+}
+
+#[test]
+fn inherited_audio_options_reach_play_and_restarts_but_not_validation() {
+    const CHILD: &str = "VODKA_TEST_AUDIO_CONTROLS";
+    let choices = [("LARP_AUDIO_BUFFER_MS", "175"), ("LARP_AUDIO_MMCSS", "0")];
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::inherited_audio_options_reach_play_and_restarts_but_not_validation"])
+            .env(CHILD, "1").envs(choices).output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("audio-controls");
+    for args in [&[][..], &["--hosted"], &["--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let s = dir.session("play", args).unwrap();
+        for (key, value) in choices {
+            for cmd in [s.runtime(&dir.0, false), s.configured(&dir.0, false)] {
+                let set = cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key));
+                if s.hosted {
+                    assert!(set.is_none(), "hosted play must inherit {key}");
+                } else {
+                    assert_eq!(set.unwrap().1, Some(OsStr::new(value)));
+                }
+            }
+            let prepare = dir.session("prepare", &[]).unwrap().runtime(&dir.0, false);
+            for cmd in [s.runtime(&dir.0, true), prepare] {
+                assert!(cmd.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none()));
+            }
+        }
+    }
+}
+
+#[test]
+fn steadier_sound_uses_only_the_active_audio_choices() {
+    let dir = Folder::new("sound");
+    let path = dir.0.join("profile.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let values = |cmd: Command| AUDIO.map(|(key, _)| {
+        cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(OsStr::new(key))).and_then(|(_, v)| v.map(OsStr::to_owned))
+    });
+    for (enabled, custom, expected) in [
+        (false, "", [None, None]),
+        (true, "", [Some("150"), Some("1")]),
+        (true, "larp_audio_buffer_ms = 220", [Some("220"), Some("1")]),
+        (true, "LARP_AUDIO_MMCSS=0", [Some("150"), Some("0")]),
+        (false, "LARP_AUDIO_MMCSS = on; LARP_AUDIO_BUFFER_MS=0", [Some("0"), Some("on")]),
+    ] {
+        let text = serde_json::json!({
+            "profiles":{"other":{"launch":{"steadierSound":true}}},
+            "launch":{"steadierSound":enabled,"customEnv":format!("LARP_UNRELATED=ignored;{custom}")}
+        }).to_string();
+        fs::write(&path, &text).unwrap();
+        let saved = desktop_launch(path.to_str().unwrap()).unwrap();
+        assert_eq!(audio_options(&saved, |_| None).unwrap(), expected.map(|v| v.map(OsString::from)));
+        let effective = audio_options(&saved, |name| env::var_os(name)).unwrap();
+        for action in ["plan", "play"] {
+            let session = dir.session(action, &config).unwrap();
+            let cmd = session.runtime(&dir.0, false);
+            assert!(!cmd.get_envs().any(|(k, v)| k == "LARP_UNRELATED" && v.is_some()));
+            assert_eq!(values(cmd), effective);
+            assert_eq!(values(session.configured(&dir.0, false)), effective);
+            assert_eq!(values(session.runtime(&dir.0, true)), [None, None]);
+            assert_eq!(values(session.tool("shadermaker.exe")), [None, None]);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    let mut saved = Launch { steadier_sound: true, ..Launch::default() };
+    let inherited = |key: &str| (key == "LARP_AUDIO_BUFFER_MS").then(|| "90".into());
+    assert_eq!(audio_options(&saved, inherited).unwrap(), [Some("90".into()), Some("1".into())]);
+    saved.custom_env = "larp_audio_buffer_ms=45".into();
+    assert_eq!(audio_options(&saved, inherited).unwrap(), [Some("45".into()), Some("1".into())]);
+    for invalid in ["LARP_AUDIO_BUFFER_MS", "LARP_AUDIO_MMCSS=1;larp_audio_mmcss=0", "LARP_AUDIO_BUFFER_MS=x\0y"] {
+        saved.custom_env = invalid.into();
+        assert!(audio_options(&saved, inherited).is_err());
     }
 }
 

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
@@ -776,6 +777,8 @@ fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
         "LARP_DATA_DIR",
         "LARP_MNK_BINDINGS",
         "LARP_OWNED",
+        "LARP_MODS_DIR",
+        "LARP_MODS_DIR_ONLY",
     ] {
         assert!(is_launchers(kept.as_ref()), "{kept}");
     }
@@ -784,7 +787,6 @@ fn the_launcher_keeps_the_players_settings_and_no_switch_of_a_renderer() {
         "LARP_D3D12_BG_MODE",
         "LARP_CACHE_DIR",
         "LARP_GAME_DIR",
-        "LARP_MODS_DIR",
         "HUSTLER_COLLECTS",
         "VODKA_NATIVE_ADAPTER",
         "PATH",
@@ -1024,4 +1026,91 @@ fn changed_helper_stops_a_supervised_replacement_before_spawn() {
     let contents = fs::read_to_string(dir.0.join(name)).unwrap();
     assert!(contents.contains("test game again"));
     assert!(!contents.contains("test game ok"));
+}
+
+#[test]
+fn standalone_mods_require_consent_and_validation_always_disables_them() {
+    let dir = Folder::new("mods");
+    assert!(dir.session("prepare", &["--mods"]).is_err());
+    assert!(dir.session("play", &["--mods", "--mods"]).is_err());
+    assert!(dir.session("play", &["--hosted", "--mods"]).is_err());
+    for action in ["plan", "play"] {
+        for flags in [&[][..], &["--mods"], &["--hosted"]] {
+            let session = dir.session(action, flags).unwrap();
+            for check in [false, true] {
+                let cmd = session.runtime(&dir.0, check);
+                let value = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+                // Hosted play inherits the launcher's choice without overriding it.
+                let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+                let off = check || flags.is_empty() || (!session.hosted && disabled);
+                assert_eq!(value("LARP_NO_MODS"), off.then_some(OsStr::new("1")));
+                let install = session.bin.parent().filter(|_| session.hosted);
+                let mod_root = install.or_else(|| (!off).then_some(session.root.as_path()));
+                assert_eq!(value("VODKA_NATIVE_INSTALL_DIR"), mod_root.map(Path::as_os_str));
+                let ini = install.unwrap_or(&session.root).join("ultrawide");
+                assert_eq!(value("VODKA_NATIVE_ULTRAWIDE_DIR"), Some(ini.as_os_str()));
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_mod_settings_are_isolated_except_for_an_explicit_stop() {
+    const CHILD: &str = "NATIVE_TEST_MOD_ENV";
+    if env::var_os(CHILD).is_none() {
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::inherited_mod_settings_are_isolated_except_for_an_explicit_stop"])
+            .env(CHILD, "1")
+            .env("LARP_NO_MODS", "1")
+            .env("LARP_MODS_DIR", "other")
+            .env("LARP_MODS_DIR_ONLY", "1")
+            .env("LARP_ULTRAWIDE", "1")
+            .env("VODKA_NATIVE_VISE", "selected-identity")
+            .env("VODKA_NATIVE_INSTALL_DIR", env::temp_dir())
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("mod-env");
+    let standalone = dir.session("play", &["--mods"]).unwrap().runtime(&dir.0, false);
+    let hosted = dir.session("play", &["--hosted"]).unwrap().runtime(&dir.0, false);
+    let check = dir.session("play", &["--hosted"]).unwrap().runtime(&dir.0, true);
+    let shortcut = dir.session("play", &["--desktop-stop", "0123456789abcdef0123456789abcdef",
+        "--mods", "--mods-dir", dir.0.to_str().unwrap()]).unwrap().runtime(&dir.0, false);
+    for (name, expected) in [("LARP_MODS_DIR", dir.0.as_os_str()), ("LARP_MODS_DIR_ONLY", OsStr::new("1")),
+        ("LARP_NO_MODS", OsStr::new("1"))] {
+        assert!(shortcut.get_envs().any(|(k, v)| k == name && v == Some(expected)), "{name}");
+    }
+    let root = shortcut.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_INSTALL_DIR").unwrap().1;
+    assert_eq!(root, Some(env::temp_dir().as_os_str()));
+    assert!(standalone.get_envs().any(|(k, v)| k == "VODKA_NATIVE_INSTALL_DIR" && v.is_none()));
+    for (cmd, enabled) in [(&hosted, true), (&shortcut, true), (&standalone, false), (&check, false)] {
+        let actual = cmd.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_VISE").unwrap().1;
+        assert_eq!(actual, enabled.then_some(OsStr::new("selected-identity")));
+    }
+    for name in ["LARP_NO_MODS", "LARP_MODS_DIR", "LARP_MODS_DIR_ONLY", "LARP_ULTRAWIDE"] {
+        assert!(!hosted.get_envs().any(|(key, _)| key == name), "{name} should be inherited");
+        let expected = (name == "LARP_NO_MODS").then_some(OsStr::new("1"));
+        assert!(standalone.get_envs().any(|(key, value)| key == name && value == expected), "{name}");
+    }
+}
+
+#[test]
+fn a_standalone_folder_requires_an_explicit_request_and_is_never_used_for_validation() {
+    let dir = Folder::new("mods-dir");
+    let custom = dir.0.to_str().unwrap();
+    for args in [&["--mods-dir", custom][..], &["--mods", "--mods-dir", "."], &["--mods", "--mods-dir", custom, "--hosted"]] {
+        assert!(dir.session("play", args).is_err());
+    }
+    let args = ["--mods-dir", custom, "--mods"];
+    assert!(dir.session("prepare", &args).is_err());
+    for action in ["play", "plan"] {
+        let s = dir.session(action, &args).unwrap();
+        for check in [false, true] {
+            let cmd = s.runtime(&dir.0, check);
+            let active = !check && !env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+            assert_eq!(cmd.get_envs().any(|(k, v)| k == "LARP_MODS_DIR" && v == Some(dir.0.as_os_str())), active);
+        }
+    }
 }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 //! The native renderer (`native/` in the repository): another program that draws
 //! from the game's own data instead of what the console version records. It
@@ -109,6 +110,14 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
     } else {
         child.env_remove("LARP_CARD_BUDGET_MB");
     }
+    child.env_remove("VODKA_NATIVE_VISE");
+    if launch.disable_native_mods || crate::mods::inherited_mod_opt_out() {
+        // A diagnostic override cannot re-enable code disabled by the profile or host.
+        child.env("LARP_NO_MODS", "1");
+    }
+    if kind == Kind::Play && let Some(identity) = crate::mods::native_vise_identity(root) {
+        child.env("VODKA_NATIVE_VISE", identity);
+    }
     child.env("VODKA_NATIVE_ROOT", config.paths.cache_dir.join(FOLDER));
     child
         .arg(if kind == Kind::Play { "play" } else { "prepare" })
@@ -205,6 +214,60 @@ mod tests {
         let child = command_for(Path::new(EXE), &normal, &config, temp.path(), Kind::Play, false);
         let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(envs[std::ffi::OsStr::new("LARP_CARD_BUDGET_MB")], None);
+    }
+
+    #[test]
+    fn only_play_forwards_the_verified_vise_adapter_independently_of_native_mods() {
+        use std::ffi::OsStr;
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("vise_core.dll"), []).unwrap();
+        let mut proxy = b"MZ...vise_core_bootstrap\0".to_vec();
+        proxy.extend("VISE_XINPUT_NO_BOOTSTRAP\0".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(root.join("xinput1_4.dll"), proxy).unwrap();
+        let exe = root.join(FOLDER).join(EXE);
+        let mut normal = Command::new("normal");
+        let identity = crate::mods::native_vise_identity(&root).unwrap();
+        normal.env("VODKA_NATIVE_VISE", "stale").env("LARP_NO_MODS", "0").env("LARP_MODS_DIR", "custom")
+            .env("LARP_MODS_DIR_ONLY", "1").env("LARP_ULTRAWIDE", "1");
+        for (kind, disabled, expected) in [(Kind::Play, false, true), (Kind::Play, true, true), (Kind::Shaders, false, false)] {
+            config.launch.disable_native_mods = disabled;
+            let child = command_for(&exe, &normal, &config, &root, kind, false);
+            let envs: std::collections::HashMap<_, _> = child.get_envs().collect();
+            assert_eq!(envs[OsStr::new("VODKA_NATIVE_VISE")], expected.then_some(OsStr::new(&identity)));
+            let off = disabled || crate::mods::inherited_mod_opt_out();
+            assert_eq!(envs[OsStr::new("LARP_NO_MODS")], Some(OsStr::new(if off { "1" } else { "0" })));
+            assert_eq!(envs[OsStr::new("LARP_MODS_DIR")], Some(OsStr::new("custom")));
+            for key in ["LARP_MODS_DIR_ONLY", "LARP_ULTRAWIDE"] {
+                assert_eq!(envs[OsStr::new(key)], Some(OsStr::new("1")));
+            }
+        }
+    }
+
+    #[test]
+    fn hosted_play_keeps_an_inherited_mod_opt_out_over_a_saved_override() {
+        use std::ffi::OsStr;
+        if !crate::mods::inherited_mod_opt_out() {
+            assert!(std::env::var_os("VODKA_TEST_MOD_OPT_OUT").is_none());
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("VODKA_TEST_MOD_OPT_OUT", "1")
+                .env("LARP_NO_MODS", "1")
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.custom_env = "LARP_NO_MODS=0".into();
+        let root = temp.path().join("app");
+        let normal = prepare_command(&config, &root, Kind::Play).unwrap();
+        let exe = root.join(FOLDER).join(EXE);
+        let cmd = command_for(&exe, &normal, &config, &root, Kind::Play, false);
+        assert!(cmd.get_envs().any(|(k, v)| k == "LARP_NO_MODS" && v == Some(OsStr::new("1"))));
     }
 
     #[test]

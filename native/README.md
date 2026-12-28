@@ -142,6 +142,14 @@ To use the active desktop profile from the command line, save it first. Add `--l
 
 For optional NVIDIA support, add --nvidia to prepare. A successful preparation remembers the choice for plan and play. To skip NVIDIA features for one launch use play --no-nvidia. This still checks the prepared files. To clear the choice, prepare again without --nvidia. An older NVIDIA preparation still needs play --nvidia until you prepare again. No driver profile permission is saved.
 
+### Standalone mods
+
+Standalone play leaves DLL and ASI mods off by default. Use `--mods` to load trusted files from `mods` in the standalone working folder. Add `--mods-dir` with an existing absolute folder to search it first. The first occurrence of a file name wins. Use `plan` with the same switches to check the folders without running the game. Omit `--mods` or set `LARP_NO_MODS=1` to disable these mods.
+
+The desktop launcher uses the [Mods page](../docs/vodka-guide.md#mods) instead. Its separate VISE switch controls the installed adapter, including plugins, scripts and packages. Shader preparation and validation skip mod loading. A mod may rely on details specific to Normal.
+
+### Optional NVIDIA packages
+
 For standalone play with an optional NVIDIA package, install its verified files in the standalone `sdk` folder. Keep the folder structure and third-party notices from the repository's runtime installer. Choose one package per launch after NVIDIA preparation.
 
 - Use `--mfg` with the MFG package.

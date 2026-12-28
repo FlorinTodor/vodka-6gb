@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Carry the active mod profile into the separate play button.
 // VODKA Continued, 2026-12-28. Carry Auto with Ultrawide through the standalone shortcut.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
@@ -46,6 +47,31 @@ fn play_command(
     cmd.arg("play")
         .arg(&config.paths.game_dir)
         .args(["--desktop-stop", id]);
+    // The separate Play button uses the standalone cache but the same
+    // installed mods as Renderer. Only forward folders the Mods page accepts.
+    cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
+    if let Ok(root) = crate::mods::runner(config) {
+        cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
+        if let Some(identity) = crate::mods::native_vise_identity(root) {
+            cmd.env("VODKA_NATIVE_VISE", identity);
+        }
+        // Keep the standalone environment isolated except for these two
+        // mod restrictions from the active profile.
+        for (key, value) in config::custom_env(&launch.custom_env)? {
+            if matches!(key.as_str(), "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY") {
+                cmd.env(key, value);
+            }
+        }
+        if launch.disable_native_mods || crate::mods::inherited_mod_opt_out() {
+            cmd.env("LARP_NO_MODS", "1");
+        }
+        if !launch.disable_native_mods {
+            cmd.arg("--mods");
+            if let Ok(Some(dir)) = crate::mods::extra_dir(config) {
+                cmd.arg("--mods-dir").arg(dir);
+            }
+        }
+    }
     if launch.resolution != DEFAULT {
         cmd.arg("--resolution").arg(&launch.resolution);
     } else if launch.ultrawide {
@@ -210,6 +236,8 @@ impl Runner {
                 && saved.paths.game_dir == config.paths.game_dir
                 && saved.paths.data_dir == config.paths.data_dir
                 && saved.paths.bindings == config.paths.bindings
+                && saved.paths.mods_dir == config.paths.mods_dir
+                && saved.paths.larp_exe == config.paths.larp_exe
                 && saved.launch == config.launch,
             "Save the active profile before native play"
         );
@@ -568,6 +596,61 @@ mod tests {
         }
         std::fs::remove_file(file).unwrap();
         assert!(play(&saved).is_err());
+    }
+
+    #[test]
+    fn separate_play_uses_the_saved_mod_profile_and_independent_vise_switch() {
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("runner");
+        let mut config = Config::default();
+        config.paths.larp_exe = root.join("vodka-continued.exe");
+        config.paths.mods_dir = dir.path().join("extra mods");
+        config.paths.game_dir = dir.path().join("game");
+        for path in [&root, &config.paths.mods_dir, &config.paths.game_dir] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(&config.paths.larp_exe, []).unwrap();
+        fs::write(root.join("vise_core.dll"), []).unwrap();
+        let mut proxy = b"MZ...vise_core_bootstrap\0".to_vec();
+        proxy.extend("VISE_XINPUT_NO_BOOTSTRAP\0".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(root.join("xinput1_4.dll"), proxy).unwrap();
+        let identity = crate::mods::native_vise_identity(&root).unwrap();
+        let inherited = crate::mods::inherited_mod_opt_out();
+        if !inherited {
+            // Repeat in a child to check inherited opt-out vs a saved zero.
+            assert!(std::env::var_os("VODKA_TEST_MOD_OPT_OUT").is_none());
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("VODKA_TEST_MOD_OPT_OUT", "1")
+                .env("LARP_NO_MODS", "1")
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && log.contains("1 passed"), "{log}");
+        }
+        for vise in [true, false] {
+            for off in [false, true] {
+                config.launch.disable_native_mods = off;
+                let diagnostic = if off || inherited { "0" } else { "1" };
+                config.launch.custom_env = format!("LARP_NO_MODS={diagnostic}; LARP_MODS_DIR_ONLY=1; LARP_KILLS_GO_ON=all");
+                let cmd = play_command(Path::new("helper"), &config, "id", dir.path(), None).unwrap();
+                let args: Vec<_> = cmd.get_args().skip(4).collect();
+                if off {
+                    assert!(args.is_empty());
+                } else {
+                    assert_eq!(args, [OsStr::new("--mods"), OsStr::new("--mods-dir"), config.paths.mods_dir.as_os_str()]);
+                }
+                let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+                assert_eq!(env[OsStr::new("VODKA_NATIVE_INSTALL_DIR")], Some(root.as_os_str()));
+                assert_eq!(env[OsStr::new("VODKA_NATIVE_VISE")], vise.then_some(OsStr::new(&identity)));
+                assert_eq!(env[OsStr::new("LARP_NO_MODS")], Some(OsStr::new("1")));
+                assert_eq!(env[OsStr::new("LARP_MODS_DIR_ONLY")], Some(OsStr::new("1")));
+                assert!(!env.contains_key(OsStr::new("LARP_KILLS_GO_ON")));
+            }
+            if vise {
+                fs::rename(root.join("xinput1_4.dll"), root.join("xinput1_4.dll.off")).unwrap();
+            }
+        }
     }
 
     #[test]

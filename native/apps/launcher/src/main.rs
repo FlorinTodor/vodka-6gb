@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Check standalone generation choices against the installed SDK.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
@@ -38,7 +39,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --launcher-config with plan or play to read desktop resolution, ultrawide, budgets, texture cache, shader progress and manual GPU diagnostics. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -99,6 +100,8 @@ struct Session {
     fetch: bool,
     profile: bool,
     warmup: bool,
+    mods: bool,
+    mods_dir: Option<PathBuf>,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
     desktop_stop: Option<String>,
@@ -219,7 +222,6 @@ fn is_launchers(key: &OsStr) -> bool {
             "LARP_D3D12_",
             "LARP_CACHE_DIR",
             "LARP_GAME_DIR",
-            "LARP_MODS_DIR",
         ]
         .iter()
         .any(|p| key.starts_with(p))
@@ -449,6 +451,8 @@ impl Session {
         let mut helper = None;
         let mut int8_fg = false;
         let mut warmup = false;
+        let mut mods = false;
+        let mut mods_dir = None;
         let mut desktop_stop = None;
         let mut bindings = None;
         let mut controller_only = None;
@@ -469,6 +473,14 @@ impl Session {
                     desktop_stop = Some(id.to_owned());
                 }
                 "--fetch" if !fetch && action == Action::Prepare => fetch = true,
+                "--mods" if !mods && action != Action::Prepare => mods = true,
+                "--mods-dir" if mods_dir.is_none() && action != Action::Prepare => {
+                    let dir = PathBuf::from(args.next().ok_or(USAGE)?);
+                    if !dir.is_absolute() || !dir.is_dir() {
+                        return Err("Use --mods-dir with an existing absolute folder.".into());
+                    }
+                    mods_dir = Some(dir);
+                }
                 "--warmup-learned" if !warmup && action != Action::Prepare => warmup = true,
                 "--launcher-config" if config.is_none() && action != Action::Prepare => {
                     config = Some(args.next().ok_or(USAGE)?);
@@ -556,7 +568,8 @@ impl Session {
         }
         if (helper.is_some() && (hosted || skip_nvidia || action == Action::Prepare))
             || (profile && !nvidia)
-            || (hosted && fetch)
+            || (hosted && (fetch || mods))
+            || (mods_dir.is_some() && !mods)
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
             || !root.is_absolute()
@@ -615,6 +628,8 @@ impl Session {
             optional: Vec::new(),
             profile,
             warmup,
+            mods,
+            mods_dir,
             desktop_stop,
             bindings,
             controller_only,
@@ -698,9 +713,42 @@ impl Session {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         let game = runtime_game_dir(&self.game, |p| fs::canonicalize(p));
         cmd.env("LARP_GAME_DIR", game)
-            .env("LARP_CACHE_DIR", self.root.join("cache"))
-            .env("LARP_NO_MODS", "1");
+            .env("LARP_CACHE_DIR", self.root.join("cache"));
+        // Preparation never runs third-party code. Standalone sessions do
+        // not inherit player folders or consent from a desktop launch.
+        let disabled = env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
         let installation = self.bin.parent().filter(|_| self.hosted);
+        if check || self.action == Action::Prepare || (!self.hosted && (!self.mods || disabled)) {
+            cmd.env("LARP_NO_MODS", "1");
+        } else if !self.hosted {
+            // Keep the player's mods outside the disposable generation.
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", &self.root);
+            if let Some(dir) = &self.mods_dir {
+                cmd.env("LARP_MODS_DIR", dir);
+            }
+        }
+        // The desktop's separate Play button points to the verified runner
+        // while keeping its own standalone cache and ultrawide configuration.
+        let shortcut = self.desktop_stop.as_ref()
+            .and_then(|_| env::var_os("VODKA_NATIVE_INSTALL_DIR"))
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute());
+        if let Some(dir) = installation.or(shortcut.as_deref()) {
+            cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
+            if !check && self.action == Action::Play {
+                if let Some(identity) = env::var_os("VODKA_NATIVE_VISE") {
+                    cmd.env("VODKA_NATIVE_VISE", identity);
+                }
+                if !self.hosted && self.mods && let Some(extra) = &self.mods_dir {
+                    // Keep an exclusive folder exclusive even if DLL loading
+                    // is off, so the adapter stays excluded as well.
+                    cmd.env("LARP_MODS_DIR", extra);
+                    if env::var("LARP_MODS_DIR_ONLY").is_ok_and(|v| v.trim() == "1") {
+                        cmd.env("LARP_MODS_DIR_ONLY", "1");
+                    }
+                }
+            }
+        }
         cmd.env("VODKA_NATIVE_ULTRAWIDE_DIR", installation.unwrap_or(&self.root).join("ultrawide"));
         if !self.hosted && !check && self.ultrawide {
             cmd.env("LARP_ULTRAWIDE", "1");
@@ -923,6 +971,16 @@ impl Session {
         }
         if self.action == Action::Plan {
             println!("Native Series X resolution: {}", self.resolution);
+            if !self.hosted {
+                if self.mods && !env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+                    if let Some(dir) = &self.mods_dir {
+                        println!("First mod folder: {}", dir.display());
+                    }
+                    println!("Default mod folder: {}", self.root.join("mods").display());
+                } else {
+                    println!("Native mods: off");
+                }
+            }
             if self.dstorage_gb == 0 {
                 println!("DirectStorage texture disk cache: off");
             } else {

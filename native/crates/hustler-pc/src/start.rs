@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
 // VODKA Continued, 2026-12-27. Use normal game shutdown for desktop Stop.
@@ -212,7 +213,10 @@ fn set_up() -> Result<Option<usize>, String> {
     // The interactive collector also draws the game before its first restart.
     // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
     let ultrawide = unsafe { crate::ultrawide::start_ultrawide(&at.game, &own.info) };
-    mods::load_mods();
+    // Collection can restart the process. Leave third-party startup for play.
+    if !render::only_collects() {
+        mods::load_mods();
+    }
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     if let Some(started) = ultrawide {
         crate::ultrawide::settle_ultrawide(started);

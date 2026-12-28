@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Finish the resize pause when switching Off.
@@ -621,6 +622,25 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f9_reads_the_last_present_for_fsr_and_xess() {
+        // Run in a child so the global presentation counters cannot race other tests.
+        const CASE: &str = "VODKA_TEST_F9_PRESENT";
+        if std::env::var_os(CASE).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CASE, "1")
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        for each in [2, 3, 4, 1] {
+            observed(each);
+            assert_eq!(shown_for_one(), (each > 1).then_some(each as f32));
+        }
+    }
 
     #[test]
     fn auto_reserves_the_intel_chain_even_before_interpolation_is_enabled() {

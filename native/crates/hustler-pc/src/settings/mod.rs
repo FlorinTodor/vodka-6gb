@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native resolution support from #446.
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/2b9d225b324ad83f509d78e513712018cde08bbd
@@ -187,6 +188,23 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
     let text = text.trim();
     let word = text.to_ascii_lowercase();
     match of.target {
+        // The environment names a multiplier, not the number of extra
+        // pictures stored by the renderer. Keep the old 1 (on) alias.
+        // Matches Sinkleberg's numeric spelling in #701 (59e857ef).
+        Target::FrameGeneration => match word.as_str() {
+            "off" | "false" | "no" => Some(0.0),
+            "on" | "true" | "yes" => Some(1.0),
+            _ => {
+                if let Ok(n) = word.parse::<f64>() {
+                    return match n {
+                        0.0 | 1.0 => Some(n),
+                        n if n >= 2.0 => of.choices.iter().find(|c| c.value + 1.0 == n).map(|c| c.value),
+                        _ => None,
+                    };
+                }
+                of.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value)
+            }
+        },
         Target::FrameGenerator if word == "auto" => Some(0.0),
         Target::Field { .. } if word == "auto" => choice(of, text).flatten().map(|i| of.choices[i].value),
         // (Any rate, not only those of the menus.)
@@ -1471,6 +1489,26 @@ mod tests {
         panel.env = None;
         assert_eq!(panel.value(), Some(33.0));
         assert_eq!(opt(&mut all, "first_person_key").value(), Some(0.0));
+    }
+
+    #[test]
+    fn environment_uses_displayed_multipliers_instead_of_extra_frames() {
+        let def = setting("frame_generation");
+        for n in 2..=6 {
+            let expected = Some(f64::from(n - 1));
+            for text in [format!("{n}"), format!(" {n}X "), format!("{n}.0")] {
+                assert_eq!(meant(def, &text), expected, "{text}");
+            }
+        }
+        for text in ["off", "false", "0"] {
+            assert_eq!(meant(def, text), Some(0.0));
+        }
+        for text in ["on", "true", "1"] {
+            assert_eq!(meant(def, text), Some(1.0));
+        }
+        for text in ["1x", "7", "7x", "2.5", "-1", "NaN", "inf", ""] {
+            assert_eq!(meant(def, text), None, "{text}");
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense Edge controls via skuzadev (8cb94504).
@@ -582,7 +583,7 @@ impl Panels {
             let all = figures == 2;
             let load = self.load.get_or_insert_with(Load::default);
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
-            numbers.shown = render::streamline::shown_for_one();
+            numbers.shown = render::framegen::shown_for_one();
             if all {
                 numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);

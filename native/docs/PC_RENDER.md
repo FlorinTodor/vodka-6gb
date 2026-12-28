@@ -708,6 +708,7 @@ from the native workspace. Missing SDKs skip their checks. Set `HUSTLER_D3D_DEBU
 `frame_generation` in F10 or `settings.ini` asks for `off` (the default), `2x`, `3x`, `4x`, `5x` or `6x`. The default `frame_generator` tries
 `dlss` with active DLSS and Streamline, then `fsr`, then `xess`. `LARP_FRAME_GENERATION` and `LARP_FRAME_GENERATOR` override the file.
 FSR and XeSS can use any of the three upscalers. Without upscaler inputs the window shows only the real picture.
+LARP_FRAME_GENERATION accepts 2 through 6 as multipliers, just like 2x through 6x. Use 0 or off to disable generation. The older 1 alias still means 2x.
 
 DLSS 5x and 6x need [a compatible RTX 50 driver and runtime](https://www.nvidia.com/en-us/geforce/news/dlss-4-5-dynamic-multi-frame-generation-6x-mode-released/).
 Streamline reports the number of frames it can add to each rendered frame. A 6x request needs five extra frames.

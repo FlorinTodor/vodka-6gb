@@ -17,7 +17,7 @@
 >
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
 
-The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4 Beta 1**, a test version. The latest finished version is 1.1.3. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 107 that the community made for this fork.
+The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 217 that the community made for this fork.
 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
@@ -46,17 +46,13 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
 
-### New in 1.1.4 Beta 2
+### New in 1.1.4
 
-- **Native renderer:** HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods and ultrawide work now. It also runs on Radeon RX 9000 and on Windows 10 22H2, tried by two players. It is still experimental, and **Normal** stays the default.
-
-### New in 1.1.4 Beta 1
-
-- **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, and heavy. By `@noasden`.
-- **Native renderer:** DLSS frame generation for RTX 20 and 30, up to 4x on RTX 40, and sharper textures with DLSS. Tested on an RTX 4070 SUPER only.
-- **NVIDIA:** a possible fix for the crash with DLSS frame generation.
+- **Mouse cursor on the weapon wheel**, as on the map and the menus. Idea from PengVIn by `@joshdude`.
+- **Native renderer**, still experimental and off by default: HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; the normal renderer had 37 with Reflex on. It needs about 0.4 GB more video memory. It also runs on Radeon RX 9000 and on Windows 10 22H2, tried by a few players.
+- **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the normal renderer. By `@noasden`.
+- **The game starts again** if the launcher still remembers the shader folder of a deleted installation.
 - **New players start on Series X** with the Quality preset. The other presets now say what they remove.
-- **Skipped shaders are loaded later** when Windows is short of memory.
 - **PortWatch test**, a preset for reports to PortWatch, and **shorter logs** without your user name.
 
 ### New in 1.1.3
@@ -290,7 +286,7 @@ You need a working VODKA folder. If you have none, follow the [quick start in th
 2. Copy your VODKA folder, your saves and your launcher settings to a safe place. **Settings → Launcher → Folders** shows where your saves are. The launcher settings are in `launcher-config.json`, in `%APPDATA%\app.skuza.vodka` or beside the launcher.
 3. Download `vodka-continued-win64.zip` and `SHA256SUMS.txt` from the [releases page](https://git.gtahub.st/ClemEsBot1/vodka-continued/releases). Compare the checksum with `Get-FileHash -Algorithm SHA256 .\vodka-continued-win64.zip`.
 4. Extract the ZIP over your VODKA folder and replace the files. Your runtimes and mods stay in place.
-5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.4-beta.2**.
+5. Start `vodka-continued-launcher.exe` from that folder. It should show **v1.1.4**.
 6. Delete `vodka.exe` and `vodka-launcher.exe` if they are still in the folder. They are the old programs under their old names. Point your own shortcuts, and anything that watches for `vodka.exe`, to the new names. If you raised the driver's shader heap or chose the graphics card for `vodka.exe`, **System → Health** offers it again for the new name.
 
 **Coming from the original or from an earlier version of this fork, install this one by hand once.** The project's address has changed, and the older launchers only look at the old one. They do not show this update.

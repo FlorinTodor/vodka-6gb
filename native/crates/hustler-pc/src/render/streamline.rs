@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
 // VODKA Continued, 2026-12-26. Revisit a low startup count after actual generation.
@@ -1381,10 +1382,9 @@ impl Generation {
     }
 }
 
-/// Read only cached data. Skip this poll if the presenter is submitting options.
-pub(crate) fn generation() -> Option<Generation> {
-    let state = GIVEN.try_lock().ok()?;
-    Some(Generation::of(MOST.load(Relaxed), state.applied, shown_each()))
+/// Read the accepted options on the presenting thread after the status query.
+pub(super) fn generation() -> Generation {
+    Generation::of(MOST.load(Relaxed), generating(), shown_each())
 }
 
 /// Frames the driver showed for the title's last presented one (its own and

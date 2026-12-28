@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Qualify the generation sample with the host present result.
@@ -157,6 +158,8 @@ impl Screen {
         let mut s = lock(&self.0);
         if s.lost || count == 0 || first.is_null() {
             drop(framegen::take());
+            s.fsr.reset();
+            framegen::missed();
             framewarp::missed_present();
             return;
         }
@@ -167,7 +170,7 @@ impl Screen {
         slow::spent(On::Screen, began.elapsed());
         if let Err(why) = done {
             s.fsr.reset();
-            framegen::observed(1);
+            framegen::missed();
             s.nr.discard();
             framewarp::missed_present();
             // (A device that is gone does not come back.)
@@ -251,6 +254,7 @@ impl State {
             None => (self.window)(size).ok_or("there is no window")?,
         };
         if self.chain.as_ref().is_some_and(|c| c.asked_intel != intel) {
+            framegen::missed();
             self.air.settle(&self.queue)?;
             if let Some(x) = self.chain.as_mut().and_then(|c| c.intel.as_mut()) {
                 x.disable()?;
@@ -262,6 +266,7 @@ impl State {
             self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format, intel)?);
         }
         if !window::lives(window) {
+            framegen::missed();
             self.lost = true;
             system::end("its window is gone");
             return Ok(());
@@ -447,11 +452,18 @@ impl State {
         }
         reflex::presented(number);
         done?;
-        framegen::observed(shown);
         self.covered += u64::from(over.is_some());
         self.shown += 1;
-        let dlss = sample.then(|| (streamline::generating(), streamline::shown_each()));
-        let (each, source) = displayed(dlss, generator, fsr, chain.intel.as_ref().is_some_and(|i| i.enabled), shown);
+        // Use the same completed frame for both overlays. Read the accepted
+        // counts before another frame can change options or take ownership.
+        let dlss = sample.then(streamline::generation);
+        let intel = chain.intel.as_ref().filter(|i| i.enabled).map(|i| i.generation(shown));
+        let counts = dlss.map(|g| (g.accepted.saturating_sub(1), g.shown));
+        // A failed FSR dispatch or missing inputs break the sample window.
+        // A primed context is accepted even when it only showed the base frame.
+        let accepted = fsr && self.fsr.accepted();
+        let (each, source) = displayed(counts, generator, accepted, intel.is_some(), shown);
+        framegen::observed(framegen::Output::completed(source, dlss, accepted, intel, each));
         frames::shown(each, source);
         Ok(())
     }
@@ -468,7 +480,9 @@ fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, int
         Some(Generator::Xess(_)) if intel => wanted,
         _ => None,
     };
-    (shown, source)
+    // The real picture counts for frame pacing. Preserve a missing driver
+    // report as zero in the F10 snapshot taken before this adjustment.
+    (shown.max(1), source)
 }
 
 #[test]
@@ -477,6 +491,9 @@ fn the_generator_that_actually_presented_wins_when_off_is_refused() {
     assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, false, 1), (4, Some(Dlss(3))));
     assert_eq!(displayed(Some((3, 0)), None, false, false, 1), (1, Some(Dlss(3))));
     assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, false, 2), (2, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Fsr), false, false, 1), (1, None));
+    assert_eq!(displayed(None, Some(Fsr), true, false, 1), (1, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Xess(3)), false, true, 0), (1, Some(Xess(3))));
     assert_eq!(displayed(None, Some(Xess(3)), false, true, 3), (3, Some(Xess(3))));
     assert_eq!(displayed(Some((0, 0)), None, false, false, 1), (1, None));
 }
@@ -896,6 +913,7 @@ impl Chain {
     /// The engine's picture has another size or format. (The card is through with every present.)
     fn change(&mut self, device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<(), String> {
         if let Some(intel) = &mut self.intel { intel.disable()?; }
+        framegen::missed();
         streamline::resizing();
         self.targets.clear();
         // (It has no size before it has all its buffers: if one cannot be had, the next present asks again.)

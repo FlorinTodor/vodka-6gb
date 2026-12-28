@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Intel proxy swap chain and XeLL. Adapted from larp-gpu and MrEikka/jaxe (GPL-3.0).
 //! The screen owns the proxy and both SDK contexts. Only the presenter calls the SDK.
@@ -321,6 +322,14 @@ pub(super) fn swap_chain(
 }
 
 impl Running {
+    pub(super) fn generation(&self, shown: u32) -> super::streamline::Generation {
+        super::streamline::Generation {
+            limit: self.offered,
+            accepted: if self.enabled { self.count + 1 } else { 0 },
+            shown,
+        }
+    }
+
     pub(super) fn disable(&mut self) -> Result<(), String> {
         if self.enabled {
             // SAFETY: live context, between presents.
@@ -435,6 +444,9 @@ impl Running {
         if !self.enabled {
             return Ok(1);
         }
+        if status.is_frame_gen_enabled == 0 {
+            return Err("proxy reported generation disabled".into());
+        }
         // Hold the submitter before the next frame, once per present ID.
         // SAFETY: the next ID on the same live latency context.
         let code = unsafe { (self.api.xell_sleep)(self.xell.0, self.id) };
@@ -447,6 +459,6 @@ impl Running {
         if status.frame_gen_result < 0 {
             return Err(format!("generation ({})", status.frame_gen_result));
         }
-        Ok(status.frames_presented.max(1))
+        Ok(status.frames_presented)
     }
 }

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's independent overlay opacity settings (#455, 156414a5).
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
@@ -526,7 +527,7 @@ impl Panels {
                 OPEN.store(false, Relaxed);
                 self.menu = None;
             } else {
-                menu_changed |= menu.refresh_generation(now, render::streamline::generation);
+                menu_changed |= menu.refresh_generation(now, render::framegen::last_output);
                 menu_changed |= menu.refresh_hdr(render::hdr::active_peak());
             }
         }

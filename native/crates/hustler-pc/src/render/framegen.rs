@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Keep the F9 readings and the frame history on the same clock.
 // VODKA Continued, 2026-12-28. Address Sinkleberg's #340 report on F9 and multiplier overrides.
 // VODKA Continued, 2026-12-28. Allow higher DLSS-G rates only within Streamline's reported limit.
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 
+use super::streamline::Generation;
 use super::{dlss, framewarp, fsrfg, streamline, xefg};
 use crate::d3d::err;
 
@@ -97,16 +99,63 @@ pub(super) fn on() -> bool {
     streamline::requested() != 0 && plan().0.is_some()
 }
 
-static SHOWN: AtomicU32 = AtomicU32::new(0);
+/// Facts about one completed base frame. A pending F10 edit must never
+/// relabel a present already in flight, or a refused DLSS-G Off request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Output {
+    pub(crate) name: &'static str,
+    pub(crate) frames: Generation,
+}
 
-pub(super) fn observed(shown: u32) {
-    SHOWN.store(shown, Relaxed);
+impl Output {
+    pub(crate) const NONE: Self = Self { name: "", frames: Generation { limit: 0, accepted: 0, shown: 0 } };
+
+    pub(super) fn completed(generator: Option<Generator>, dlss: Option<Generation>, fsr: bool, intel: Option<Generation>, shown: u32) -> Self {
+        // A refused disable leaves the last accepted NVIDIA options active.
+        if let Some(frames) = dlss.filter(|g| g.accepted != 0) {
+            return Self { name: "DLSS-G", frames };
+        }
+        match generator {
+            Some(Generator::Fsr) if fsr => Self {
+                name: "FSR",
+                frames: Generation { limit: 2, accepted: 2, shown },
+            },
+            Some(Generator::Xess(_)) => intel.filter(|g| g.accepted != 0).map_or(Self::NONE, |frames| Self { name: "XeSS", frames }),
+            _ => Self::NONE,
+        }
+    }
+
+    #[cfg(test)]
+    fn running(self) -> bool {
+        self.frames.accepted > 1 && self.frames.shown > 1
+    }
+}
+
+static LAST: Mutex<Output> = Mutex::new(Output::NONE);
+
+/// Publish only a completed present. No device or driver calls under this lock.
+pub(super) fn observed(current: Output) {
+    *held(&LAST) = current;
+}
+
+pub(super) fn missed() {
+    observed(Output::NONE);
+}
+
+/// F10 skips this refresh if the presenting thread is publishing.
+pub(crate) fn last_output() -> Option<Output> {
+    LAST.try_lock().ok().map(|last| *last)
 }
 
 #[cfg(test)]
 pub(crate) fn shown_for_one() -> Option<f32> {
-    let each = SHOWN.load(Relaxed);
-    if each > 1 { Some(each as f32) } else { streamline::shown_for_one() }
+    let last = *held(&LAST);
+    if !last.running() { return None; }
+    if last.name == "DLSS-G" {
+        streamline::shown_for_one().filter(|n| *n > 1.0).or(Some(last.frames.shown as f32))
+    } else {
+        Some(last.frames.shown as f32)
+    }
 }
 
 /// A texture's change of state in the older kind of barrier, which Streamline's own are of as well.
@@ -446,10 +495,10 @@ pub(super) fn present(number: u64, count: u32, inputs: Option<Inputs>, bare: Opt
 
 /// What the log says of it now and then.
 pub(super) fn line() -> Option<String> {
-    let said = match plan().0 {
-        Some(g @ (Generator::Fsr | Generator::Xess(_))) => {
-            let name = if g == Generator::Fsr { "FSR" } else { "XeSS" };
-            format!("{name} frame generation: {} shown for the last frame", SHOWN.load(Relaxed).max(1))
+    let last = *held(&LAST);
+    let said = match last.name {
+        name @ ("FSR" | "XeSS") => {
+            format!("{name} frame generation: {} shown for the last frame", last.frames.shown.max(1))
         }
         _ => streamline::line()?,
     };
@@ -639,9 +688,20 @@ mod tests {
             return;
         }
         for each in [2, 3, 4, 1] {
-            observed(each);
+            let sample = Output::completed(Some(Generator::Xess(3)), None, false,
+                Some(Generation { limit: 4, accepted: 4, shown: each }), each);
+            observed(sample);
+            assert_eq!(last_output(), Some(sample));
             assert_eq!(shown_for_one(), (each > 1).then_some(each as f32));
         }
+        observed(Output::completed(Some(Generator::Fsr), None, true, None, 2));
+        assert_eq!(last_output().unwrap().name, "FSR");
+        assert_eq!(shown_for_one(), Some(2.0));
+        missed();
+        assert_eq!(last_output(), Some(Output::NONE));
+        assert_eq!(shown_for_one(), None);
+        let _publishing = held(&LAST);
+        assert_eq!(last_output(), None);
     }
 
     #[test]
@@ -667,6 +727,45 @@ mod tests {
                 assert_eq!(select(choice, n, false, true, true, true), None);
                 assert_eq!(select(choice, 0, true, true, true, true), None);
             }
+        }
+    }
+
+    #[test]
+    fn a_provider_switch_reports_accepted_options_and_actual_presents_separately() {
+        let off = Output::NONE.frames;
+        let dlss = Generation { limit: 4, accepted: 3, shown: 3 };
+        let intel = Generation { limit: 2, accepted: 2, shown: 2 };
+        let refused = Output::completed(Some(Generator::Fsr), Some(dlss), false, None, 1);
+        assert_eq!(refused, Output { name: "DLSS-G", frames: dlss });
+        assert!(refused.running());
+        let priming = Output::completed(Some(Generator::Fsr), Some(off), true, None, 1);
+        assert_eq!(priming.frames, Generation { limit: 2, accepted: 2, shown: 1 });
+        assert!(!priming.running());
+        let pair = Output::completed(Some(Generator::Fsr), None, true, None, 2);
+        assert!(pair.running());
+        assert_eq!(pair.name, "FSR");
+        let limited = Output::completed(Some(Generator::Xess(3)), None, false, Some(intel), 2);
+        assert_eq!(limited, Output { name: "XeSS", frames: intel });
+        assert!(limited.running());
+        assert_eq!(Output::completed(None, Some(off), true, Some(intel), 1), Output::NONE);
+        assert_eq!(Output::completed(Some(Generator::Fsr), None, false, None, 1), Output::NONE);
+        let missing = Generation { shown: 0, ..intel };
+        let last = Output::completed(Some(Generator::Xess(3)), None, false, Some(missing), 1);
+        assert_eq!(last.frames, missing);
+        assert!(!last.running());
+    }
+
+    #[test]
+    fn missing_or_failed_provider_output_cannot_inflate_the_hud() {
+        for sample in [
+            Output::completed(Some(Generator::Dlss(3)), None, false, None, 1),
+            Output::completed(Some(Generator::Fsr), None, false, None, 1),
+            Output::completed(Some(Generator::Xess(3)), None, false, None, 1),
+            Output::completed(None, None, false, None, 1),
+        ] {
+            assert!(!sample.running());
+            assert_eq!(sample.frames.accepted, 0);
+            assert_eq!(sample.frames.shown.max(1), 1);
         }
     }
 

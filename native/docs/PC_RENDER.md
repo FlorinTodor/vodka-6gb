@@ -731,6 +731,12 @@ Streamline reports the number of frames it can add to each rendered frame. A 6x 
 A saved choice can exceed that limit. Check the accepted setting and actual output in F10. The MFG Unlocker,
 DLSS INT8 generation and custom helpers retain their previous 4x ceiling. XeSS stays at up to 4x and FSR at 2x.
 
+In F10, highlight either the multiplier or the generator. The selected value is the request. The status line
+shows the provider on the last completed frame, its limit, the accepted setting and how many pictures it showed.
+The numbers include the original frame. For example, FSR can accept 2x and show 1x on the first frame.
+A missing driver count appears as `--`. A failed present clears the previous sample. If a switch is refused,
+the status still names the provider that presented the frame.
+
 FidelityFX selects FSR 3.1 or 4. After the first picture it makes one in between (2x). The window lays the interface and panels over
 both pictures and takes captures from the real one. XeSS uses XeLL and its own swap chain. It limits the count to what the card offers
 (2x on NVIDIA and AMD, up to 4x on Intel Arc). F9 and the log count pictures shown separately from frames drawn.

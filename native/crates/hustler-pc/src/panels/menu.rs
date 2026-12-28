@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-28. Share HDR calibration from skuzadev, somacoder and hodenbaer (1c0235c5).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -12,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 use super::page::*;
-use crate::render::streamline::Generation;
+use crate::render::framegen::Output;
 
 /// How many lines there are for settings; with more of them the page moves along.
 const LINES: usize = 14;
@@ -110,7 +111,7 @@ pub(super) struct Menu {
     /// What there is to say of the last change, and whether it went wrong.
     said: Option<(String, Notice)>,
     hdr_peak: u32,
-    generation: Option<Generation>,
+    generation: Option<Output>,
     next_generation: Option<Instant>,
 }
 
@@ -148,8 +149,8 @@ impl Menu {
     }
 
     /// Refresh just the facts. Rebuilding the menu here would discard a pending edit.
-    pub(super) fn refresh_generation(&mut self, now: Instant, read: impl FnOnce() -> Option<Generation>) -> bool {
-        if !self.item().is_some_and(|i| i.key == "frame_generation" && !matches!(i.is, Is::Unavailable(_))) {
+    pub(super) fn refresh_generation(&mut self, now: Instant, read: impl FnOnce() -> Option<Output>) -> bool {
+        if !self.item().is_some_and(|i| matches!(i.key, "frame_generation" | "frame_generator") && !matches!(i.is, Is::Unavailable(_))) {
             self.next_generation = None;
             return self.generation.take().is_some();
         }
@@ -407,11 +408,17 @@ impl Menu {
         let when = || item.and_then(|i| i.when).map(|when| (when.to_owned(), QUIET));
         let wrong = matches!(self.said, Some((_, Notice::Warning | Notice::Failed(_))));
         let said = self.said.as_ref().map(|(text, _)| (text.clone(), if wrong { BAD } else { GOOD }));
-        if let Some(g) = self.generation.filter(|_| !wrong) {
+        if let Some(output) = self.generation.filter(|_| !wrong) {
+            let g = output.frames;
             let rate = |n: u32| if n == 0 { "--".to_string() } else { format!("{n}x") };
             let accepted = if g.accepted == 0 { "Off".to_string() } else { rate(g.accepted) };
             let kept = if said.is_some() { "Kept.   " } else { "" };
-            let line = format!("{kept}DLSS-G   Driver max {}   Accepted {accepted}   Last shown {}", rate(g.limit), rate(g.shown));
+            let line = if output == Output::NONE {
+                format!("{kept}No active frame generator")
+            } else {
+                let max = if output.name == "FSR" { "Maximum" } else { "Driver max" };
+                format!("{kept}{}   {max} {}   Accepted {accepted}   Last shown {}", output.name, rate(g.limit), rate(g.shown))
+            };
             p.words([MARGIN, y], [INSIDE, 1.5], line, How::of(QUIET).em(0.9));
         } else if !wrong && let Some(line) = item.and_then(|i| crate::render::hdr::calibration_status(i.key, self.hdr_peak)) {
             let kept = if said.is_some() { "Kept.   " } else { "" };
@@ -496,19 +503,49 @@ mod tests {
     }
 
     #[test]
+    fn both_generation_rows_follow_completed_presents_even_while_editing() {
+        use crate::render::streamline::Generation;
+        let mut now = Instant::now();
+        let has = |m: &Menu, text: &str| m.page().marks.iter().any(|mark| matches!(mark, Mark::Words { text: t, .. } if t.contains(text)));
+        for key in ["frame_generation", "frame_generator"] {
+            let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![one(key, 3)] }]);
+            let fsr = Output { name: "FSR", frames: Generation { limit: 2, accepted: 2, shown: 1 } };
+            assert!(menu.refresh_generation(now, || Some(fsr)));
+            assert!(has(&menu, "FSR   Maximum 2x   Accepted 2x   Last shown 1x"));
+            now += Duration::from_millis(250);
+            assert!(!menu.refresh_generation(now, || None));
+            assert!(has(&menu, "FSR   Maximum"));
+            now += Duration::from_millis(250);
+            let intel = Output { name: "XeSS", frames: Generation { limit: 4, accepted: 3, shown: 2 } };
+            assert!(menu.refresh_generation(now, || Some(intel)));
+            assert!(has(&menu, "XeSS   Driver max 4x   Accepted 3x   Last shown 2x"));
+            now += Duration::from_millis(250);
+            let unknown = Output { frames: Generation { shown: 0, ..intel.frames }, ..intel };
+            assert!(menu.refresh_generation(now, || Some(unknown)));
+            assert!(has(&menu, "Last shown --"));
+            assert!(!has(&menu, "DLSS-G"));
+            now += Duration::from_millis(250);
+            assert!(menu.refresh_generation(now, || Some(Output::NONE)));
+            assert!(has(&menu, "No active frame generator") && !has(&menu, "Last shown"));
+        }
+    }
+
+    #[test]
     fn generation_refresh_preserves_a_pending_choice_and_save_errors() {
         let now = Instant::now();
         let choices = ["default", "off", "2x", "3x", "4x"].map(String::from).to_vec();
         let row = item("frame_generation", Is::One { of: choices, at: 3 });
         let mut menu = Menu::new(vec![Leaf { name: "Picture", items: vec![row, one("other", 2)] }]);
         let has = |m: &Menu, text: &str| m.page().marks.iter().any(|mark| matches!(mark, Mark::Words { text: t, .. } if t.contains(text)));
+        use crate::render::streamline::Generation;
+        let dlss = |frames| Output { name: "DLSS-G", frames };
         let low = Generation { limit: 2, accepted: 2, shown: 1 };
-        assert!(menu.refresh_generation(now, || Some(low)));
+        assert!(menu.refresh_generation(now, || Some(dlss(low))));
         assert!(has(&menu, "Driver max 2x   Accepted 2x   Last shown 1x"));
         assert!(menu.act(Do::Right, now).is_empty());
         assert!(!menu.refresh_generation(now, || panic!("polled too soon")));
         let later = now + Duration::from_millis(250);
-        assert!(menu.refresh_generation(later, || Some(Generation { limit: 4, ..low })));
+        assert!(menu.refresh_generation(later, || Some(dlss(Generation { limit: 4, ..low }))));
         assert!(has(&menu, "4x") && has(&menu, "Driver max 4x   Accepted 2x"));
         assert_eq!(menu.due(now + RESTS), Some(Act::Set { key: "frame_generation", to: 4 }));
         menu.went("frame_generation", Ok(()));

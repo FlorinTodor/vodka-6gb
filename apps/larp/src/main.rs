@@ -14,6 +14,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod op98;
 mod pieces;
 mod rain;
 mod record_room;
@@ -303,6 +304,7 @@ enum Console {
 mod native_bridge;
 
 fn main() -> Result<()> {
+    op98::register();
     #[cfg(windows)]
     tune_allocator();
     #[cfg(windows)]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Take menu clicks before confirmation (skuzadev, 27988e9d).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' touchpad controls via skuzadev (9cc2bd79).
@@ -1849,7 +1850,6 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
     if ui_mode() != UiMode::Menu {
         return;
     }
-    let Some([nx, ny]) = mm::take_hover_if_moved() else { return };
     let base = BASE.load(Ordering::Acquire);
     // SAFETY: `callhook`'s saved registers.
     let regs = unsafe { &*regs };
@@ -1858,6 +1858,7 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
     if base == 0 || !(1..=64).contains(&count) || !ptr_ok(screens) {
         return;
     }
+    let Some(([nx, ny], clicked)) = mm::take_hover_if_moved() else { return };
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: the screens' live focus objects, checked as read; every
         // function called had its prologue checked at install.
@@ -1885,6 +1886,9 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
                 };
                 walk_focus(base, kind == 1, obj, obj, px, py, 0, &mut best);
             }
+            if clicked {
+                log_menu_click(count, best.as_ref().map(|(_, hover)| matches!(hover, Hover::ListItem { .. })));
+            }
             let Some((_, hover)) = best else { return };
             let set_target = |mgr: bool, root: u64, widget: u64| {
                 let (at, how) = if mgr { (FWUI_MGR_SET_TARGET, 2) } else { (FWUI_CTRL_SET_TARGET, 3) };
@@ -1910,6 +1914,18 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
             }
         }
     });
+}
+
+/// The first clicks on menus: what the screen hook found under the cursor
+/// (`None` nothing, else whether a list's item).
+fn log_menu_click(screens: usize, found: Option<bool>) {
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    if LINES.fetch_add(1, Ordering::Relaxed) < 40 {
+        match found {
+            Some(list_item) => tracing::info!(screens, list_item, "menu mouse: a click selects the item under the cursor"),
+            None => tracing::info!(screens, "menu mouse: a click found no item under the cursor"),
+        }
+    }
 }
 
 /// The map's and the menus' hooks, after the look's.

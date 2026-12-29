@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Adapt keyboard map handoff by skuzadev and zDiazG (a2442c89, eddcb41a).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
@@ -178,6 +179,7 @@ struct Reader {
     motors: Vec<MotorTarget>,
     /// A pad was used: from then on a keyboard without bindings is a keyboard, and no stand-in for a pad.
     pad_used: bool,
+    key_directions: u32,
     buttons: Kept,
     keys: Kept,
     /// Something of ours had the input in the frame before.
@@ -209,6 +211,7 @@ impl Reader {
             reports: Vec::new(),
             motors: Vec::new(),
             pad_used: false,
+            key_directions: 0,
             buttons: Kept::default(),
             keys: Kept::default(),
             out: false,
@@ -383,6 +386,7 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         pad: if reader.pad_used { PadState::REST } else { fallback(keyboard) },
         ..Default::default()
     });
+    menumouse::on_keys(typed.pad, &mut reader.key_directions);
     if !pad.pressed() && (!keyboard.is_empty() || typed.pad.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }

@@ -1,5 +1,6 @@
 // VODKA Continued, 2026-12-29. Adapt skuzadev's workout and drill controls (8ee72dbf).
 // VODKA Continued, 2026-12-29. Check retained keys and labels after table changes (skuzadev, 6fd911a4).
+// VODKA Continued, 2026-12-29. Clear delayed menu clicks on deactivation and count double presses (27988e9d).
 // VODKA Continued, 2026-12-29. Adapt hombx's controller auto-center preference (f6206398).
 // VODKA Continued, 2026-12-29. Adapt somacoder's saved F8 camera cycle (89790f56).
 // VODKA Continued, 2026-12-28. Match skuzadev's binding reset and prompt overrides (47fa12ac).
@@ -3284,9 +3285,7 @@ pub(super) fn sample(
         crate::mouselook::set_captured(std::ptr::null_mut(), false);
         crate::mouselook::set_right_stick_override(false);
         crate::mouselook::set_stick_routed(false);
-        if m.window != 0 {
-            crate::menumouse::cancel();
-        }
+        crate::menumouse::cancel();
         *m = Mouse::default();
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
@@ -3642,7 +3641,7 @@ fn focus_click(message: u32, wparam: usize, lparam: isize) -> bool {
             let down = ((lparam >> 16) & 0xffff) as u32;
             let mask = if (lparam & 0xffff) as u32 != wm::HTCLIENT {
                 0
-            } else if down == wm::WM_XBUTTONDOWN {
+            } else if matches!(down, wm::WM_XBUTTONDOWN | wm::WM_XBUTTONDBLCLK) {
                 // Only the subsequent button message tells us which X button.
                 (1 << 5) | (1 << 6)
             } else if let Some((vk, true)) = button_message(down, 0) {
@@ -3680,7 +3679,7 @@ fn focus_click(message: u32, wparam: usize, lparam: isize) -> bool {
 /// hidden over the client area while the look holds it. Every message but a
 /// hidden cursor's goes on to the window.
 pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
-    if message == wm::WM_KILLFOCUS {
+    if message == wm::WM_KILLFOCUS || (message == wm::WM_ACTIVATEAPP && wparam == 0) {
         crate::menumouse::cancel();
     }
     if !enabled() {
@@ -3695,14 +3694,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
     }
     crate::mouselook::window_message(hwnd, message, lparam);
     if !crate::held_out()
-        && matches!(
-            message,
-            wm::WM_LBUTTONDOWN
-                | wm::WM_RBUTTONDOWN
-                | wm::WM_MBUTTONDOWN
-                | wm::WM_XBUTTONDOWN
-                | wm::WM_MOUSEWHEEL
-        )
+        && (message == wm::WM_MOUSEWHEEL || matches!(button_message(message, wparam), Some((_, true))))
     {
         crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
     }
@@ -6165,6 +6157,9 @@ Horn = Qx
         // The next click, in the window already in front, is a click.
         assert!(!focus_click(wm::WM_LBUTTONDOWN, 0, 0));
         assert!(!focus_click(wm::WM_LBUTTONUP, 0, 0));
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_XBUTTONDBLCLK)));
+        assert!(focus_click(wm::WM_XBUTTONDBLCLK, 2 << 16, 0));
+        assert!(focus_click(wm::WM_XBUTTONUP, 2 << 16, 0));
         // Mouse5 (XBUTTON2) activating, then the focus lost before its up:
         // nothing stays ignored, and no later click is taken for it.
         assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_XBUTTONDOWN)));

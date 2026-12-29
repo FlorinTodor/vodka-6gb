@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Match zDiazG's keyboard map directions (eddcb41a).
 // VODKA Continued, 2026-12-27. Adapt Ibn-batutta's right-stick handoff from Normal (d136bc78).
 //! A gamepad's state as this crate keeps it, however it was made: an Xbox pad, a PlayStation pad, or keys and mouse. How several of them become the
 //! one pad the game sees, and which kind of device the player used last.
@@ -66,6 +67,16 @@ impl PadState {
         right_x: 0.0,
         right_y: 0.0,
     };
+
+    /// The d-pad and stick directions held, a bit each.
+    pub(crate) fn directions(&self) -> u32 {
+        let axis = |v: f32, low: u32| if v < 0.0 { low } else if v > 0.0 { low << 1 } else { 0 };
+        self.buttons & (UP | DOWN | LEFT | RIGHT)
+            | axis(self.left_x, 1 << 16)
+            | axis(self.left_y, 1 << 18)
+            | axis(self.right_x, 1 << 20)
+            | axis(self.right_y, 1 << 22)
+    }
 
     /// Whether the right stick is held off its rest.
     pub(crate) fn right_stick_active(&self) -> bool {

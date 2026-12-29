@@ -1089,8 +1089,48 @@ struct Context {
 struct Features {
     sr: Slot,
     rr: Slot,
+    rr_idle: RrIdle,
     last_rr: Option<bool>,
     last_raw: Option<u64>,
+}
+
+// Keep RR warm across brief gaps in guide capture. Pressure shortens the
+// grace period, never the lifetime of a list that used the feature.
+const RR_GRACE: u8 = 120;
+pub(super) const RR_GRACE_SHORT: u8 = 8;
+
+#[derive(Default)]
+struct RrIdle {
+    pictures: u8,
+    unconfirmed: bool,
+}
+
+impl RrIdle {
+    fn observe<T>(&mut self, feature: &mut Option<Arc<T>>, attempted: bool, short: bool, healthy: impl FnOnce() -> bool) {
+        if attempted || feature.is_none() || self.unconfirmed {
+            self.pictures = 0;
+            return;
+        }
+        self.pictures = self.pictures.saturating_add(1);
+        let grace = if short { RR_GRACE_SHORT } else { RR_GRACE };
+        // Recorder::upscale retains Given::keep even on an RR failure followed
+        // by SR. Each list owns its reference until discarded without running
+        // or returned by Submission::land (Pair::upscaler or raw::Flight).
+        // Check the device AFTER exclusivity: removal also drains every pair.
+        if self.pictures >= grace && feature.as_mut().and_then(Arc::get_mut).is_some() && healthy() {
+            drop(feature.take());
+            self.pictures = 0;
+        }
+    }
+}
+
+impl Features {
+    fn picture(&mut self, attempted_rr: bool, device: &ID3D12Device) {
+        self.rr_idle.observe(&mut self.rr.feature, attempted_rr, super::card::short(), || {
+            // SAFETY: the recorder owns the device throughout this call.
+            unsafe { device.GetDeviceRemovedReason() }.is_ok()
+        });
+    }
 }
 
 #[derive(Default)]
@@ -1507,6 +1547,7 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let mut copies = None;
     let mut result = Err("nothing was recorded".to_owned());
     let mut pass = feedback::Pass::default();
+    let mut attempted_rr = false;
     let rr = (id == DLSS && rr_on()).then_some(super::rr::Request { size: render, output, reset, jitter });
     let recorded = super::hooks::upscale(list, objects, rr, |list: &ID3D12GraphicsCommandList7, given: &mut Given| {
         let capture = taken() == NATIVE_CAPTURE;
@@ -1544,13 +1585,20 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
                     guides.raw.as_ref().map(|g| g.matrices).or_else(|| super::framegen::rr_matrices(&said))
                 }),
             };
+            attempted_rr = given.guides.is_some();
             result = evaluate(ngx, ctx, list, given, &picture).map(|rr| pass.rr = rr);
         };
         dispatch();
         if result.is_ok() {
+            if capture || id != DLSS {
+                ctx.features.lock().unwrap_or_else(PoisonError::into_inner).picture(false, given.device);
+            }
             given.scene = copies.take().map(|c| super::framegen::recorded(c, said));
         }
     });
+    // A caught recorder panic could have interrupted transfer of Given::keep.
+    // In that case we cannot prove ownership for this context's cached RR.
+    let unconfirmed = attempted_rr && recorded.is_err();
     match recorded.and(result) {
         Ok(()) => {
             history.valid = true;
@@ -1564,7 +1612,12 @@ extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
         Err(why) => {
             feedback::clear();
             DISPATCH_SIZE.store(0, Relaxed);
-            ctx.features.lock().unwrap_or_else(PoisonError::into_inner).last_rr = None;
+            {
+                let mut features = ctx.features.lock().unwrap_or_else(PoisonError::into_inner);
+                features.last_rr = None;
+                features.rr_idle.pictures = 0;
+                features.rr_idle.unconfirmed |= unconfirmed;
+            }
             if id == 0 { framewarp::failed(); } else { unavailable(id, &why); }
             FFX_ERROR
         }
@@ -1703,14 +1756,19 @@ fn evaluate(ngx: &Ngx, ctx: &Context, list: &ID3D12GraphicsCommandList7, given: 
     };
     if let Some(guides) = guides.as_deref().filter(|_| ngx.rr_available) {
         match run(Some(guides)) {
-            Ok(()) => return Ok(true),
+            Ok(()) => {
+                features.picture(true, given.device);
+                return Ok(true);
+            }
             Err(why) => {
                 static SAID: AtomicBool = AtomicBool::new(false);
                 once(&SAID, || tracing::warn!("DLSS RR: {why}, falling back to SR"));
             }
         }
     }
-    run(None).map(|()| false)
+    run(None)?;
+    features.picture(guides.is_some(), given.device);
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -1856,6 +1914,59 @@ pub(super) mod tests {
             check_sr_preset(&map, feature, ngx);
         }
         (rr, map.get_i32(c"Reset").unwrap())
+    }
+
+    pub(in crate::render) fn rr_cached(context: *mut c_void) -> bool {
+        // SAFETY: a live test context observed between calls on its thread.
+        unsafe { &*context.cast::<Context>() }.features.lock().unwrap().rr.feature.is_some()
+    }
+
+    #[test]
+    fn rr_idle_waits_for_every_list_including_raw_and_failed_rr_fallback() {
+        let mut idle = RrIdle::default();
+        let mut cached = Some(Arc::new(()));
+        let ordinary = cached.clone();
+        let mut raw = raw::Flight::default();
+        // A failed evaluation can leave work on the list. The SR retry
+        // nests the original keep with its own feature in the same flight.
+        raw.keep.push(Box::new((cached.clone(), Arc::new(()))));
+        for _ in 0..300 {
+            idle.observe(&mut cached, false, true, || panic!("both lists still held"));
+        }
+        drop(ordinary);
+        idle.observe(&mut cached, false, true, || panic!("raw still held"));
+        assert!(cached.is_some());
+        drop(raw);
+        idle.observe(&mut cached, false, true, || false);
+        assert!(cached.is_some(), "device removal can drain all list references");
+        idle.observe(&mut cached, false, true, || true);
+        assert!(cached.is_none());
+        assert_eq!(idle.pictures, 0);
+    }
+
+    #[test]
+    fn rr_reuse_restarts_grace_and_pressure_only_shortens_the_delay() {
+        for (short, grace) in [(false, RR_GRACE), (true, RR_GRACE_SHORT)] {
+            let mut idle = RrIdle::default();
+            let mut cached = Some(Arc::new(()));
+            for attempted in [true, false] {
+                for _ in 1..grace {
+                    idle.observe(&mut cached, false, short, || true);
+                }
+                assert!(cached.is_some());
+                idle.observe(&mut cached, attempted, short, || true);
+                assert_eq!(cached.is_some(), attempted);
+            }
+            cached = Some(Arc::new(()));
+            idle.observe(&mut cached, true, short, || true);
+            assert!(cached.is_some());
+            assert!(history_reset(Some(false), true, false, true));
+            idle.unconfirmed = true;
+            for _ in 0..grace {
+                idle.observe(&mut cached, false, short, || true);
+            }
+            assert!(cached.is_some(), "interrupted recorder handoff");
+        }
     }
 
     pub(in crate::render) fn finish(mut context: *mut c_void) {

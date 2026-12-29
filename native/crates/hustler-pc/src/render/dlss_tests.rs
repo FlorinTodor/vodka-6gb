@@ -408,6 +408,52 @@ fn rr_guides_read_back_material_sky_and_sanitized_hdr() {
 }
 
 #[test]
+fn rr_keeps_follow_both_queue_fences_and_discarded_lists() {
+    use crate::render::mapper::Mapper;
+    use crate::render::submit::{Order, Submission, Word};
+
+    let _card_test = crate::d3d::tests::one_at_a_time();
+    let Some(gpu) = Gpu::get() else {
+        println!("Skipping RR queue test without a D3D12 device");
+        return;
+    };
+    let lists = Submission::new(&gpu.device, gpu.queue.clone(), Mapper::new(&gpu.device).unwrap()).unwrap();
+    let mut cached = Arc::new(());
+    let record = |compute| {
+        let mut list = lists.open(compute).unwrap();
+        if compute {
+            list.raw();
+        }
+        list.retain_upscale(cached.clone());
+        // SAFETY: the test owns this open list and records no GPU resources.
+        unsafe { list.list.Close() }.unwrap();
+        Order::Run(list)
+    };
+    let graphics = record(false);
+    let raw = record(true);
+    lists.forgotten(vec![record(false)]);
+    lists.go(0, vec![graphics]);
+    lists.go(1, vec![raw]);
+    lists.sent(1);
+    let done = Arc::new(Word::default());
+    for queue in [0, 1] {
+        assert!(Arc::get_mut(&mut cached).is_none());
+        let value = queue as u64 + 1;
+        lists.signal(queue, &done, value);
+        let start = Instant::now();
+        while done.now() != value {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            lists.land();
+            std::thread::yield_now();
+        }
+    }
+    assert!(Arc::get_mut(&mut cached).is_some());
+    // SAFETY: the test owns the device for both queues.
+    unsafe { gpu.device.GetDeviceRemovedReason() }.unwrap();
+    println!("Both RR list references returned after their queue fences");
+}
+
+#[test]
 fn rr_ngx_switches_history_on_fallback_and_live_toggle() {
     let _card_test = crate::d3d::tests::one_at_a_time();
     if !dlss::rr_runtime_present(&dlss::folder()) {
@@ -478,9 +524,22 @@ fn rr_ngx_switches_history_on_fallback_and_live_toggle() {
     step(&mut d, true, 1, false);
     crate::settings::try_out("ray_reconstruction", "off").unwrap();
     step(&mut d, false, 1, false);
+    assert!(dlss::tests::rr_cached(context));
     crate::settings::try_out("ray_reconstruction", "on").unwrap();
     scene.bind(&mut d, true);
     step(&mut d, true, 1, false);
+    crate::settings::try_out("ray_reconstruction", "off").unwrap();
+    step(&mut d, false, 1, false);
+    crate::render::card::PRETEND_SHORT.set(true);
+    for _ in 1..dlss::RR_GRACE_SHORT {
+        step(&mut d, false, 0, false);
+    }
+    crate::render::card::PRETEND_SHORT.set(false);
+    assert!(!dlss::tests::rr_cached(context));
+    crate::settings::try_out("ray_reconstruction", "on").unwrap();
+    scene.bind(&mut d, true);
+    step(&mut d, true, 1, false);
+    assert!(dlss::tests::rr_cached(context));
     dlss::tests::finish(context);
     d.quiet();
 }

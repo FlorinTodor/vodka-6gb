@@ -560,9 +560,19 @@ nought at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says where ever
 
 ## Threads
 
-`system/threads.rs`. The engine lays its threads out for fourteen processors of the console. Here Windows says where they run; only their importance is
-passed on, a little lower where there are few processors. What the engine's arithmetic counts on is kept on every thread: numbers next to nothing are
-nothing. The process asks for waits as short as a millisecond, for its own pixels, for full speed behind other windows, and that the screen stays on.
+Set thread overrides in the active launcher's custom environment or before starting Native. Standalone
+`--launcher-config` reads them from the active profile. Profile values take priority over inherited values.
+Play and restarts use the same settings. Preparation and validation ignore them.
+
+Windows places the game's threads. On up to 12 available logical processors, Native caps the game's priority
+requests at Above Normal (+1). Larger pools have no default cap. Set `LARP_TITLE_PRIORITY_MAX` to an integer
+(clamped to −2 through 15) to override either default, or to `off` or `none` to remove the cap. Requests at
+Time Critical (15) or above pass through unchanged.
+
+Native normally treats subnormal inputs and results as zero on game threads. Set `LARP_DENORMALS=keep`
+to leave each thread's existing floating-point mode alone. Both settings take effect on the next launch.
+
+The process asks for waits as short as a millisecond, for its own pixels, for full speed behind other windows, and that the screen stays on.
 
 ## The network
 

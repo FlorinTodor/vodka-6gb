@@ -1341,6 +1341,58 @@ fn inherited_audio_options_reach_play_and_restarts_but_not_validation() {
 }
 
 #[test]
+fn thread_overrides_reach_play_and_restarts_but_not_validation() {
+    const CHILD: &str = "VODKA_TEST_THREAD_CONTROLS";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::thread_overrides_reach_play_and_restarts_but_not_validation"])
+            .env(CHILD, "1")
+            .env("LARP_DENORMALS", "keep")
+            .env("LARP_TITLE_PRIORITY_MAX", "off")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("thread-controls");
+    let profile = dir.0.join("profile.json");
+    let config = ["--launcher-config", profile.to_str().unwrap()];
+    let save = |custom: &str| {
+        let json = serde_json::json!({"launch":{"customEnv":custom}});
+        fs::write(&profile, json.to_string()).unwrap();
+    };
+    save("larp_denormals = flush; LARP_TITLE_PRIORITY_MAX = -1; LARP_TITLE_OTHER=1");
+    let prepare = dir.session("prepare", &[]).unwrap().runtime(&dir.0, false);
+    for args in [
+        &[][..],
+        &["--hosted"],
+        &["--desktop-stop", "0123456789abcdef0123456789abcdef"],
+        &config,
+    ] {
+        let session = dir.session("play", args).unwrap();
+        let check = session.runtime(&dir.0, true);
+        for (name, inherited, saved) in [
+            ("LARP_DENORMALS", "keep", "flush"),
+            ("LARP_TITLE_PRIORITY_MAX", "off", "-1"),
+        ] {
+            for cmd in [session.runtime(&dir.0, false), session.configured(&dir.0, false)] {
+                let expected = if args == config { saved } else { inherited };
+                assert_eq!(preset_request(&cmd, name), Some(OsStr::new(expected)), "{args:?} {name}");
+                assert!(!cmd.get_envs().any(|(k, v)| k == "LARP_TITLE_OTHER" && v.is_some()));
+            }
+            for cmd in [&check, &prepare] {
+                assert!(cmd.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(name) && v.is_none()));
+            }
+        }
+    }
+    for bad in ["LARP_DENORMALS=keep;larp_denormals=keep", "LARP_TITLE_PRIORITY_MAX="] {
+        save(bad);
+        assert!(dir.session("play", &config).is_err());
+    }
+}
+
+#[test]
 fn stereo_uses_the_active_profile_and_remains_independent_of_steadier_sound() {
     let dir = Folder::new("stereo");
     let path = dir.0.join("profile.json");

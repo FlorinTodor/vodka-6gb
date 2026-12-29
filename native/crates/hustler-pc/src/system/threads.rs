@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Respect Normal's thread overrides (skuza-oss, b7669275 and a89d025b).
 //! The game's threads and the process they run in (docs/PC_SYSTEM.md, "Threads").
 //!
 //! The engine lays its threads out for the console: each on one of fourteen processors, some of them far above the rest. Windows knows better
@@ -49,6 +50,12 @@ pub(super) fn process() {
 pub(super) fn near_nothing_is_nothing() {
     const RESULTS: u32 = 0x8000;
     const OPERANDS: u32 = 0x0040;
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    if *KEEP.get_or_init(|| {
+        std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"))
+    }) {
+        return;
+    }
     let mut control = 0u32;
     // SAFETY: the thread's own control word for such arithmetic.
     unsafe {
@@ -90,21 +97,38 @@ unsafe extern "system" fn create(
     }
 }
 
-/// How high a thread may stand where there are few processors: the engine's many threads far above the rest would leave the driver's none.
-fn at_most(wish: i32, processors: usize) -> i32 {
-    const FEW: usize = 12;
-    if processors <= FEW && (THREAD_PRIORITY_ABOVE_NORMAL + 1..THREAD_PRIORITY_TIME_CRITICAL).contains(&wish) {
-        THREAD_PRIORITY_ABOVE_NORMAL
-    } else {
+/// Keep the small-pool default unless the player asks for a particular cap or turns it off.
+fn priority_limit(setting: Option<&str>, processors: usize) -> Option<i32> {
+    if let Some(value) = setting.map(str::trim) {
+        if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        if let Ok(limit) = value.parse::<i32>() {
+            return Some(limit.clamp(THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_TIME_CRITICAL));
+        }
+    }
+    (processors <= 12).then_some(THREAD_PRIORITY_ABOVE_NORMAL)
+}
+
+fn at_most(wish: i32, limit: Option<i32>) -> i32 {
+    if wish >= THREAD_PRIORITY_TIME_CRITICAL {
         wish
+    } else {
+        limit.map_or(wish, |cap| wish.min(cap))
     }
 }
 
 extern "system" fn priority(thread: HANDLE, wish: i32) -> i32 {
-    static PROCESSORS: OnceLock<usize> = OnceLock::new();
-    let processors = *PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    static LIMIT: OnceLock<Option<i32>> = OnceLock::new();
+    let limit = *LIMIT.get_or_init(|| {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+        priority_limit(
+            std::env::var("LARP_TITLE_PRIORITY_MAX").ok().as_deref(),
+            processors,
+        )
+    });
     // SAFETY: the engine's thread.
-    unsafe { SetThreadPriority(thread, at_most(wish, processors)) }
+    unsafe { SetThreadPriority(thread, at_most(wish, limit)) }
 }
 
 /// (Windows lifts a thread that was just woken a little. The console's games do without.)
@@ -143,16 +167,44 @@ mod tests {
             assert!(!thread.is_null());
             WaitForSingleObject(thread, INFINITE);
             let mut code = 0;
-            assert!(GetExitCodeThread(thread, &mut code) != 0 && code == 41);
+            let received = GetExitCodeThread(thread, &mut code);
+            windows_sys::Win32::Foundation::CloseHandle(thread);
+            assert!(received != 0 && code == 41);
         }
-        assert_eq!((seen, control()), (0x8040, 0));
+        let keep =
+            std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"));
+        assert_eq!((seen, control()), (if keep { 0 } else { 0x8040 }, 0));
     }
 
     #[test]
     fn few_processors_hold_priorities_down() {
         let all = [-15, -1, 0, 1, 2, 15];
-        assert_eq!(all.map(|wish| at_most(wish, 8)), [-15, -1, 0, 1, 1, 15]);
-        assert_eq!(all.map(|wish| at_most(wish, 16)), all);
+        for setting in [None, Some(""), Some("bad"), Some("2147483648")] {
+            assert_eq!(
+                all.map(|wish| at_most(wish, priority_limit(setting, 12))),
+                [-15, -1, 0, 1, 1, 15]
+            );
+            assert_eq!(
+                all.map(|wish| at_most(wish, priority_limit(setting, 13))),
+                all
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_limits_spare_time_critical_threads_and_never_raise_a_priority() {
+        for value in [" OFF ", "none", "NoNe"] {
+            assert_eq!(priority_limit(Some(value), 8), None);
+        }
+        assert_eq!(priority_limit(Some("19"), 8), Some(15));
+        assert_eq!(priority_limit(Some(" +2 "), 8), Some(2));
+        assert_eq!(priority_limit(Some("-3"), 20), Some(-2));
+        let cap = priority_limit(Some(" -1 "), 20);
+        let all = [-15, -2, -1, 0, 1, 2, 14, 15, 16];
+        assert_eq!(
+            all.map(|wish| at_most(wish, cap)),
+            [-15, -2, -1, -1, -1, -1, -1, 15, 16]
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{FARPROC, FreeLibrary, HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -19,7 +20,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{Error, PCSTR, s, w};
 
-use crate::{Sound, lock};
+use crate::{Sound, lock, timing};
 
 /// Where a thread is to look: the reverb stream, the voice, the Opus stream of that number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,11 +42,53 @@ pub enum Haste {
     Now,
 }
 
-#[derive(Default)]
+enum Queue {
+    Plain(VecDeque<usize>),
+    Timed(VecDeque<(usize, Instant)>),
+}
+
+impl Queue {
+    fn new(timed: bool) -> Self {
+        if timed {
+            Self::Timed(VecDeque::with_capacity(crate::xma::VOICES))
+        } else {
+            Self::Plain(VecDeque::with_capacity(crate::xma::VOICES))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Plain(queue) => queue.len(),
+            Self::Timed(queue) => queue.len(),
+        }
+    }
+
+    fn push(&mut self, at: usize) -> Option<Instant> {
+        match self {
+            Self::Plain(queue) => {
+                queue.push_back(at);
+                None
+            }
+            Self::Timed(queue) => {
+                let sent = Instant::now();
+                queue.push_back((at, sent));
+                Some(sent)
+            }
+        }
+    }
+
+    fn pop(&mut self, job: fn(usize) -> Job) -> Option<(Job, Option<Instant>)> {
+        match self {
+            Self::Plain(queue) => queue.pop_front().map(|at| (job(at), None)),
+            Self::Timed(queue) => queue.pop_front().map(|(at, sent)| (job(at), Some(sent))),
+        }
+    }
+}
+
 struct Orders {
-    blocks: VecDeque<usize>,
+    blocks: Queue,
     voices: VecDeque<usize>,
-    packets: VecDeque<usize>,
+    packets: Queue,
     /// How many threads are at work, and how many have nothing to do.
     awake: usize,
     resting: usize,
@@ -55,9 +98,10 @@ struct Orders {
 const MANY: usize = 12;
 
 impl Orders {
-    fn next(&mut self) -> Option<Job> {
-        let block = self.blocks.pop_front().map(Job::Block);
-        block.or_else(|| self.voices.pop_front().map(Job::Voice)).or_else(|| self.packets.pop_front().map(Job::Packet))
+    fn next(&mut self) -> Option<(Job, Option<Instant>)> {
+        self.blocks.pop(Job::Block)
+            .or_else(|| self.voices.pop_front().map(|at| (Job::Voice(at), None)))
+            .or_else(|| self.packets.pop(Job::Packet))
     }
 }
 
@@ -69,21 +113,35 @@ pub struct Crew {
 
 impl Crew {
     pub fn new() -> Crew {
-        // Every place has one order in the list at most, so the lists never grow.
-        let room = || VecDeque::with_capacity(crate::xma::VOICES);
-        let orders = Orders { blocks: room(), voices: room(), packets: room(), awake: 0, resting: 0 };
+        Self::with_timing(timing::timing_enabled() && timing::reporter_available())
+    }
+
+    fn with_timing(timed: bool) -> Crew {
+        let orders = Orders {
+            blocks: Queue::new(timed),
+            voices: VecDeque::with_capacity(crate::xma::VOICES),
+            packets: Queue::new(timed),
+            awake: 0,
+            resting: 0,
+        };
         Crew { orders: Mutex::new(orders), more: Condvar::new(), begun: AtomicBool::new(false) }
     }
 
     /// Leaves an order.
     pub fn send(&self, job: Job, haste: Haste) {
         let mut orders = lock(&self.orders);
-        match job {
-            Job::Block(at) => orders.blocks.push_back(at),
-            Job::Voice(at) => orders.voices.push_back(at),
-            Job::Packet(at) => orders.packets.push_back(at),
-        }
+        let sent = match job {
+            Job::Block(at) => orders.blocks.push(at),
+            Job::Voice(at) => {
+                orders.voices.push_back(at);
+                None
+            }
+            Job::Packet(at) => orders.packets.push(at),
+        };
         self.wake(orders, haste);
+        if let Some(sent) = sent {
+            timing::submitted(sent);
+        }
     }
 
     /// An order that was left before can wait no longer.
@@ -101,7 +159,7 @@ impl Crew {
         }
     }
 
-    fn wait(&self) -> Job {
+    fn wait(&self) -> (Job, Option<Instant>) {
         let mut orders = lock(&self.orders);
         loop {
             if let Some(job) = orders.next() {
@@ -122,7 +180,7 @@ impl Crew {
     /// The next order, if there is one: for the tests, which do the threads' work themselves.
     #[cfg(test)]
     pub fn take(&self) -> Option<Job> {
-        lock(&self.orders).next()
+        lock(&self.orders).next().map(|(job, _)| job)
     }
 }
 
@@ -245,14 +303,14 @@ impl Sound {
         }
         let count = worker_count();
         for n in 1..=count {
-            if let Err(e) = std::thread::Builder::new().name(format!("hustler sound {n}")).spawn(move || self.run()) {
+            if let Err(e) = std::thread::Builder::new().name(format!("hustler sound {n}")).spawn(move || self.run(n)) {
                 tracing::error!("sound: thread {n} of {count} did not begin: {e}");
             }
         }
         tracing::info!(workers = count, priority_requested = !self.decoder_priority_off, "sound: decoding threads");
     }
 
-    fn run(&self) {
+    fn run(&self, worker: usize) {
         if let Some(enter) = self.decoder_thread {
             enter();
         }
@@ -263,9 +321,22 @@ impl Sound {
             || unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) },
             ProAudio::start,
         );
+        let mut opus = timing::Window::default();
+        let mut reverb = timing::Window::default();
         lock(&self.crew.orders).awake += 1;
         loop {
-            self.work(self.crew.wait());
+            let (job, sent) = self.crew.wait();
+            let Some(sent) = sent else {
+                self.work(job);
+                continue;
+            };
+            let start = Instant::now();
+            self.work(job);
+            match job {
+                Job::Packet(_) => opus.finish("apu", worker, sent, start),
+                Job::Block(_) => reverb.finish("dsp", worker, sent, start),
+                Job::Voice(_) => {}
+            }
         }
     }
 
@@ -338,6 +409,29 @@ mod tests {
         assert!(raised && result.is_none());
         assert_eq!(schedule_decoder(false, true, || Ok(()), || Ok(42)), Some(42));
         assert_eq!(schedule_decoder(false, true, || Err(Error::empty()), || Ok(7)), Some(7));
+    }
+
+    #[test]
+    fn timing_follows_opus_and_reverb_in_dequeue_order_and_excludes_voices() {
+        for timed in [false, true] {
+            let crew = Crew::with_timing(timed);
+            let mut sent = Vec::new();
+            for job in [Job::Packet(1), Job::Voice(7), Job::Block(3), Job::Block(1), Job::Packet(0)] {
+                let before = Instant::now();
+                crew.send(job, Haste::Soon);
+                sent.push((job, before..=Instant::now()));
+            }
+            for i in [2, 3, 1, 0, 4] {
+                let (job, when) = crew.wait();
+                assert_eq!(job, sent[i].0);
+                if timed && !matches!(job, Job::Voice(_)) {
+                    assert!(sent[i].1.contains(&when.unwrap()));
+                } else {
+                    assert!(when.is_none());
+                }
+            }
+            assert!(crew.take().is_none());
+        }
     }
 
     #[test]

@@ -437,16 +437,20 @@ mod tests {
     #[test]
     fn game_sleep_timing_only_overrides_the_supported_imports_when_requested() {
         const CHILD: &str = "VODKA_TEST_WAIT_TIMING";
-        let Ok(value) = std::env::var(CHILD) else {
-            for value in ["", "0", "1", "on"] {
+        let Ok(expected) = std::env::var(CHILD) else {
+            for (frames, audio, enabled) in [
+                ("", "", false), ("0", "0", false), ("", "on", false), ("on", "", true),
+                ("1", "0", true), ("0", " 1 ", true), ("1", "1", true),
+            ] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "system::runtime::tests::game_sleep_timing_only_overrides_the_supported_imports_when_requested"])
-                    .env(CHILD, value)
-                    .env("LARP_CARD_TIMES", value)
+                    .env(CHILD, enabled.to_string())
+                    .env("LARP_CARD_TIMES", frames)
+                    .env("LARP_AUDIO_TIMING", audio)
                     .output()
                     .unwrap();
                 let log = String::from_utf8_lossy(&output.stdout);
-                assert!(output.status.success() && log.contains("1 passed"), "{value}: {log}");
+                assert!(output.status.success() && log.contains("1 passed"), "{frames:?} {audio:?}: {log}");
             }
             return;
         };
@@ -460,7 +464,7 @@ mod tests {
             ..ImageInfo::default()
         };
         let sleep = named_override(c"Sleep", |dll| dll == c"kernel32.dll");
-        assert_eq!(sleep.is_some(), !value.is_empty() && value != "0");
+        assert_eq!(sleep.is_some(), expected == "true");
         assert_eq!(named_override(c"Sleep", |dll| dll == c"kernelbase.dll"), sleep);
         assert!(named_override(c"Sleep", |_| false).is_none());
         let expected: Vec<_> = sleep.into_iter().flat_map(|at| [(16, at), (40, at), (48, at)]).collect();

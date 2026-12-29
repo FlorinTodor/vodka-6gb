@@ -602,6 +602,13 @@ with the longest requested delay and per-frame call counts, sleep time
 and short gaps between polls. Offsets are relative to the game image. Calls outside it share a single entry.
 The game keeps every wait, including zero-duration yields. This report covers CPU waits.
 
+Set `LARP_AUDIO_TIMING=1` to log queue delay and work time separately for Opus packets (`apu`) and
+reverb blocks (`dsp`) on each Native decoder. Both share the same worker threads. XMA voices are excluded.
+A thread that submitted either kind of work in the last 100 ms also measures its own game `Sleep` calls
+of 1 to 5 ms. This works independently of `LARP_CARD_TIMES`. Each active worker and kind reports on job
+completion and each producer on its next submission, at most once every five seconds for up to 60 reports
+each. Reports can be dropped if the logger falls behind. A long wait alone does not prove an audio underrun.
+
 ## The network
 
 Native shares Normal's loopback rules for Winsock and WinHTTP. The game can connect to this computer on

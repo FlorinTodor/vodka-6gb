@@ -36,10 +36,13 @@ mod reverb;
 mod spatial;
 #[path = "../../../../crates/larp-hle/src/modules/spatial_core.rs"]
 mod spatial_core;
+#[path = "../../../../crates/larp-hle/src/modules/apu/workers/timing.rs"]
+mod timing;
 mod xma;
 
 pub use crew::ProAudio;
 pub use imports::imports;
+pub use timing::{timed_sleep, timing_enabled};
 
 /// What the library needs from the program around it.
 #[derive(Default)]

@@ -8,9 +8,13 @@ mod sleeps;
 
 static IMAGE: OnceLock<(usize, usize)> = OnceLock::new();
 
-fn enabled() -> bool {
+fn frame_timing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+fn enabled() -> bool {
+    frame_timing() || hustler_sound::timing_enabled()
 }
 
 pub(super) fn install(base: usize, size: usize) {
@@ -24,7 +28,7 @@ pub(super) fn entry() -> Option<(&'static str, usize)> {
 }
 
 pub(crate) fn report(frames: u64) {
-    if frames != 0 && enabled() {
+    if frames != 0 && frame_timing() {
         sleeps::report(frames as f64);
     }
 }
@@ -49,13 +53,41 @@ extern "system" fn timed(_ms: u32) {
 
 extern "system" fn from(ms: u32, caller: usize) {
     let at = offset(IMAGE.get(), caller);
-    // SAFETY: forward the original duration once to the Windows import, including Sleep(0).
-    sleeps::record(at, ms, || unsafe { Sleep(ms) });
+    // SAFETY: pass the original duration to the Windows import once, including Sleep(0).
+    observe(at, ms, frame_timing(), hustler_sound::timing_enabled(), || unsafe { Sleep(ms) });
+}
+
+fn observe(at: usize, ms: u32, frames: bool, audio: bool, sleep: impl FnOnce()) {
+    let wait = || {
+        if audio {
+            hustler_sound::timed_sleep(at, ms, sleep);
+        } else {
+            sleep();
+        }
+    };
+    if frames {
+        sleeps::record(at, ms, wait);
+    } else {
+        wait();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_and_audio_timing_together_still_forward_every_wait_once() {
+        for frames in [false, true] {
+            for audio in [false, true] {
+                for ms in [0, 1, 5, 6, u32::MAX] {
+                    let mut calls = 0;
+                    observe(42, ms, frames, audio, || calls += 1);
+                    assert_eq!(calls, 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn callers_outside_the_game_never_publish_a_host_address() {

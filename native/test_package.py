@@ -100,6 +100,8 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-gpu/src/primitive/half.rs",
                                "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
                                "crates/larp-gpu/src/framewaits/sleeps.rs",
+                               "crates/larp-hle/src/modules/apu/workers/timing.rs",
+                               "crates/larp-hle/src/modules/apu/workers/producer.rs",
                                "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
                                "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",
                                "crates/larp-gpu/src/dlss/sr.rs", "crates/larp-gpu/src/rrraw",

@@ -7,7 +7,6 @@
 use super::*;
 use crate::render::decode::{BufferView, Form};
 use crate::render::pack::rr_raw::KEEP;
-use crate::render::sheet;
 
 const GLASS_AT: u32 = 8 + 9;
 // Keep the fifth glass UAV slot reserved so the mask table stays at its original offset.
@@ -35,6 +34,7 @@ impl Passes {
         reads: &[Surface],
         outputs: &[Surface; 2],
         source: &Source,
+        consumer: &Arc<Ticket>,
     ) -> Result<()> {
         let texture = |i, surface: &Surface| {
             views
@@ -51,7 +51,7 @@ impl Passes {
                     return Err("Missing raw energy inputs.");
                 };
                 texture(0, samples);
-                rays.bind(views, first + 1);
+                rays.bind(views, first + 1, consumer);
                 texture(2, material);
                 texture(3, exposure);
                 let raw = |address, count| BufferView {
@@ -140,11 +140,6 @@ impl Passes {
     }
 }
 
-fn reserve(device: &ID3D12Device, count: u64) -> Result<Resource> {
-    sheet::buffer(device, count * 4, D3D12_HEAP_TYPE_DEFAULT)
-        .map_err(|_| "Cannot allocate the raw trace constants.")
-}
-
 fn write<const N: usize>(list: &List, buffer: &Resource, data: [u32; N]) {
     transition(
         list,
@@ -177,13 +172,14 @@ impl Passes {
         write(list, &self.clock, [next]);
     }
 
-    pub fn stamp(&self, device: &ID3D12Device, list: &List, camera: &Camera, size: Size) -> Result<Resource> {
+    pub fn stamp(&self, list: &List, camera: &Camera, size: Size, producer: &Arc<Ticket>) -> Result<Arc<Scratch>> {
         let mut payload = [0; 21];
         let [x, y] = camera.pixels(size).map(f32::to_bits);
         payload[1..4].copy_from_slice(&[1, x, y]);
         payload[5..17].copy_from_slice(&camera.words());
         payload[17] = camera.depth_bias();
-        let stamp = reserve(device, payload.len() as u64)?;
+        let stamp = self.scratch(Key::Buffer(payload.len() as u64 * 4, D3D12_HEAP_TYPE_DEFAULT), producer)
+            .map_err(|_| "Cannot allocate the raw trace constants.")?;
         write(list, &stamp, payload);
         let common = D3D12_RESOURCE_STATE_COMMON;
         let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -193,12 +189,12 @@ impl Passes {
         // SAFETY: the clock holds a dword and the private stamp holds 21.
         // The boot distance shader checks both ends of the trace header.
         unsafe {
-            list.CopyBufferRegion(&stamp, 0, &self.clock, 0, 4);
-            list.CopyBufferRegion(&stamp, 16, &self.clock, 0, 4);
+            list.CopyBufferRegion(&*stamp, 0, &self.clock, 0, 4);
+            list.CopyBufferRegion(&*stamp, 16, &self.clock, 0, 4);
         }
         transition(list, &stamp, dst, common);
         transition(list, &self.clock, src, common);
-        Ok(stamp)
+        Ok(Arc::new(stamp))
     }
 }
 
@@ -211,8 +207,8 @@ struct Inputs {
 pub(super) struct Lease {
     _inputs: Inputs,
     _clock: Resource,
-    _bias: Option<Resource>,
-    _mismatch: Resource,
+    _bias: Option<Scratch>,
+    _mismatch: Scratch,
     _masks: [Option<Arc<Tex>>; 2],
 }
 
@@ -281,8 +277,11 @@ impl State {
         depth: &Arc<Tex>,
         masks: [Option<&Arc<Tex>>; 2],
         base: &Guides,
-        consumer: &Ticket,
+        consumer: &Arc<Ticket>,
     ) -> Result<Arc<Guides>> {
+        if r.device != &passes.device {
+            return Err("The raw reflection passes belong to a different device.");
+        }
         let frame = r.frame;
         let [w, h] = request.size;
         if request.size != base.size || request.size.contains(&0) {
@@ -312,18 +311,14 @@ impl State {
             Ok(Some(srv(format)))
         };
         let views = [mask_view(masks[0])?, mask_view(masks[1])?];
-        let reactive = texture(r.device, request.size, DXGI_FORMAT_R8_UNORM, true)?;
-        let hit = texture(r.device, request.size, DXGI_FORMAT_R16_FLOAT, true)?;
-        let mismatch = sheet::buffer(r.device, 4, D3D12_HEAP_TYPE_DEFAULT)
-            .map_err(|_| "No GPU stamp result.")?;
-        let read = sheet::buffer(r.device, 4, D3D12_HEAP_TYPE_READBACK)
-            .map_err(|_| "No stamp readback.")?;
+        let output = |format| passes.scratch(Key::Texture(request.size, format, true), consumer);
+        let word = |heap| passes.scratch(Key::Buffer(4, heap), consumer);
+        let reactive = output(DXGI_FORMAT_R8_UNORM)?;
+        let hit = output(DXGI_FORMAT_R16_FLOAT)?;
+        let mismatch = word(D3D12_HEAP_TYPE_DEFAULT).map_err(|_| "No GPU stamp result.")?;
+        let read = word(D3D12_HEAP_TYPE_READBACK).map_err(|_| "No stamp readback.")?;
         let clock = passes.clock.clone();
-        let bias = inputs
-            .water
-            .as_ref()
-            .map(|_| reserve(r.device, 1))
-            .transpose()?;
+        let bias = inputs.water.as_ref().map(|_| word(D3D12_HEAP_TYPE_DEFAULT)).transpose()?;
         // Reserve everything before recording the first command. A later
         // allocation failure would otherwise retire already referenced buffers.
         if let (Some((water, _)), Some(bias)) = (&inputs.water, &bias) {
@@ -352,9 +347,10 @@ impl State {
         };
         let bind_output = |at, target: &Resource| r.views.texture(at, target, None, true);
         r.views.texture(first, normals, None, false);
-        trace.distance.bind(r.views, first + 1);
-        trace.owners.bind(r.views, first + 2);
+        trace.distance.bind(r.views, first + 1, consumer);
+        trace.owners.bind(r.views, first + 2, consumer);
         r.views.texture(first + 3, depth, Some(&depth_view), false);
+        trace.stamp.read_by(consumer);
         bind_buffer(first + 4, &trace.stamp, 21);
         bind_buffer(first + 5, &clock, 1);
         bind_output(first + 6, &hit);
@@ -398,15 +394,15 @@ impl State {
         );
         // SAFETY: the shared distance pass wrote one dword. The readback
         // belongs to this list and is mapped only once its fence completes.
-        unsafe { list.CopyBufferRegion(&read, 0, &mismatch, 0, 4) };
+        unsafe { list.CopyBufferRegion(&*read, 0, &*mismatch, 0, 4) };
         layouts::writable(list, &[&hit], false);
         if let (Some((water, owners)), Some(bias)) = (&inputs.water, &bias) {
             let at = first + 8;
-            water.surface.bind(r.views, at);
-            water.depth.bind(r.views, at + 1);
+            water.surface.bind(r.views, at, consumer);
+            water.depth.bind(r.views, at + 1, consumer);
             r.views.texture(at + 2, depth, Some(&depth_view), false);
-            water.hit.bind(r.views, at + 3);
-            owners.bind(r.views, at + 4);
+            water.hit.bind(r.views, at + 3, consumer);
+            owners.bind(r.views, at + 4, consumer);
             bind_buffer(at + 5, bias, 1);
             let targets = [specular, normals, &hit];
             for (i, target) in targets.iter().enumerate() {
@@ -423,10 +419,10 @@ impl State {
         }
         if let Some(glass) = &inputs.glass {
             let at = first + GLASS_AT;
-            glass.layer.bind(r.views, at);
+            glass.layer.bind(r.views, at, consumer);
             r.views.texture(at + 1, depth, Some(&depth_view), false);
-            glass.hit.bind(r.views, at + 2);
-            glass.owners.bind(r.views, at + 3);
+            glass.hit.bind(r.views, at + 2, consumer);
+            glass.owners.bind(r.views, at + 3, consumer);
             // Native has no raw specular motion pass. Diffuse occupies u3.
             let targets = [specular, normals, &hit, diffuse];
             for (i, target) in targets.iter().enumerate() {

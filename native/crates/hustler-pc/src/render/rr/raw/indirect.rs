@@ -4,11 +4,10 @@
 //! Native issues one dispatch record with no count buffer. Let the card
 //! examine the same arguments immediately before the engine's command.
 use super::*;
-use crate::render::sheet;
 
 pub(in crate::render) struct Predicate {
-    value: Resource,
-    read: Resource,
+    value: Scratch,
+    read: Scratch,
     pub ticket: Arc<Ticket>,
 }
 
@@ -22,7 +21,8 @@ impl Passes {
     ) -> Result<Arc<Predicate>> {
         // SAFETY: the recorder owns a reference to this argument buffer.
         let desc = unsafe { arguments.GetDesc() };
-        if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
+        if device != &self.device
+            || desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
             || offset & 3 != 0
             || offset.checked_add(12).is_none_or(|end| end > desc.Width)
             || desc
@@ -31,9 +31,10 @@ impl Passes {
         {
             return Err("The indirect reflection argument range is invalid.");
         }
-        let value = sheet::buffer(device, 8, D3D12_HEAP_TYPE_DEFAULT)
+        let ticket = Arc::default();
+        let value = self.scratch(Key::Buffer(8, D3D12_HEAP_TYPE_DEFAULT), &ticket)
             .map_err(|_| "No GPU reflection predicate.")?;
-        let read = sheet::buffer(device, 8, D3D12_HEAP_TYPE_READBACK)
+        let read = self.scratch(Key::Buffer(8, D3D12_HEAP_TYPE_READBACK), &ticket)
             .map_err(|_| "No reflection predicate readback.")?;
         transition(
             list,
@@ -61,7 +62,7 @@ impl Passes {
             D3D12_RESOURCE_STATE_COPY_SOURCE,
         );
         // SAFETY: two private buffers of eight bytes, retained through this list's fence.
-        unsafe { list.CopyBufferRegion(&read, 0, &value, 0, 8) };
+        unsafe { list.CopyBufferRegion(&*read, 0, &*value, 0, 8) };
         transition(
             list,
             &value,
@@ -71,7 +72,7 @@ impl Passes {
         Ok(Arc::new(Predicate {
             value,
             read,
-            ticket: Arc::default(),
+            ticket,
         }))
     }
 }
@@ -90,7 +91,7 @@ impl Predicate {
         }
         // SAFETY: the shader wrote a full eight-byte predicate and the
         // recorder holds its buffer until the GPU completes the list.
-        unsafe { list.SetPredication(&self.value, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
+        unsafe { list.SetPredication(&*self.value, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
         let _guard = Restore(list);
         run()
     }

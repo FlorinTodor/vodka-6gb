@@ -1,7 +1,7 @@
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! What stands where the game's program asks for functions that nobody has here (docs/PC_SYSTEM.md, "What nobody has"): the console's library for
-//! requests over the network, AMD's for its upscaler on the console, and single functions of others. Whoever calls one gets an error, and the
-//! log says once which it was.
+//! requests over the network, AMD's for its upscaler on the console, and single functions of others. Optional XMem imports have their own
+//! return types and are answered separately.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -17,16 +17,6 @@ const FUNCTIONS: [(&str, &str); 4] = [
     ("XboxBvhBuilder.dll", "?BuildRaytracingAccelerationStructureBatched2X@"),
     ("XboxBvhBuilder.dll", "?CopyRaytracingAccelerationStructure@"),
     ("XboxBvhBuilder.dll", "?RehydrateRaytracingAccelerationStructureBatched2X@"),
-];
-/// The console's memory by its pages, for tools and reports.
-const PAGES: [&str; 7] = [
-    "XMemAllocatePhysicalPages",
-    "XMemFreePhysicalPages",
-    "XMemGetWorkingSetStatistics",
-    "XMemIsToolsMemAvailable",
-    "XMemMapPhysicalPages",
-    "XMemMapPhysicalPagesScatter",
-    "XMemTransferMemory",
 ];
 /// (It would open files and addresses by their names, past the engine's own files, and from anywhere.)
 const MEDIA: (&str, &str) = ("MFPlat.DLL", "MFCreateSourceResolver");
@@ -53,8 +43,13 @@ pub(super) fn places(info: &ImageInfo) -> Result<Vec<(u32, usize)>, String> {
     for (library, begins) in FUNCTIONS.into_iter().chain([MEDIA]) {
         take(library, &|name| name.starts_with(begins));
     }
-    take("xmem.dll", &|name| PAGES.contains(&name));
-    Ok(slots.into_iter().zip(instead(names)?).collect())
+    let mut places: Vec<_> = slots.into_iter().zip(instead(names)?).collect();
+    for (slot, symbol) in imports::of_library(info, "xmem.dll") {
+        if let Some(address) = super::xmem::optional(&symbol.to_string()) {
+            places.push((slot, address));
+        }
+    }
+    Ok(places)
 }
 
 /// How many there can be.
@@ -95,6 +90,29 @@ fn instead(names: Vec<String>) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use larp_pe::{ImportEntry, ImportModule, ImportSymbol};
+
+    fn memory_imports(names: &[&str]) -> ImageInfo {
+        let entries = names.iter().enumerate().map(|(i, &name)| ImportEntry {
+            symbol: ImportSymbol::Name { hint: 0, name: name.into() },
+            iat_slot_rva: i as u32 * 8,
+        }).collect();
+        ImageInfo {
+            imports: vec![ImportModule { dll: "XMem.DLL".into(), entries }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn retail_memory_has_no_tools_even_when_only_that_query_is_imported() {
+        let slots = places(&memory_imports(&["XMemNothing", "XMemIsToolsMemAvailable", "XMemAlloc"])).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].0, 8);
+        // SAFETY: XMemIsToolsMemAvailable takes no arguments and returns a BOOL.
+        let tools: extern "system" fn() -> i32 = unsafe { std::mem::transmute(slots[0].1) };
+        assert_eq!(tools(), 0);
+        assert!(places(&ImageInfo::default()).unwrap().is_empty());
+    }
 
     #[test]
     fn each_has_one_of_its_own_that_fails() {

@@ -27,6 +27,7 @@ mod threads;
 mod title;
 mod user;
 pub(crate) mod window;
+mod xmem;
 
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;

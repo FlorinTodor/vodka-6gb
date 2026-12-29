@@ -386,6 +386,10 @@ same memory. Here all of it is ordinary memory from Windows, and the renderer la
 | Streamed resources | a pool of 64 KiB pages, mapped twice | `streamed.rs` |
 | `XMemAlloc` and its like | the console's library | the engine's own heap; what it wants below that, whole pages of 64 KiB, are pieces |
 
+Optional memory queries use `system/xmem.rs`. As in Normal, the working set reports the selected console's title budget and the process's
+committed bytes. A transfer to the system reduces the reported standard budget in whole 2 MiB pages. Retail mode has no tools memory.
+The engine uses the pools above. Direct requests for console physical pages return false or a null mapping and leave output buffers untouched.
+
 **Memory the card is shown where it lies.** The card writes results the processor reads, and reads what the processor writes with no window around it, in
 the middle of the engine's heaps. The renderer opens that memory for it (`Space::show`). Windows can open memory by its address: then it reads the first
 byte of every page and writes it back. That is not one step, and what another thread wrote to that byte in between is lost: with twelve threads counting
@@ -549,7 +553,7 @@ while there is no sound at all, and when the right output can be had again.
 ## What nobody has
 
 `system/absent.rs`. A few functions the program names and never needs, or only for tools and reports: the console's library for requests over the
-network, AMD's for its upscaler on the console, the console's memory by its pages. Each has a stand-in that answers with an error, and the log says
+network and AMD's for its upscaler on the console. Each has a stand-in that answers with an error, and the log says
 once which was called:
 
     the game calls <name>, which there is none of

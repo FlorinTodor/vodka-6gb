@@ -15,7 +15,10 @@ type Vise = {
   packages?: { dir: string; supported: boolean; items: Package[]; unreadable: string[] } | null
 }
 /** Quit Game in the pause menu, an optional download. */
-export type QuitGame = { installed: boolean; enabled: boolean; ownVise: boolean }
+export type QuitGame = {
+  installed: boolean; enabled: boolean; ownVise: boolean
+  viseVersion?: string | null; nativeQuitVersion?: string | null
+}
 /** FasterMP, a multiplayer mod, an optional download. */
 export type FasterMp = { installed: boolean; enabled: boolean; changing?: boolean } // Not enabled: a mod profile parked it.
 export interface ModList {
@@ -93,13 +96,18 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     }).join('')
   }).join('')
   const vise = list.vise
+  const quit = list.quitGame
+  const viseLabel = quit?.viseVersion ? `VISE ${quit.viseVersion}` : 'VISE'
   function group(kind: 'plugin' | 'script', path: string, files: ModFile[]) {
     const title = kind === 'plugin' ? t('Plugins') : t('Scripts')
     const inactive = !vise?.enabled || (kind === 'script' &&
       !vise.plugins.some(file => file.enabled && file.name.toLowerCase() === 'vise-luau.asi'))
-    return folder(kind + 's', path, title) + files.map(file =>
-      entry(file, row(file.name, { kind, name: file.name }, file.enabled, file.conflict ? conflict : inactive ? paused : '', file.conflict)),
-    ).join('')
+    return folder(kind + 's', path, title) + files.map(file => {
+      const version = kind === 'plugin' && !file.conflict && file.name.toLowerCase() === 'nativequit.asi'
+        && quit?.nativeQuitVersion
+      const label = version ? `${file.name} ${version}` : file.name
+      return entry(file, row(label, { kind, name: file.name }, file.enabled, file.conflict ? conflict : inactive ? paused : '', file.conflict))
+    }).join('')
   }
   function packageGroup() {
     const found = vise?.packages
@@ -113,7 +121,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
   }
   const visePanel = vise ? `
     <section class="mod-group">
-      ${row('VISE', { kind: 'vise' }, vise.enabled, vise.canToggle ? '' : t('Check the VISE installation.'), !vise.canToggle)}
+      ${row(viseLabel, { kind: 'vise' }, vise.enabled, vise.canToggle ? '' : t('Check the VISE installation.'), !vise.canToggle)}
       ${group('plugin', vise.pluginsDir, vise.plugins)}
       ${group('script', vise.scriptsDir, vise.scripts)}
       ${packageGroup()}

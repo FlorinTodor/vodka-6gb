@@ -89,7 +89,9 @@ pub struct GroupAffinity {
 }
 
 mod topology;
-use topology::{CONSOLE_PROCESSORS, NoCores, Placed, word};
+use topology::{AudioCores, CONSOLE_PROCESSORS, Mode, NoCores, Placed, Placement};
+#[cfg(test)]
+use topology::{fastest_mask, largest_cache_mask};
 
 /// The host's cores of its fastest kind in the host's order, as the mask of
 /// each core's processors: the first [`CONSOLE_PROCESSORS`] of them, one
@@ -135,75 +137,8 @@ fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
     topology::classed_cores(described(CORE).ok_or(NoCores::NotTold)?)
 }
 
-/// The processors under the largest L3 cache(s), restricted to the fastest core class.
-///
-/// On symmetric multi-CCD CPUs, equally sized L3 domains would otherwise be
-/// unioned and disable `fast` placement. Pick the lowest-numbered domain only
-/// when it can provide all console processors; otherwise preserve the union.
-fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
-    let largest = caches
-        .iter()
-        .filter(|(_, mask)| *mask & fast != 0)
-        .map(|(size, _)| *size)
-        .max();
-    let Some(largest) = largest else {
-        return 0;
-    };
-    let mut masks: Vec<u64> = caches
-        .iter()
-        .filter(|(size, mask)| *size == largest && *mask & fast != 0)
-        .map(|(_, mask)| *mask & fast)
-        .collect();
-    masks.sort_unstable();
-    masks.dedup();
-    masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
-    if masks.len() > 1
-        && let Some(mask) = masks
-            .iter()
-            .copied()
-            .find(|mask| mask.count_ones() >= CONSOLE_PROCESSORS as u32)
-    {
-        return mask;
-    }
-    masks.into_iter().fold(0, |all, mask| all | mask)
-}
-
-fn fastest_mask(cores: &[(u8, u64)]) -> Option<u64> {
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    Some(cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1))
-}
-
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where cache
-/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
-/// span multiple CCDs; otherwise all of that class. `None` where the host
-/// does not describe its cores or has several processor groups.
 fn better(cores: &[(u8, u64)]) -> Option<(u64, u64)> {
-    /// A cache's entry: its level at 8, its size at 12, its processors'
-    /// mask at 40 and their group at 48.
-    const ENTRY: usize = 56;
-    let fast = fastest_mask(cores)?;
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
-        .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
-        .collect();
-    let under = largest_cache_mask(&caches, fast);
-    let preferred = if under & fast != 0 { under & fast } else { fast };
-    // A second equal-class cache domain is not an efficiency core.
-    Some((preferred, fast))
-}
-
-/// What `LARP_CORES` asks for (the module's text).
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Fast,
-    Primary,
-    Title,
-    Free,
+    topology::better(cores, described(CACHE))
 }
 
 /// The mode, read when first asked ([`start`]).
@@ -303,13 +238,6 @@ pub(crate) fn bind_background_ecores(ecores_only: bool) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Placement {
-    bound: Option<usize>,
-    primary: Option<usize>,
-    physical: usize,
-}
-
 fn placement() -> Placement {
     static CHOSEN: OnceLock<Placement> = OnceLock::new();
     *CHOSEN.get_or_init(chosen)
@@ -329,29 +257,7 @@ fn physical_or_estimate(physical: usize, logical: usize) -> usize {
 }
 
 fn select_cores(cores: &[(u8, u64)], allowed: u64, preferred: u64, fast: u64, mode: Mode) -> Placement {
-    // A process may have only the second sibling, or only a different L3 domain.
-    let mut frame = preferred & allowed;
-    if frame == 0 {
-        frame = fast & allowed;
-    }
-    if frame == 0 {
-        frame = allowed;
-    }
-    let primary = cores.iter().fold(0, |all, &(_, siblings)| {
-        let available = siblings & frame;
-        all | (available & available.wrapping_neg())
-    });
-    let restrict = |mask: u64| (mask != 0 && mask != allowed).then_some(mask as usize);
-    let bound = match mode {
-        Mode::Fast => restrict(frame),
-        Mode::Primary => restrict(primary).or_else(|| restrict(frame)),
-        Mode::Title | Mode::Free => None,
-    };
-    Placement {
-        bound,
-        primary: restrict(primary),
-        physical: primary.count_ones() as usize,
-    }
+    topology::select_cores(cores, allowed, preferred, fast, mode)
 }
 
 fn chosen() -> Placement {
@@ -423,40 +329,6 @@ fn bind(thread: *mut c_void, side: Side) {
 
 fn current_thread() -> *mut c_void {
     host!("kernel32.dll", "GetCurrentThread": extern "system" fn() -> *mut c_void)()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum AudioCores {
-    Fast,
-    Primary,
-    All,
-}
-
-impl AudioCores {
-    fn parse(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some("primary") => Self::Primary,
-            Some("all") => Self::All,
-            _ => Self::Fast,
-        }
-    }
-
-    fn get() -> Self {
-        static POLICY: OnceLock<AudioCores> = OnceLock::new();
-        *POLICY.get_or_init(|| Self::parse(std::env::var("LARP_AUDIO_CORES").ok().as_deref()))
-    }
-
-    fn mask(self, selected: Placement) -> Option<usize> {
-        match self {
-            Self::Fast => selected.bound,
-            Self::Primary => selected.primary.or(selected.bound),
-            Self::All => None,
-        }
-    }
-
-    fn overrides_title(self, mode: Mode) -> bool {
-        self == Self::Primary && mode != Mode::Title
-    }
 }
 
 fn bind_audio(thread: *mut c_void, policy: AudioCores) {

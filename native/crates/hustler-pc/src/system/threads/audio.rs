@@ -75,8 +75,14 @@ pub(super) fn finish() {
 }
 
 pub(super) fn set_priority(thread: HANDLE, priority: i32) -> i32 {
-    // SAFETY: Windows validates the game's handle on each call.
-    let set = |value| unsafe { SetThreadPriority(thread, value) };
+    let set = |value| {
+        // SAFETY: Windows validates the game's handle on each call.
+        let result = unsafe { SetThreadPriority(thread, value) };
+        if result != 0 && value == THREAD_PRIORITY_TIME_CRITICAL {
+            super::affinity::game_audio(thread);
+        }
+        result
+    };
     if !ProAudio::requested() {
         return set(priority);
     }

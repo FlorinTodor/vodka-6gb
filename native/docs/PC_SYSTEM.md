@@ -570,6 +570,13 @@ available to the process. If there are too few such cores, more than one process
 topology, Windows keeps its choice. `free` or removing the override restores the default. This option
 does not assign Native background workers to cores.
 
+Set `LARP_AUDIO_CORES=primary` to use one available logical processor per selected physical core for
+decoder workers and time-critical game threads. With `LARP_CORES=title`, game threads retain their own
+translated masks. `LARP_AUDIO_CORES=all` leaves decoder placement to Windows. The default, `fast`, follows
+an explicit `LARP_CORES=fast` (also spelled `auto`) or `primary` choice for decoders. Without a choice,
+the default leaves decoder workers unbound.
+Audio placement is independent of Pro Audio and the decoder priority switch.
+
 On up to 12 available logical processors, Native caps the game's priority
 requests at Above Normal (+1). Larger pools have no default cap. Set `LARP_TITLE_PRIORITY_MAX` to an integer
 (clamped to −2 through 15) to override either default, or to `off` or `none` to remove the cap. Requests at

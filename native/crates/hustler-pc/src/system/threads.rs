@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 
 use super::imports::Ours;
 
-mod affinity;
+pub(super) mod affinity;
 mod audio;
 
 #[path = "../../../../../crates/larp-hle/src/modules/placement/boost.rs"]

@@ -298,7 +298,7 @@ const AUDIO: [(&str, Option<&str>); 11] = [
     ("LARP_AUDIO_PRIORITY", None),
 ];
 
-const THREADS: [&str; 4] = ["LARP_DENORMALS", "LARP_TITLE_PRIORITY_MAX", "LARP_PRIORITY_BOOST", "LARP_CORES"];
+const THREADS: [&str; 5] = ["LARP_DENORMALS", "LARP_TITLE_PRIORITY_MAX", "LARP_PRIORITY_BOOST", "LARP_CORES", "LARP_AUDIO_CORES"];
 
 fn audio_options(saved: &Launch, inherited: impl Fn(&str) -> Option<OsString>) -> Result<[Option<OsString>; AUDIO.len()]> {
     let options = AUDIO.map(|(key, default)| {

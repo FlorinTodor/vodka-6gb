@@ -253,6 +253,9 @@ impl Sound {
     }
 
     fn run(&self) {
+        if let Some(enter) = self.decoder_thread {
+            enter();
+        }
         let _task = schedule_decoder(
             self.decoder_priority_off,
             self.mmcss,

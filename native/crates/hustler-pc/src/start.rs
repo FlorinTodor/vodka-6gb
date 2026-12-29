@@ -251,7 +251,11 @@ fn set_up() -> Result<Option<usize>, String> {
         engine::threads::recording_threads(base);
         render::card()?;
         scale::install(base)?;
-        hustler_sound::install(base, hustler_sound::Host::from_env())?;
+        let sound = hustler_sound::Host {
+            decoder_thread: Some(system::decoder_thread),
+            ..hustler_sound::Host::from_env()
+        };
+        hustler_sound::install(base, sound)?;
         engine::install(base)?;
         settings::install(base)?;
         render::install(base, &places)?;

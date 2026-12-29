@@ -46,12 +46,14 @@ pub use imports::imports;
 pub struct Host {
     /// Where recordings of the first voices go, for listening to what the decoder gives; `None` for none.
     pub record: Option<PathBuf>,
+    /// Optional setup on each shared decoder worker before it starts receiving jobs.
+    pub decoder_thread: Option<fn()>,
 }
 
 impl Host {
     /// As the environment says: `LARP_PC_SOUND_RECORD=<folder>`.
     pub fn from_env() -> Host {
-        Host { record: std::env::var_os("LARP_PC_SOUND_RECORD").filter(|folder| !folder.is_empty()).map(PathBuf::from) }
+        Host { record: std::env::var_os("LARP_PC_SOUND_RECORD").filter(|folder| !folder.is_empty()).map(PathBuf::from), ..Host::default() }
     }
 }
 
@@ -90,6 +92,7 @@ struct Sound {
     rooms: reverb::Rooms,
     counts: counts::Counts,
     record: Option<record::Recorder>,
+    decoder_thread: Option<fn()>,
 }
 
 impl Sound {
@@ -107,6 +110,7 @@ impl Sound {
             rooms: reverb::Rooms::new(),
             counts: counts::Counts::default(),
             record: record.map(record::Recorder::new),
+            decoder_thread: None,
         }
     }
 }
@@ -135,7 +139,9 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         std::env::var("LARP_AUDIO_PRIORITY").ok().as_deref(),
     );
     tracing::info!(lead_ms = ?tuning.lead_ms, mmcss_requested = tuning.mmcss, decoder_priority_off = tuning.decoder_priority_off, "sound: decoder settings");
-    SOUND.set(Sound::with_tuning(host.record, tuning)).map_err(|_| "the sound is installed already")?;
+    let mut sound = Sound::with_tuning(host.record, tuning);
+    sound.decoder_thread = host.decoder_thread;
+    SOUND.set(sound).map_err(|_| "the sound is installed already")?;
     // SAFETY: by contract.
     let count = unsafe { program::install(base) }?;
     tracing::info!("sound: {count} places of the game's program are ours");

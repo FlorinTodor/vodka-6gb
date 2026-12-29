@@ -1,19 +1,19 @@
 // VODKA Continued, 2026-12-29. Opt-in console masks from Normal's placement.rs (Antigravity base ce75e9b6).
-//! Only a game's explicit group affinity request comes through here.
+//! Console affinity requests and optional audio thread placement.
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::SystemInformation::{
-    GROUP_AFFINITY, GetLogicalProcessorInformationEx, RelationProcessorCore,
+    GROUP_AFFINITY, GetLogicalProcessorInformationEx, RelationCache, RelationProcessorCore,
 };
 use windows_sys::Win32::System::Threading::{
-    GetActiveProcessorGroupCount, GetCurrentProcess, GetProcessAffinityMask,
-    GetThreadGroupAffinity, SetThreadGroupAffinity,
+    GetActiveProcessorGroupCount, GetCurrentProcess, GetCurrentThread, GetProcessAffinityMask,
+    GetThreadGroupAffinity, SetThreadAffinityMask, SetThreadGroupAffinity,
 };
 
 #[path = "../../../../../../crates/larp-hle/src/modules/placement/topology.rs"]
 mod topology;
-use topology::{CONSOLE_PROCESSORS, Placed};
+use topology::{AudioCores, CONSOLE_PROCESSORS, Mode, Placed};
 
 type Mapping = [u64; CONSOLE_PROCESSORS];
 
@@ -45,12 +45,86 @@ fn allowed() -> Option<u64> {
     Some((process & system) as u64)
 }
 
-fn describe() -> Option<Vec<(u8, u64)>> {
-    let entries = topology::described(RelationProcessorCore as u32, |relation, buffer, len| {
+fn descriptions(relation: i32) -> Option<Vec<Vec<u8>>> {
+    topology::described(relation as u32, |kind, buffer, len| {
         // SAFETY: the shared reader first queries the size, then supplies an aligned buffer.
-        unsafe { GetLogicalProcessorInformationEx(relation as i32, buffer.cast(), len) }
-    })?;
-    topology::classed_cores(entries).ok()
+        unsafe { GetLogicalProcessorInformationEx(kind as i32, buffer.cast(), len) }
+    })
+}
+
+fn describe() -> Option<Vec<(u8, u64)>> {
+    topology::classed_cores(descriptions(RelationProcessorCore)?).ok()
+}
+
+fn parse_mode(value: Option<&str>) -> Mode {
+    match value.map(str::trim) {
+        Some("primary") => Mode::Primary,
+        Some("fast" | "auto") => Mode::Fast,
+        Some("title") => Mode::Title,
+        _ => Mode::Free,
+    }
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| parse_mode(std::env::var("LARP_CORES").ok().as_deref()))
+}
+
+#[derive(Clone, Copy)]
+enum AudioThread {
+    Game,
+    Decoder,
+}
+
+fn audio_mask(
+    thread: AudioThread,
+    mode: Mode,
+    policy: AudioCores,
+    selected: impl FnOnce() -> Option<topology::Placement>,
+) -> Option<usize> {
+    match thread {
+        AudioThread::Game if !policy.overrides_title(mode) => return None,
+        AudioThread::Decoder if policy == AudioCores::All => return None,
+        AudioThread::Decoder
+            if policy == AudioCores::Fast && matches!(mode, Mode::Free | Mode::Title) =>
+        {
+            return None;
+        }
+        _ => {}
+    }
+    let selected = selected()?;
+    if selected.physical == 0 {
+        return None;
+    }
+    policy.mask(selected)
+}
+
+fn place_audio(thread: HANDLE, role: AudioThread) {
+    let mode = mode();
+    let mask = audio_mask(role, mode, AudioCores::get(), || {
+        let allowed = allowed()?;
+        let cores = describe()?;
+        let caches = descriptions(RelationCache);
+        let (preferred, fast) = topology::better(&cores, caches)?;
+        Some(topology::select_cores(
+            &cores, allowed, preferred, fast, mode,
+        ))
+    });
+    if let Some(mask) = mask {
+        // SAFETY: the current decoder or a game thread with a successful priority request.
+        if unsafe { SetThreadAffinityMask(thread, mask) } == 0 {
+            tracing::debug!("sound: Windows declined the audio thread mask");
+        }
+    }
+}
+
+pub(crate) fn decoder_thread() {
+    // SAFETY: only the decoder worker calls this entry, at startup.
+    place_audio(unsafe { GetCurrentThread() }, AudioThread::Decoder);
+}
+
+pub(super) fn game_audio(thread: HANDLE) {
+    place_audio(thread, AudioThread::Game);
 }
 
 // Core descriptions are shared. The process's permitted processors can change between requests.
@@ -94,10 +168,8 @@ pub(super) unsafe fn place(
     wish: *const GROUP_AFFINITY,
     before: *mut GROUP_AFFINITY,
 ) -> i32 {
-    static TITLE: OnceLock<bool> = OnceLock::new();
     static CORES: OnceLock<Vec<(u8, u64)>> = OnceLock::new();
-    let title = *TITLE
-        .get_or_init(|| std::env::var("LARP_CORES").is_ok_and(|value| value.trim() == "title"));
+    let title = mode() == Mode::Title;
     // SAFETY: a non-null request is readable by the game. Copy it before writing the previous mask.
     let wish = (title && !wish.is_null()).then(|| unsafe { wish.read_unaligned() });
     request(
@@ -122,6 +194,53 @@ pub(super) unsafe fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_placement_requires_an_explicit_mode_including_the_auto_alias() {
+        let cores = [(2, 0b11), (2, 0b1100), (0, 0b110000)];
+        let decoder = |value| {
+            let mode = parse_mode(value);
+            audio_mask(AudioThread::Decoder, mode, AudioCores::parse(None), || {
+                Some(topology::select_cores(
+                    &cores, 0b111110, 0b1111, 0b1111, mode,
+                ))
+            })
+        };
+        for value in [
+            None,
+            Some("free"),
+            Some("title"),
+            Some("off"),
+            Some("unknown"),
+        ] {
+            assert_eq!(decoder(value), None);
+        }
+        assert_eq!(decoder(Some(" auto ")), Some(0b1110));
+        assert_eq!(decoder(Some("fast")), Some(0b1110));
+        assert_eq!(decoder(Some("primary")), Some(0b0110));
+    }
+
+    #[test]
+    fn audio_choices_respect_console_masks_and_allowed_siblings() {
+        let cores = [(2, 0b11), (2, 0b1100), (0, 0b110000)];
+        let select = |mode| topology::select_cores(&cores, 0b111110, 0b1111, 0b1111, mode);
+        for role in [AudioThread::Game, AudioThread::Decoder] {
+            for mode in [Mode::Free, Mode::Fast, Mode::Title, Mode::Primary] {
+                assert_eq!(audio_mask(role, mode, AudioCores::All, || panic!()), None);
+                assert_eq!(audio_mask(role, mode, AudioCores::Primary, || None), None);
+                let mask = audio_mask(role, mode, AudioCores::Primary, || Some(select(mode)));
+                let translated = matches!(role, AudioThread::Game) && mode == Mode::Title;
+                assert_eq!(mask, (!translated).then_some(0b0110));
+                let follow = audio_mask(role, mode, AudioCores::Fast, || Some(select(mode)));
+                let expected = match (role, mode) {
+                    (AudioThread::Decoder, Mode::Primary) => Some(0b0110),
+                    (AudioThread::Decoder, Mode::Fast) => Some(0b1110),
+                    _ => None,
+                };
+                assert_eq!(follow, expected);
+            }
+        }
+    }
 
     fn wish(mask: usize, group: u16) -> GROUP_AFFINITY {
         GROUP_AFFINITY {

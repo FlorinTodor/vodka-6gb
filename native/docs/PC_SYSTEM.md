@@ -312,6 +312,11 @@ The Game UI pair shares Normal's offline profile card and text entry dialog. The
 thread. A successful answer includes a final NUL in its UTF-8 byte count. A short buffer leaves the result available to retry. Dismissing
 the dialog or cancelling the pending call reports a cancellation. A late answer cannot replace the result of a reused task block.
 
+For title, feature and system queries the helper uses the same game ID, restart path, feature list and console model as the direct calls.
+Retail identifiers are fixed. Invite and connectivity registrations return tokens but never signal a change. Game events are dropped locally.
+The network reports that it is initialized and offline. The preferred UDP port is 3074. Querying the port opens no socket. The security
+information service is unreachable, including certificate checks.
+
 The helper rejects other pairs and logs each pair of calling locations once.
 
     the game asks for a service there is none of: +55dce7c, asked at +5a75f9e

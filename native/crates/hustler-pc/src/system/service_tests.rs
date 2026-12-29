@@ -1,0 +1,164 @@
+use super::*;
+use windows::core::GUID;
+
+// Independent of the shared declarations so host and guest cannot drift together.
+const PAIRS: [(u128, u128); 9] = [
+    (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
+    (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
+    (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
+    (0x973a344e_24bf_4d0f_8457_56c534892b29, 0x2549f142_6419_4a06_97b5_931aab7c2f34),
+    (0x8836fe87_edb9_4fe3_8dad_05f0d2cd5b40, 0x8836fe87_edb9_4fe3_8dad_05f0d2cd5b40),
+    (0x0651aae2_4012_4077_bf84_8b9097090e2c, 0x0651aae2_4012_4077_bf84_8b9097090e2c),
+    (0xbbfbdcc7_bfe7_409b_a5ca_edf054960b4d, 0xbbfbdcc7_bfe7_409b_a5ca_edf054960b4d),
+    (0x37e56907_2f10_41e8_b72f_36edb185331a, 0x37e56907_2f10_41e8_b72f_36edb185331a),
+    (0x37e56907_2f10_41e8_b72f_36edb185331a, 0xbf2346b2_39af_4658_b5ea_44713c7e83b3),
+];
+
+fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
+    let (p, i) = (GUID::from_u128(provider), GUID::from_u128(interface));
+    let mut out = usize::MAX;
+    let result = query_service((&raw const p).cast(), (&raw const i).cast(), &mut out);
+    (result, out)
+}
+
+#[test]
+fn the_offline_services_resolve_only_the_known_pairs() {
+    for (provider, _) in PAIRS {
+        for (_, interface) in PAIRS {
+            let (hr, object) = lookup(provider, interface);
+            if PAIRS.contains(&(provider, interface)) {
+                assert_eq!(hr, S_OK);
+                assert_ne!(object, 0);
+            } else {
+                assert_eq!((hr, object), (E_NOTIMPL, 0));
+            }
+        }
+    }
+}
+
+type This = *const Object;
+use std::ffi::{CStr, c_char, c_void};
+use std::ptr::{null, null_mut};
+use tasks::Block;
+use xgameruntime::{E_INVALIDARG, E_NOT_SUFFICIENT_BUFFER};
+
+fn object(index: usize, expected: &'static Object) -> This {
+    let (provider, iid) = PAIRS[index];
+    let (hr, address) = lookup(provider, iid);
+    assert_eq!(hr, S_OK);
+    assert_eq!(address, std::ptr::from_ref(expected) as usize);
+    address as This
+}
+
+// The test uses only the documented slots of the static objects checked above.
+macro_rules! method {
+    ($object:expr, $slot:expr, $ty:ty) => {{
+        // SAFETY: each call gives the slot's signature in the guest method table.
+        unsafe {
+            let table = $object.cast::<*const *const ()>().read();
+            std::mem::transmute::<*const (), $ty>(*table.add($slot))
+        }
+    }};
+}
+
+#[test]
+fn the_title_and_feature_table_match_native_direct_calls() {
+    let title = object(3, &xgame::TITLE_OBJECT);
+    let id = method!(title, 3, extern "system" fn(This, *mut u32) -> i32);
+    let mut value = 0;
+    assert_eq!(id(title, null_mut()), E_INVALIDARG);
+    assert_eq!((id(title, &mut value), value), (0, game().id));
+    let features = object(4, &xgame::FEATURES_OBJECT);
+    let has = method!(features, 3, extern "system" fn(This, u32) -> bool);
+    for n in (0..=22).chain([u32::MAX]) {
+        assert_eq!(has(features, n), title::has(n));
+        assert_eq!(has(features, n), matches!(n, 0 | 2 | 4..=8 | 10..=16 | 18 | 20));
+    }
+}
+
+#[test]
+fn system_strings_and_analytics_match_the_direct_retail_answers() {
+    type Get = extern "system" fn(This, usize, *mut u8, *mut usize) -> i32;
+    type Direct = extern "system" fn(usize, *mut u8, *mut usize) -> HRESULT;
+    for system in [object(0, &xsystem::OBJECT), object(1, &xsystem::OBJECT)] {
+        let direct: [Direct; 3] = [title::machine_id, title::sandbox, title::device_id];
+        for (offset, answer) in direct.into_iter().enumerate() {
+            let get = method!(system, 3 + offset, Get);
+            let mut expected = [0xFF; 64];
+            let mut size = 0;
+            assert_eq!(answer(64, expected.as_mut_ptr(), &mut size), S_OK);
+            assert_eq!(size, [39, 7, 45][offset]);
+            let mut bytes = [0xFF; 64];
+            let mut used = 0;
+            assert_eq!(get(system, size, null_mut(), &mut used), E_NOT_SUFFICIENT_BUFFER);
+            assert_eq!(get(system, size - 1, bytes.as_mut_ptr(), &mut used), E_NOT_SUFFICIENT_BUFFER);
+            assert_eq!((bytes, used), ([0xFF; 64], 0));
+            assert_eq!(get(system, size, bytes.as_mut_ptr(), &mut used), 0);
+            assert_eq!((bytes, used), (expected, size));
+            assert_eq!(bytes[used - 1], 0);
+        }
+    }
+    let analytics = object(2, &xsystem::ANALYTICS_OBJECT);
+    type Info = xsystem::AnalyticsInfo;
+    let info = method!(analytics, 3, extern "system" fn(This, *mut Info) -> *mut Info);
+    assert!(info(analytics, null_mut()).is_null());
+    let mut out = std::mem::MaybeUninit::<Info>::uninit();
+    assert_eq!(info(analytics, out.as_mut_ptr()), out.as_mut_ptr());
+    // SAFETY: the analytics method wrote the entire record.
+    let out = unsafe { out.assume_init() };
+    assert_eq!(CStr::from_bytes_until_nul(&out.form).unwrap().to_bytes(), game().model.as_bytes());
+}
+
+#[test]
+fn invite_and_network_tokens_are_distinct_and_events_are_dropped() {
+    type Register = extern "system" fn(This, *const c_void, *mut c_void, *const c_void, *mut u64) -> i32;
+    type Unregister = extern "system" fn(This, u64, bool) -> bool;
+    let mut previous = 0;
+    for (service, slot) in [(object(5, &xgame::INVITES_OBJECT), 3), (object(8, &xnetworking::OBJECT), 16)] {
+        let register = method!(service, slot, Register);
+        let unregister = method!(service, slot + 1, Unregister);
+        assert_eq!(register(service, null(), null_mut(), null(), null_mut()), E_INVALIDARG);
+        let mut token = 0;
+        assert_eq!(register(service, null(), null_mut(), null(), &mut token), 0);
+        assert!(token != previous && token != 0);
+        previous = token;
+        assert!(unregister(service, token, slot == 3));
+    }
+    let events = object(6, &xgame::EVENTS_OBJECT);
+    type Write = extern "system" fn(This, *const c_void, *const c_char, *const c_char, *const c_char, *const c_char, *const c_char) -> i32;
+    let write = method!(events, 3, Write);
+    assert_eq!(write(events, null(), null(), null(), c"example".as_ptr(), null(), null()), 0);
+}
+
+#[test]
+fn networking_reports_an_offline_stack_and_only_the_preferred_port() {
+    use xnetworking::{ConnectivityHint, UNREACHABLE};
+    for net in [object(7, &xnetworking::OBJECT), object(8, &xnetworking::OBJECT)] {
+        let hint = method!(net, 15, extern "system" fn(This, *mut ConnectivityHint) -> i32);
+        let mut out = std::mem::MaybeUninit::<ConnectivityHint>::uninit();
+        assert_eq!(hint(net, out.as_mut_ptr()), 0);
+        // SAFETY: the method returned a complete hint.
+        let out = unsafe { out.assume_init() };
+        assert_eq!((out.initialized, out.level, out.cost, out.interface_type), (true, 1, 0, 0));
+        assert!(!out.roaming && !out.approaching_data_limit && !out.over_data_limit);
+        let get = method!(net, 3, extern "system" fn(This, *mut u16) -> i32);
+        let mut port = 0;
+        assert_eq!((get(net, &mut port), port), (0, 3074));
+        let start = method!(net, 4, extern "system" fn(This, *mut Block) -> i32);
+        let read = method!(net, 5, extern "system" fn(This, *mut Block, *mut u16) -> i32);
+        let request = method!(net, 8, extern "system" fn(This, *const c_char, *mut Block) -> i32);
+        let block = tasks::tests::block(null(), null_mut(), None);
+        assert_eq!(start(net, block), 0);
+        assert_eq!(read(net, block, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+        assert_eq!(request(net, null(), block), E_INVALIDARG);
+        port = 0;
+        assert_eq!((read(net, block, &mut port), port), (0, 3074));
+        assert_eq!(read(net, block, &mut port), 0x8000_000Eu32 as i32);
+        assert_eq!(request(net, null(), block), 0);
+        assert_eq!(tasks::status(block, false).0, UNREACHABLE);
+        let verify = method!(net, 14, extern "system" fn(This, *mut c_void, *const c_void) -> i32);
+        assert_eq!(verify(net, null_mut(), null()), UNREACHABLE);
+        // SAFETY: no callback or pending call remains.
+        unsafe { drop(Box::from_raw(block)) };
+    }
+}

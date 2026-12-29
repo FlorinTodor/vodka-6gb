@@ -2,7 +2,7 @@
 //! The game's own small functions for the system's services, replaced one by one ("The services" in docs/PC_SYSTEM.md).
 //!
 //! A hundred and sixty of them each asked a helper for an object of the console's and called one of its methods. Those the game needs are ours
-//! now. The helper supplies silent narration and Game UI, and declines unknown interfaces. The library for the console's online service, part of
+//! now. The helper also supplies the known offline interfaces. The library for the console's online service, part of
 //! the game, is never begun.
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -19,13 +19,43 @@ use super::{Game, game, put, saves, tasks, title, user};
 mod abi;
 mod xgameruntime {
     pub(super) use super::abi::*;
-    pub(super) use super::super::text;
+    pub(super) use super::super::{registration as token, text};
+
+    pub(super) fn put_string(text: &str, size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
+        super::super::put_text(text, size, buffer, used).0
+    }
 }
 #[path = "../../../../../crates/larp-hle/src/modules/speech.rs"]
 mod speech;
 #[path = "../../../../../crates/larp-hle/src/modules/xgameui.rs"]
 mod xgameui;
-use xgameruntime::Guid;
+#[path = "../../../../../crates/larp-hle/src/modules/xgame/objects.rs"]
+mod xgame;
+#[path = "../../../../../crates/larp-hle/src/modules/xsystem/objects.rs"]
+mod xsystem;
+#[path = "../../../../../crates/larp-hle/src/modules/xnetworking.rs"]
+mod xnetworking;
+use xgameruntime::{Guid, Interface, Object};
+
+const AREAS: &[&[Interface]] = &[speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES];
+
+// The shared method tables include the object pointer. Keep direct calls
+// and interface queries on the same title, launch path and feature list.
+extern "system" fn title_id(_: *const Object, out: *mut u32) -> i32 {
+    title::id(out).0
+}
+
+extern "system" fn launch_new_game(_: *const Object, exe: *const std::ffi::c_char, args: *const std::ffi::c_char, player: *const std::ffi::c_void) {
+    title::begin_anew(exe, args, player as usize)
+}
+
+extern "system" fn is_feature_available(_: *const Object, feature: u32) -> bool {
+    title::has(feature)
+}
+
+fn model() -> &'static str {
+    game().model
+}
 
 /// The ways these functions begin: `mov rax, rsp`, one or two registers kept, room on the stack.
 const R30: &[u8] = &[0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x30];
@@ -170,7 +200,7 @@ extern "system" fn query_service(provider: *const Guid, interface: *const Guid, 
     if !provider.is_null() && !interface.is_null() {
         // SAFETY: QueryApiImpl takes two readable GUIDs. They can be embedded in packed data.
         let pair = unsafe { (provider.read_unaligned(), interface.read_unaligned()) };
-        let mut interfaces = speech::INTERFACES.iter().chain(xgameui::INTERFACES);
+        let mut interfaces = AREAS.iter().flat_map(|area| area.iter());
         if let Some(&(_, _, object)) = interfaces.find(|(p, i, _)| (*p, *i) == pair) {
             if out.is_null() {
                 return HRESULT(xgameruntime::NOT_SUPPORTED);
@@ -206,6 +236,10 @@ pub(super) unsafe fn install(base: usize, of: Game) -> Result<(), String> {
     tracing::info!("{} services of the system are ours: {id:08X}, saves in {}, files in {}", services.len(), saves.display(), storage.display());
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod service_tests;
 
 #[cfg(test)]
 mod tests {

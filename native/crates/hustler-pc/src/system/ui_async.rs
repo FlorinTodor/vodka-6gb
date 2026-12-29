@@ -1,5 +1,5 @@
 // VODKA Continued, 2026-12-29. Share Normal's Game UI through Native task blocks.
-//! Operations used by xgameui.rs. Only the Native task queue owns the caller's block.
+//! Async operations used by shared runtime services. Only the Native task queue owns the caller's block.
 #![allow(non_snake_case)]
 
 use super::{CALLS, E_ILLEGAL_METHOD_CALL, E_INVALIDARG, HRESULT, Outcome, S_OK, State, c_void, lock, register, size};
@@ -13,15 +13,36 @@ pub(super) struct Bytes {
     data: Vec<u8>,
 }
 
-pub fn finished(block: *mut AsyncBlock, _identity: *const c_void, hr: i32) -> i32 {
+fn result_bytes(identity: usize, data: Vec<u8>) -> Outcome {
+    let len = data.len();
+    if len == 0 {
+        Outcome::nothing()
+    } else {
+        Outcome::sized(Bytes { identity, data }, len)
+    }
+}
+
+pub fn finished(block: *mut AsyncBlock, identity: *const c_void, hr: i32) -> i32 {
+    finished_with(block, identity, if hr < 0 { Err(hr) } else { Ok(Vec::new()) })
+}
+
+pub fn finished_with(block: *mut AsyncBlock, identity: *const c_void, result: Result<Vec<u8>, i32>) -> i32 {
     let call = match register(block, true) {
         Ok(call) => call,
         Err(error) => return error.0,
     };
     if call.take() {
-        call.finish(if hr < 0 { Err(HRESULT(hr)) } else { Ok(Outcome::nothing()) });
+        call.finish(result.map(|data| result_bytes(identity as usize, data)).map_err(HRESULT));
     }
     S_OK.0
+}
+
+pub fn bytes(port: u16) -> Vec<u8> {
+    port.to_ne_bytes().to_vec()
+}
+
+pub fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -> i32 {
+    XAsyncGetResult(block, identity, size_of::<T>(), out.cast(), std::ptr::null_mut())
 }
 
 pub fn pending_with(
@@ -53,10 +74,7 @@ fn spawn_with(
         }
         let result = work();
         if worker.take() {
-            worker.finish(result.map(|data| {
-                let len = data.len();
-                Outcome::sized(Bytes { identity, data }, len)
-            }).map_err(HRESULT));
+            worker.finish(result.map(|data| result_bytes(identity, data)).map_err(HRESULT));
         }
     }));
     if launched.is_err() && call.take() {

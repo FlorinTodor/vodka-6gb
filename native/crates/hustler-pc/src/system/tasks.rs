@@ -283,7 +283,7 @@ pub(super) fn begin(block: *mut Block) -> Result<Arc<Call>, HRESULT> {
     register(block, false)
 }
 
-fn register(block: *mut Block, game_ui: bool) -> Result<Arc<Call>, HRESULT> {
+fn register(block: *mut Block, shared: bool) -> Result<Arc<Call>, HRESULT> {
     // SAFETY: the caller's block, which it keeps until it has an answer.
     let Some(given) = (unsafe { block.as_ref() }) else { return Err(E_INVALIDARG) };
     let call = Arc::new(Call {
@@ -295,14 +295,14 @@ fn register(block: *mut Block, game_ui: bool) -> Result<Arc<Call>, HRESULT> {
     let mut calls = lock(&CALLS);
     if let Some(before) = calls.get(&call.block) {
         // A fresh block can occupy the address of an abandoned Native result.
-        // Keep pending calls and unread UI text through short-buffer retries.
+        // Keep pending calls and unread service bytes through short-buffer retries.
         let abandoned = match &*lock(&before.state) {
             State::Over(Some(value)) => !value.is::<xasync::Bytes>(),
             State::Over(None) => true,
             _ => false,
         };
         if !abandoned {
-            return Err(if game_ui { E_INVALIDARG } else { E_ILLEGAL_METHOD_CALL });
+            return Err(if shared { E_INVALIDARG } else { E_ILLEGAL_METHOD_CALL });
         }
     }
     given.size.store(0, Release);

@@ -32,12 +32,14 @@ use super::{storage, xuser};
 use crate::runtime;
 
 mod layout;
+mod legacy;
 mod order;
 #[cfg(test)]
 mod async_tests;
 #[cfg(test)]
 mod read_tests;
 use layout::{BLOB_COUNT, MANIFEST, QUOTA, container_dir, file_name, legacy_name, linked, manifest, version_number};
+use legacy::{legacy_dir, quarantine_legacy};
 
 pub const PROVIDER: Guid = Guid::new(
     0x704c_3f58,
@@ -329,44 +331,15 @@ fn summaries(root: &Path) -> Vec<Summary> {
 /// Convert an old save only if every blob and its optional display name are
 /// readable. An existing committed save is not proof that these are its files.
 fn migrate(root: &Path, name: &str, old: &Path) -> std::io::Result<Option<PathBuf>> {
-    use std::fs;
-    use std::io::{Error, ErrorKind};
-
     let dir = container_dir(root, name);
-    if dir.try_exists()? && (linked(&fs::symlink_metadata(&dir)?) || current(&dir)?.is_some()) {
+    if dir.try_exists()? && (linked(&std::fs::symlink_metadata(&dir)?) || current(&dir)?.is_some()) {
         return Ok(None);
     }
-    let legacy = layout::legacy_contents(old)?;
-    if legacy.blobs.is_empty() {
-        return Ok(None); // Leftover files like save.bak must not recreate a deleted slot.
-    }
-    let display = legacy.display;
-    let display_path = old.join(".display");
-    let mut blobs = Vec::with_capacity(legacy.blobs.len());
-    for (blob, path, size) in legacy.blobs {
-        let data = fs::read(&path)?;
-        if data.len() as u64 != size {
-            return Err(Error::new(ErrorKind::InvalidData, "legacy blob changed while reading"));
-        }
-        blobs.push((blob, path, data));
-    }
-    let sources: Vec<_> = blobs.iter().map(|(n, _, data)| (n.as_str(), Source::Data(data))).collect();
-    commit(&dir, 1, name, display.as_deref().unwrap_or(""), &sources)?;
-
-    // Never recursively remove a legacy folder. Leave unrelated files and any
-    // input that changed while writing the new version in the original place.
-    for (_, path, data) in blobs {
-        if fs::read(&path).is_ok_and(|bytes| bytes == data) {
-            let _ = fs::remove_file(path);
-        }
-    }
-    if let Some(display) = display
-        && fs::read_to_string(&display_path).is_ok_and(|s| s == display)
-    {
-        let _ = fs::remove_file(display_path);
-    }
-    let _ = fs::remove_dir(old);
-    Ok(Some(dir))
+    let migrated = legacy::migrate_files(old, |shown, blobs| {
+        let sources: Vec<_> = blobs.iter().map(|(n, _, data)| (n.as_str(), Source::Data(data))).collect();
+        commit(&dir, 1, name, shown, &sources)
+    })?;
+    Ok(migrated.then_some(dir))
 }
 
 fn used_bytes(root: &Path) -> u64 {
@@ -982,68 +955,6 @@ mod legacy_tests {
         assert_eq!(fs::read(&target).unwrap(), b"kept");
         assert!(copy_flushed(&source, &target).is_err());
     }
-}
-
-/// Do not construct root.join(file_name(name)): a valid new name may exceed
-/// the old filesystem component limit, and a case-insensitive lookup could
-/// consume a different slot. Only a missing provider or no exact match is absent.
-fn legacy_dir(root: &Path, name: &str) -> std::io::Result<Option<PathBuf>> {
-    use std::io::{Error, ErrorKind};
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut matched = None;
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_str().and_then(legacy_name).as_deref() != Some(name) {
-            continue;
-        }
-        let meta = entry.metadata()?;
-        if linked(&meta) || !meta.is_dir() || matched.is_some() {
-            return Err(Error::new(ErrorKind::InvalidData, "invalid or ambiguous legacy save folder"));
-        }
-        matched = Some(entry.path());
-    }
-    Ok(matched)
-}
-
-/// A conflicting old slot or a blob left after incomplete cleanup must not
-/// become the live save again when the versioned slot is deleted. Keep the
-/// whole old folder recoverable under a name ignored by both save scanners.
-/// This happens first: a failed rename cannot lose the committed version.
-fn quarantine_legacy(root: &Path, name: &str, dir: &Path) -> std::io::Result<()> {
-    use std::fs;
-    use std::io::ErrorKind;
-
-    let Some(old) = legacy_dir(root, name)? else {
-        return Ok(());
-    };
-    let mut has_blob = false;
-    for child in fs::read_dir(&old)? {
-        if child?.file_name().to_str().and_then(legacy_name).is_some() {
-            has_blob = true;
-            break;
-        }
-    }
-    if !has_blob {
-        return Ok(()); // Leave a folder with only unrelated files in place.
-    }
-    let mut backup = dir.with_extension("legacy");
-    let mut suffix = 0_u64;
-    loop {
-        match fs::symlink_metadata(&backup) {
-            Err(e) if e.kind() == ErrorKind::NotFound => break,
-            Err(e) => return Err(e),
-            Ok(_) => {
-                suffix += 1;
-                backup = dir.with_extension(format!("legacy.{suffix}"));
-            }
-        }
-    }
-    fs::rename(&old, &backup)?;
-    Ok(())
 }
 
 /// Deletes a container: renamed away (one step), then removed.

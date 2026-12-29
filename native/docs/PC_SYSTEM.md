@@ -344,9 +344,14 @@ would want one. **Their number must stay 0009000000000001: the saves are filed u
         blobs      how many parts
         0, 1, …    the parts, by name
 
-- A change is written into `v<n+1>.new`, flushed, and renamed: a version is there whole or not at all. What the change leaves alone is linked.
-- Reading takes the newest version that is whole and removes nothing. If there are versions and none is whole, that is an error, not an empty slot. The
-  next save into it puts them out of the way (`v<n>.broken`; nobody deletes them, and no version of the game looks at them) and begins anew.
+- On opening or listing saves, both runtimes convert older slots with one file per part. They check all parts and the optional display name,
+  write a complete first version, then remove only the original files that still match. Native retries conversion on direct reads,
+  part listings and partial updates. If conversion fails, the old files stay in place and the update fails.
+- A change is written into `v<n+1>.new`, flushed, and renamed as a whole. What the change leaves alone is linked.
+- Reading takes the newest whole version. If all versions are broken, Native preserves them as `v<n>.broken` on the next save and starts fresh
+  unless an older slot with the same name also exists. In that case it leaves both layouts alone and refuses the write.
+- A whole version takes precedence over any older layout. Deleting the slot first moves conflicting old parts to a recoverable `.legacy`
+  folder, adding a number if needed. If the move fails, the committed save stays in place.
 - Once the new version is in its place and has been looked at, the ones before it go, but for two: the last one, and the one there was when the game
   started. If a whole evening's saves turn out to be of no use, those of the evening before are still there.
 - **What somebody else has open** just then is waited for, up to five seconds for one thing the game asks (`system/patience.rs`): a virus scanner or a

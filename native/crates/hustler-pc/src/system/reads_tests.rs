@@ -99,6 +99,51 @@ fn a_read_that_fails_ends_too() {
     assert!(out.iter().all(|&byte| byte == 0));
 }
 
+#[test]
+fn cancellation_leaves_running_reads_and_other_streams_alone() {
+    // No worker threads. Take one read by hand so the rest are still queued at close.
+    let reads = Reads::new(None);
+    let from = [7u8; 8];
+    let mut out = [[0xCCu8; 8]; 6];
+    let [running, before, cancel, after, other_lane, unsent] = out.each_mut().map(|part| {
+        read_from(Source::Memory(from.as_ptr() as usize), from.len(), Packing::None, part)
+    });
+    let ours = Arc::new(Left::default());
+    let other = Arc::new(Left::default());
+    let queue = |lane, read, left: &Arc<Left>| {
+        left.add(1);
+        reads.start(lane, vec![Underway::new(read, left.clone())]);
+    };
+    queue(URGENT, running, &ours);
+    let first = lock(&reads.lanes).next().unwrap();
+    queue(URGENT, before, &other);
+    queue(URGENT, cancel, &ours);
+    queue(URGENT, after, &other);
+    queue(SOON, other_lane, &other);
+    let mut dropped = vec![Underway::new(unsent, ours.clone())];
+    reads.cancel(URGENT, &ours, &mut dropped);
+    assert_eq!(dropped.iter().map(|r| r.read.to).collect::<Vec<_>>(), [unsent.to, cancel.to]);
+    assert!(!ours.none());
+    assert!(!lock(&reads.places).any_in(cancel.to, 8));
+    assert!(lock(&reads.places).any_in(running.to, 8));
+    let mut room = Room::default();
+    reads.finish(first, &mut room);
+    assert!(ours.none());
+    assert!(!other.none());
+    let mut order = Vec::new();
+    loop {
+        let Some(next) = lock(&reads.lanes).next() else { break };
+        order.push(next.read.to);
+        reads.finish(next, &mut room);
+    }
+    assert!(other.none());
+    assert!(!lock(&reads.places).any_in(0, usize::MAX));
+    assert_eq!(order.len(), 3);
+    order.retain(|&at| at != other_lane.to);
+    assert_eq!(order, [before.to, after.to]);
+    assert_eq!(out, [from, from, [0xCC; 8], from, from, [0xCC; 8]]);
+}
+
 /// What cannot be read for a moment is read a moment later.
 #[test]
 fn a_file_that_is_out_of_reach_for_a_moment_is_read_all_the_same() {

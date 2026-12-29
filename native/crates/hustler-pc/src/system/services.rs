@@ -13,7 +13,8 @@ use windows::core::HRESULT;
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
 use super::tasks::{lock, xasync};
-use super::{Game, files, game, game as storage_title, put, saves, tasks, title, user};
+use super::{Game, files, game, game as service_title, put, saves, tasks, title, user};
+use title::language as package_language;
 
 #[path = "../../../../../crates/larp-hle/src/modules/xgame_abi.rs"]
 mod abi;
@@ -39,12 +40,18 @@ mod xnetworking;
 pub(super) mod xuser;
 #[path = "../../../../../crates/larp-hle/src/modules/storage.rs"]
 pub(super) mod storage;
+#[path = "../../../../../crates/larp-hle/src/modules/xpackage.rs"]
+pub(super) mod xpackage;
 use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
-    storage::INTERFACES,
+    storage::INTERFACES, xpackage::INTERFACES,
 ];
+
+fn package_folder() -> Option<std::path::PathBuf> {
+    Some(game().folder.clone())
+}
 
 // The shared method tables include the object pointer. Keep direct calls
 // and interface queries on the same title, launch path and feature list.

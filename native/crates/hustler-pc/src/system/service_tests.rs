@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 15] = [
+const PAIRS: [(u128, u128); 16] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -18,6 +18,7 @@ const PAIRS: [(u128, u128); 15] = [
     (0x7d824997_10dc_45ab_86b7_2737767c0bf1, 0x0cc6a956_e7e1_4fdf_9341_9d5da649ebc8),
     (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0xd29411df_0794_4553_8b27_95fc02d0f75d),
     (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0x41a4e10c_5a7e_41d9_8c37_37bde62a07d6),
+    (0xaf406016_e850_4aa8_a88d_2f3dcb9dac7e, 0x0b9d556e_ab70_43f4_baa0_9999ac4cb040),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -295,4 +296,104 @@ fn the_room_is_what_the_folder_leaves() {
     std::fs::write(file, [0; 1001]).unwrap();
     assert_eq!(title::room(&mut now), S_OK);
     assert_eq!((now.used, now.total_free, now.available_free), (1001, 0, 0));
+}
+
+#[test]
+fn the_installed_package_reports_one_byte_count_and_monitor() {
+    use xpackage::Progress;
+    let package = object(15, &xpackage::OBJECT);
+    let identify = method!(package, 3, extern "system" fn(This, usize, *mut u8) -> i32);
+    let packaged = method!(package, 4, extern "system" fn(This) -> bool);
+    let monitor = method!(package, 5, extern "system" fn(This, *const c_char, u32, *const c_void, u32, PackageHandle, *mut PackageHandle) -> i32);
+    let progress = method!(package, 7, extern "system" fn(This, PackageHandle, *mut Progress));
+    let register = method!(package, 9, extern "system" fn(This, PackageHandle, *mut c_void, *const c_void, *mut u64) -> i32);
+    assert!(packaged(package) && title::is_package());
+    let mut name = [0xFF; 9];
+    assert_eq!(identify(package, 8, name.as_mut_ptr()), E_NOT_SUFFICIENT_BUFFER);
+    assert_eq!(identify(package, 9, name.as_mut_ptr()), 0);
+    assert_eq!(&name, b"1234ABCD\0");
+    let id = name.as_ptr().cast();
+    let mut watch = null();
+    assert_eq!(monitor(package, null(), 0, null(), 0, null(), &mut watch), xpackage::NO_PACKAGE);
+    assert_eq!(monitor(package, id, 0, null(), 0, null(), &mut watch), 0);
+    let mut direct = 0;
+    assert_eq!(title::watch_package(id, 0, null(), 0, 0, &mut direct), S_OK);
+    assert_ne!(direct, 0);
+    assert_eq!(watch as usize, direct);
+    let (mut a, mut b) = (0, 0);
+    assert_eq!(register(package, watch, null_mut(), null(), &mut a), 0);
+    assert_eq!(title::when_progress(direct, 0, 0, &mut b), S_OK);
+    assert_ne!(a, b);
+
+    let folder = &game().folder;
+    std::fs::create_dir_all(folder.join("chunks")).unwrap();
+    std::fs::create_dir_all(folder.join("empty")).unwrap();
+    assert_eq!(storage::used_bytes(&folder.join("empty")), 0);
+    std::fs::write(folder.join("title"), [0; 301]).unwrap();
+    std::fs::write(folder.join("chunks/data"), [0; 42]).unwrap();
+    let mut seen = Progress { total_bytes: 0, installed_bytes: 0, launch_bytes: 0, launchable: false, completed: false };
+    let mut again = seen;
+    title::progress(direct, &mut seen);
+    assert_eq!(seen, Progress { total_bytes: 343, installed_bytes: 343, launch_bytes: 343, launchable: true, completed: true });
+    std::fs::write(folder.join("title"), [0; 9]).unwrap();
+    progress(package, watch, &mut again);
+    assert_eq!(again, seen);
+    let close = method!(package, 6, extern "system" fn(This, PackageHandle));
+    close(package, watch);
+}
+
+type PackageHandle = *const c_void;
+
+#[test]
+fn installed_chunks_skip_downloads_and_other_packages_cannot_mount() {
+    let package = object(15, &xpackage::OBJECT);
+    let ready = method!(package, 12, extern "system" fn(This, *const c_char, u32, *const c_void, *mut u32) -> i32);
+    let start = method!(package, 16, extern "system" fn(This, *const c_char, u32, *const c_void, u32, bool, *mut Block) -> i32);
+    let result = method!(package, 17, extern "system" fn(This, *mut Block, *mut PackageHandle) -> i32);
+    let estimate = method!(package, 18, extern "system" fn(This, *const c_char, u32, *const c_void, *mut u64, *mut bool) -> i32);
+    let remove = method!(package, 19, extern "system" fn(This, *const c_char, u32, *const c_void) -> i32);
+    let mount = method!(package, 37, extern "system" fn(This, *const c_char, *mut Block) -> i32);
+    let mounted = method!(package, 38, extern "system" fn(This, *mut Block, *mut PackageHandle) -> i32);
+    let id = c"1234ABCD".as_ptr();
+    let other = c"other".as_ptr();
+    let (mut bytes, mut confirm, mut state) = (1, true, 9);
+    assert_eq!(estimate(package, id, 0, null(), &mut bytes, &mut confirm), 0);
+    assert_eq!((bytes, confirm), (0, false));
+    assert_eq!(remove(package, id, 0, null()), 0);
+    assert_eq!(ready(package, other, 0, null(), &mut state), xpackage::NO_PACKAGE);
+    assert_eq!(state, 9);
+    assert_eq!((ready(package, id, 0, null(), &mut state), state), (0, 0));
+
+    let block = tasks::tests::block(null(), null_mut(), None);
+    let mut watch = null();
+    assert_eq!(start(package, id, 0, null(), 0, true, block), 0);
+    assert_eq!(mounted(package, block, &mut watch), E_INVALIDARG);
+    assert_eq!(result(package, block, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+    assert_eq!(result(package, block, &mut watch), 0);
+    let mut direct = 0;
+    assert_eq!(title::watch_package(id, 0, null(), 0, 0, &mut direct), S_OK);
+    assert_eq!(watch as usize, direct);
+    assert_eq!(start(package, other, 0, null(), 0, false, block), 0);
+    assert_eq!(result(package, block, &mut watch), xpackage::NO_PACKAGE);
+    assert_eq!(mount(package, other, block), 0);
+    assert_eq!(mounted(package, block, &mut watch), xpackage::NO_PACKAGE);
+    // SAFETY: the calls have all finished and no callback is registered.
+    unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn package_language_uses_the_same_override_as_the_game() {
+    let package = object(15, &xpackage::OBJECT);
+    let locale = method!(package, 11, extern "system" fn(This, usize, *mut c_char) -> i32);
+    let mut wide = [0; 85];
+    let count = title::language(wide.as_mut_ptr(), 85);
+    let expected = if count > 1 { String::from_utf16_lossy(&wide[..count as usize - 1]) } else { "en-US".to_owned() };
+    if std::env::var("LARP_GAME_LANGUAGE").as_deref() == Ok("pt_BR") {
+        assert_eq!(expected, "pt-BR");
+    }
+    let mut text = [0xFFu8; 256];
+    assert_eq!(locale(package, expected.len(), text.as_mut_ptr().cast()), E_NOT_SUFFICIENT_BUFFER);
+    assert_eq!(text[0], 0xFF);
+    assert_eq!(locale(package, expected.len() + 1, text.as_mut_ptr().cast()), 0);
+    assert_eq!(CStr::from_bytes_until_nul(&text).unwrap().to_bytes(), expected.as_bytes());
 }

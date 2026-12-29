@@ -27,7 +27,6 @@ mod spatial_core;
 mod spatial_host;
 pub mod speech;
 pub mod storage;
-use crate::runtime::title as storage_title;
 pub mod waits;
 pub mod xasync;
 pub mod xg;
@@ -43,6 +42,13 @@ pub mod xsystem;
 pub mod xuser;
 
 use crate::HleModule;
+use crate::runtime::{self, title as service_title};
+use kernel::GetUserDefaultLocaleName as package_language;
+
+fn package_folder() -> Option<std::path::PathBuf> {
+    let exe = runtime::main_image().and_then(runtime::image_path)?;
+    Some(exe.parent()?.to_owned())
+}
 
 pub(crate) fn all() -> Vec<HleModule> {
     vec![

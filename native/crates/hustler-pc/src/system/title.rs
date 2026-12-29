@@ -5,7 +5,7 @@
 use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::HRESULT;
 
 use super::imports::Ours;
@@ -209,57 +209,35 @@ pub(super) extern "system" fn network(out: *mut Network) -> HRESULT {
 
 // ---- What comes with the game ------------------------------------------------------------------------------------------------------------
 
-const NO_SUCH_PACKAGE: HRESULT = HRESULT(0x8924_5208_u32 as i32);
-
-/// The game as a package has the game's number for a name, and is there whole.
-fn package_name() -> String {
-    format!("{:08X}", game().id)
-}
+use super::services::xpackage::{self, Progress};
 
 pub(super) extern "system" fn package(size: usize, buffer: *mut u8) -> HRESULT {
-    put_text(&package_name(), size, buffer, std::ptr::null_mut())
+    HRESULT(xpackage::current_identifier(&xpackage::OBJECT, size, buffer))
 }
 pub(super) extern "system" fn is_package() -> bool {
-    true
+    xpackage::is_packaged(&xpackage::OBJECT)
 }
-fn of_ours(name: *const c_char) -> HRESULT {
-    if text(name).is_some_and(|name| name == package_name()) { S_OK } else { NO_SUCH_PACKAGE }
-}
-
 pub(super) extern "system" fn watch_package(
     name: *const c_char,
-    _parts: u32,
-    _part: *const c_void,
-    _every: u32,
-    _queue: usize,
+    parts: u32,
+    part: *const c_void,
+    every: u32,
+    queue: usize,
     out: *mut usize,
 ) -> HRESULT {
-    if of_ours(name).is_ok() { put(out, HANDLE) } else { NO_SUCH_PACKAGE }
+    HRESULT(xpackage::create_monitor(&xpackage::OBJECT, name, parts, part, every, queue as *const _, out.cast()))
 }
-/// Nothing is ever on its way: nobody is told of any progress.
-pub(super) extern "system" fn when_progress(_watch: usize, _context: usize, _tell: usize, out: *mut u64) -> HRESULT {
-    put(out, registration())
+pub(super) extern "system" fn when_progress(watch: usize, context: usize, tell: usize, out: *mut u64) -> HRESULT {
+    HRESULT(xpackage::register_progress(&xpackage::OBJECT, watch as *const _, context as *mut _, tell as *const _, out))
 }
-
-#[repr(C)]
-#[derive(Debug, PartialEq)]
-pub(super) struct Progress {
-    all: u64,
-    here: u64,
-    to_begin: u64,
-    can_begin: bool,
-    complete: bool,
+pub(super) extern "system" fn progress(watch: usize, out: *mut Progress) {
+    xpackage::progress(&xpackage::OBJECT, watch as *const _, out)
 }
-pub(super) extern "system" fn progress(_watch: usize, out: *mut Progress) {
-    let _ = put(out, Progress { all: 1, here: 1, to_begin: 1, can_begin: true, complete: true });
+pub(super) extern "system" fn parts_there(name: *const c_char, parts: u32, part: *const c_void, out: *mut u32) -> HRESULT {
+    HRESULT(xpackage::find_availability(&xpackage::OBJECT, name, parts, part, out))
 }
-/// Whether parts of a package are there: 0, they are.
-pub(super) extern "system" fn parts_there(name: *const c_char, _parts: u32, _part: *const c_void, out: *mut u32) -> HRESULT {
-    if of_ours(name).is_ok() { put(out, 0) } else { NO_SUCH_PACKAGE }
-}
-/// Other packages: none.
-pub(super) extern "system" fn each_package(_kind: u32, _scope: u32, _context: usize, _tell: usize) -> HRESULT {
-    S_OK
+pub(super) extern "system" fn each_package(kind: u32, scope: u32, context: usize, tell: usize) -> HRESULT {
+    HRESULT(xpackage::enumerate(&xpackage::OBJECT, kind, scope, context as *mut _, tell as *const _))
 }
 
 // ---- The store ---------------------------------------------------------------------------------------------------------------------------
@@ -297,6 +275,7 @@ mod tests {
     use super::super::tasks::tests::block;
     use super::*;
     use std::ffi::CStr;
+    use windows::Win32::Foundation::S_OK;
 
     #[test]
     fn the_game_hears_what_it_is_and_where() {
@@ -321,12 +300,9 @@ mod tests {
         let ours = c"1234ABCD".as_ptr();
         let (mut handle, mut state) = (0, 9);
         assert_eq!(watch_package(ours, 0, std::ptr::null(), 100, 0, &mut handle), S_OK);
-        assert_eq!(watch_package(c"other".as_ptr(), 0, std::ptr::null(), 100, 0, &mut handle), NO_SUCH_PACKAGE);
+        assert_eq!(watch_package(c"other".as_ptr(), 0, std::ptr::null(), 100, 0, &mut handle), HRESULT(xpackage::NO_PACKAGE));
         assert_eq!((parts_there(ours, 0, std::ptr::null(), &mut state), state), (S_OK, 0));
         assert_eq!((size_of::<Progress>(), size_of::<Network>(), size_of::<Room>()), (32, 16, 32));
-        let mut now = Progress { all: 0, here: 0, to_begin: 0, can_begin: false, complete: false };
-        progress(handle, &mut now);
-        assert!(now.complete && now.here == now.all);
         let mut net = Network { reach: 9, cost: 9, kind: 9, known: false, limits: [true; 3] };
         assert_eq!(network(&mut net), S_OK);
         assert_eq!(net, Network { reach: 1, cost: 0, kind: 0, known: true, limits: [false; 3] });

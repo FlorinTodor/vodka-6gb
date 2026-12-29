@@ -381,9 +381,12 @@ input without an account association. Looking up its owner reports no such user.
 
 ### The game and its machine
 
-`system/title.rs`. The game's number; the names of the machine (the game picks its settings by them); the screen's high range; the folder for other
-files, a real path; no network; the game as a package that is there whole; the add-ons the player says they own (`LARP_OWNED`), and no
-others.
+The title service reports the game ID, machine model, display range, persistent storage drive and offline network state.
+Only the add-ons the player selects through `LARP_OWNED` are owned.
+
+The installation monitor counts bytes under the game folder once. The total, installed and launch sizes match. All game chunks
+are ready. Installation requests return the same monitor without a download. Uninstall requests leave files intact.
+There are no additional packages to mount. Package locale queries use the same language override as the game.
 
 ## Memory
 

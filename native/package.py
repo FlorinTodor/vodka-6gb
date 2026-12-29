@@ -86,6 +86,7 @@ def source_revision():
                      "crates/larp-hle/src/modules/xnetworking.rs",
                      "crates/larp-hle/src/modules/xuser.rs",
                      "crates/larp-hle/src/modules/storage.rs",
+                     "crates/larp-hle/src/modules/xpackage.rs",
                      "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
                      "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
                      "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",

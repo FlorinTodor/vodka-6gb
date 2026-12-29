@@ -359,6 +359,14 @@ input without an account association. Looking up its owner reports no such user.
 
 ### Saves
 
+Both XGameSave interface IDs use the same store as the direct Native calls. The shared method table
+lives in `xgamesave/objects.rs`. The adapters in `system/save_service.rs` use Native's slot handles,
+save order, version checks and recovery paths. An update can delete a single part. The last change to a
+part wins, and a submitted snapshot stays unchanged if the title edits the update again.
+
+A part's byte count must fit in 32 bits. Enumeration checks the whole selection before delivering the
+first match. An asynchronous read keeps its result when the caller needs to retry with a larger buffer.
+
 `system/saves.rs`. The files are those the saves always had, so either way of starting reads the other's:
 
     <data>/7952987A/saves/0009000000000001/<configuration>/<slot>~<hash of its name>/v<n>/

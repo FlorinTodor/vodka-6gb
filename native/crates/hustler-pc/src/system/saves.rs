@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Serve both game save interfaces through the Native slot store.
 // VODKA Continued, 2026-12-29. Admit direct operations before accessing saves.
 //! The game's saves on disk ("Saves" in docs/PC_SYSTEM.md): slots of named parts, each change a new folder that is there whole or not at all.
 //!
@@ -17,7 +18,7 @@ use windows::core::{HRESULT, HSTRING};
 
 use larp_core::patience::{Patience, of_windows};
 
-use super::tasks::{self, Block, Outcome, answer_with, lock, outcome};
+use super::tasks::{self, Block, Outcome, answer_with, lock, result_in};
 use super::{game, put, text, user};
 
 #[allow(dead_code)]
@@ -301,8 +302,17 @@ fn slots(root: &Path, patience: &Patience, known: &Mutex<BTreeSet<PathBuf>>) -> 
 
 /// (A look at a slot reads its names, and only asks how large its parts are.)
 fn readable(saved: Option<Saved>) -> Io<Option<Saved>> {
-    let parts = saved.iter().flat_map(|saved| (0..saved.parts.len()).map(|n| saved.folder.join(n.to_string())));
-    parts.map(|part| std::fs::read(part).map(drop)).collect::<Io<()>>()?;
+    if let Some(slot) = &saved {
+        for (n, (_, size)) in slot.parts.iter().enumerate() {
+            if part_size(*size).is_err() {
+                return Err(Error::new(ErrorKind::InvalidData, "part too large"));
+            }
+            let mut part = std::fs::File::open(slot.folder.join(n.to_string()))?.take(size + 1);
+            if std::io::copy(&mut part, &mut std::io::sink())? != *size {
+                return Err(Error::new(ErrorKind::InvalidData, "a part changed while it was read"));
+            }
+        }
+    }
     Ok(saved)
 }
 
@@ -489,6 +499,12 @@ fn remove(root: &Path, name: &str) -> Result<(), HRESULT> {
     }
 }
 
+// As in Normal's XGameSave read checks from borxR, reject an unrepresentable
+// part before allocating a buffer or returning any matches to the caller.
+fn part_size(bytes: u64) -> Result<u32, HRESULT> {
+    u32::try_from(bytes).map_err(|_| NO_ACCESS)
+}
+
 /// Parts of a slot with what they hold: those asked for, in that order, or all.
 fn read(root: &Path, name: &str, wanted: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let (slot, patience) = (slot_folder(root, name), Patience::of(PATIENCE));
@@ -507,9 +523,13 @@ fn read(root: &Path, name: &str, wanted: Option<Vec<String>>) -> Result<Vec<(Str
             names.iter().map(place).collect::<Option<_>>().ok_or(NO_SUCH_PART)?
         }
     };
+    for &n in &wanted {
+        part_size(saved.parts[n].1)?;
+    }
     let read = |n: usize| {
         let (part, size) = &saved.parts[n];
-        let mut bytes = Vec::with_capacity(*size as usize + 1);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(*size as usize + 1).map_err(Error::other)?;
         std::fs::File::open(saved.folder.join(n.to_string()))?.take(size + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != *size {
             return Err(Error::new(ErrorKind::InvalidData, "a part changed while it was read"));
@@ -557,6 +577,7 @@ pub(super) struct PartInfo {
 struct PartRead {
     name: usize,
     bytes: u32,
+    padding: u32,
     data: usize,
 }
 
@@ -617,14 +638,15 @@ pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_c
         }
         let (slots, bytes) = usage(&root, &patience);
         tracing::info!("saves: {slots} slots, {bytes} bytes, in {}", root.display());
-        Ok(Outcome::of(give(Store { root })))
+        Ok(Outcome::sized(Store { root }, size_of::<usize>()))
     };
     answer_with(block, open)
 }
 
-/// What came out of a call that gives a handle.
+/// Allocate the caller's handle only when it has space to receive it.
 pub(super) extern "system" fn opened(block: *mut Block, out: *mut usize) -> HRESULT {
-    outcome(block).map_or_else(|e| e, |store: usize| put(out, store))
+    let capacity = if out.is_null() { 0 } else { size_of::<usize>() };
+    result_in::<Store>(block, capacity).map_or_else(|e| e, |store| put(out, give(store)))
 }
 
 pub(super) extern "system" fn close_store(store: *mut Store) {
@@ -649,7 +671,8 @@ pub(super) extern "system" fn room_async(store: *const Store, block: *mut Block)
     })
 }
 pub(super) extern "system" fn room(block: *mut Block, out: *mut i64) -> HRESULT {
-    outcome(block).map_or_else(|e| e, |bytes: i64| put(out, bytes))
+    let capacity = if out.is_null() { 0 } else { size_of::<i64>() };
+    result_in::<i64>(block, capacity).map_or_else(|e| e, |bytes| put(out, bytes))
 }
 
 pub(super) extern "system" fn remove_async(store: *const Store, name: *const c_char, block: *mut Block) -> HRESULT {
@@ -665,7 +688,11 @@ pub(super) extern "system" fn remove_async(store: *const Store, name: *const c_c
 }
 /// The answer of work that has no more to say.
 pub(super) extern "system" fn plain_answer(block: *mut Block) -> HRESULT {
-    tasks::status(block, false)
+    // Delete and submit have no payload. A different operation can still have
+    // a provider handle, quota or read waiting for its own result method.
+    let mut bytes = 0;
+    let hr = tasks::size(block, &mut bytes);
+    if hr.is_ok() && bytes != 0 { E_INVALIDARG } else { hr }
 }
 
 fn tell_of(root: &Path, which: Option<&str>, context: *mut c_void, tell: OfSlot) -> HRESULT {
@@ -719,6 +746,9 @@ pub(super) extern "system" fn each_slot(store: *const Store, context: *mut c_voi
 }
 
 pub(super) extern "system" fn slot(store: *const Store, name: *const c_char, out: *mut usize) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
     // SAFETY: the game's handle.
     let slot = unsafe { held(store) }.and_then(|store| Ok(Slot { root: store.root.clone(), name: slot_name(name)? }));
     slot.map_or_else(|e| e, |slot| put(out, give(slot)))
@@ -741,8 +771,16 @@ pub(super) extern "system" fn each_part(slot: *const Slot, begins: *const c_char
             return S_OK;
         }
     };
-    for (name, bytes) in parts.iter().filter(|(name, _)| name.starts_with(&begins)) {
-        let Ok(bytes) = u32::try_from(*bytes) else { return NO_ACCESS };
+    report_parts(&parts, &begins, context, tell)
+}
+
+fn report_parts(parts: &[(String, u64)], begins: &str, context: *mut c_void, tell: OfPart) -> HRESULT {
+    let matches = parts.iter().filter(|(name, _)| name.starts_with(begins));
+    if matches.clone().any(|(_, bytes)| part_size(*bytes).is_err()) {
+        return NO_ACCESS;
+    }
+    for (name, bytes) in matches {
+        let bytes = *bytes as u32;
         let name = c_string(name);
         if !tell(&PartInfo { name: name.as_ptr(), bytes }, context) {
             break;
@@ -786,7 +824,7 @@ unsafe fn lay_out(parts: &Parts, out: *mut u8, size: usize) -> Result<u32, HRESU
             name_at.copy_from_nonoverlapping(name.as_ptr(), name.len());
             name_at.add(name.len()).write(0);
             data_at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-            let record = PartRead { name: name_at as usize, bytes: bytes.len() as u32, data: data_at as usize };
+            let record = PartRead { name: name_at as usize, bytes: bytes.len() as u32, padding: 0, data: data_at as usize };
             out.cast::<PartRead>().add(n).write_unaligned(record);
         }
         at += name.len() + 1 + bytes.len();
@@ -804,10 +842,15 @@ unsafe fn read_now(slot: *const Slot, names: *const *const c_char, count: u32) -
 }
 
 pub(super) extern "system" fn read_parts(slot: *const Slot, names: *const *const c_char, count: *mut u32, size: usize, out: *mut u8) -> HRESULT {
+    if count.is_null() {
+        return E_INVALIDARG;
+    }
     // SAFETY: the caller's count (how many are asked for, then how many there are), names and room.
     let laid = unsafe {
-        let asked = count.as_ref().copied().unwrap_or(0);
-        read_now(slot, names, asked).and_then(|parts| lay_out(&parts, out, size))
+        let asked = count.read();
+        read_now(slot, names, asked).and_then(|parts| {
+            if out.is_null() { Err(NO_ROOM_GIVEN) } else { lay_out(&parts, out, size) }
+        })
     };
     laid.map_or_else(|e| e, |parts| put(count, parts))
 }
@@ -822,21 +865,24 @@ pub(super) extern "system" fn read_async(slot: *const Slot, names: *const *const
 }
 
 pub(super) extern "system" fn parts_read(block: *mut Block, size: usize, out: *mut u8, count: *mut u32) -> HRESULT {
-    let mut needed = 0;
-    let answer = tasks::size(block, &mut needed);
-    if answer.is_err() {
-        return answer;
+    if count.is_null() {
+        return E_INVALIDARG;
     }
-    // (Too little room leaves them there for the next try.)
-    if size < needed || (out.is_null() && needed > 0) {
-        return NO_ROOM_GIVEN;
-    }
-    // SAFETY: the caller's room.
-    let laid = outcome::<Parts>(block).and_then(|parts| unsafe { lay_out(&parts, out, size) });
+    let capacity = if out.is_null() { 0 } else { size };
+    let parts = match result_in::<Parts>(block, capacity) {
+        Ok(parts) => parts,
+        Err(hr) if hr.0 == tasks::xasync::E_NOT_SUFFICIENT_BUFFER => return NO_ROOM_GIVEN,
+        Err(hr) => return hr,
+    };
+    // SAFETY: the caller's room was checked against this result before consumption.
+    let laid = unsafe { lay_out(&parts, out, size) };
     laid.map_or_else(|e| e, |parts| put(count, parts))
 }
 
 pub(super) extern "system" fn update(slot: *const Slot, shown: *const c_char, out: *mut usize) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
     // SAFETY: the game's handle.
     let Ok(slot) = (unsafe { held(slot) }) else { return E_INVALIDARG };
     let update = Update { root: slot.root.clone(), name: slot.name.clone(), shown: text(shown), changes: Vec::new() };
@@ -858,12 +904,22 @@ pub(super) extern "system" fn write_part(update: *mut Arc<Update>, name: *const 
     S_OK
 }
 
+pub(super) fn delete_part(update: *mut Arc<Update>, name: *const c_char) -> HRESULT {
+    // SAFETY: as in write_part, one caller owns the handle. Submitted snapshots stay immutable.
+    let (Some(update), Some(name)) = (unsafe { update.as_mut() }, text(name)) else { return E_INVALIDARG };
+    if name.is_empty() {
+        return E_INVALIDARG;
+    }
+    Arc::make_mut(update).changes.push((name, None));
+    S_OK
+}
+
 /// The update goes to disk behind the game's back, in the order it was handed in; from then on nothing can call it off.
 pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mut Block) -> HRESULT {
     // SAFETY: the game's handle; the update itself is shared, not copied.
     let update = match unsafe { held(update) } {
         Ok(update) => update.clone(),
-        Err(e) => return e,
+        Err(e) => return answer_with(block, || Err(e)),
     };
     let call = match tasks::begin(block) {
         Ok(call) => call,
@@ -1450,6 +1506,39 @@ mod tests {
         // SAFETY: the UI result has been consumed, with no outstanding callback.
         unsafe { drop(Box::from_raw(at)) };
         assert!(!submitted);
+    }
+
+    #[test]
+    fn oversized_parts_fail_before_any_callback_and_do_not_affect_other_prefixes() {
+        extern "system" fn count(_: *const PartInfo, context: *mut c_void) -> bool {
+            // SAFETY: the synchronous caller owns this counter.
+            unsafe { *context.cast::<usize>() += 1 };
+            true
+        }
+        let limit = u64::from(u32::MAX);
+        assert_eq!(part_size(limit), Ok(u32::MAX));
+        assert_eq!(part_size(limit + 1), Err(NO_ACCESS));
+        let parts = [("safe".into(), 1), ("duplicate".into(), 2), ("duplicate".into(), limit + 1)];
+        let mut seen = 0usize;
+        let context = (&raw mut seen).cast();
+        assert_eq!(report_parts(&parts, "", context, count), NO_ACCESS);
+        assert_eq!(report_parts(&parts, "dup", context, count), NO_ACCESS);
+        assert_eq!(seen, 0);
+        assert_eq!(report_parts(&parts, "safe", context, count), S_OK);
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn retry_checks_the_discovered_length_without_accepting_oversized_parts() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("0"), b"abc").unwrap();
+        let version = |size| Some(Saved {
+            folder: folder.0.clone(), number: 1, highest: 1, name: "slot".into(), shown: "".into(), parts: vec![("data".into(), size)],
+        });
+        assert!(readable(version(3)).is_ok());
+        for length in [2, 4, u64::MAX] {
+            assert_eq!(readable(version(length)).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 22] = [
+const PAIRS: [(u128, u128); 24] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -25,6 +25,8 @@ const PAIRS: [(u128, u128); 22] = [
     (0x1b339674_328d_4283_a200_3171f18d3639, 0x1b339674_328d_4283_a200_3171f18d3639),
     (0xa4f1aee2_4bf1_4485_b008_a7c26d52ac27, 0x22e672d7_b4e3_406c_bd50_8f0d25236f9e),
     (0x073b7dcb_1fcf_4030_94be_e3c9eb623428, 0x073b7dcb_1fcf_4030_94be_e3c9eb623428),
+    (0x704c3f58_e629_4cc2_b197_30511b996fe2, 0x704c3f58_e629_4cc2_b197_30511b996fe2),
+    (0x704c3f58_e629_4cc2_b197_30511b996fe2, 0x1bfff3af_f14a_40a3_8e35_9ada906593f9),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -671,4 +673,155 @@ fn a_service_queue_keeps_direct_save_results_private_and_delivers_once() {
     tasks::close_queue(queue);
     // SAFETY: both completion callbacks returned and the results have been taken.
     unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn both_save_interfaces_use_the_direct_store_and_the_same_ordered_snapshots() {
+    use std::sync::Arc;
+    use saves::{PartInfo, Slot, SlotInfo, Store, Update};
+    type Handle = *mut Arc<Update>;
+    type Info = extern "system" fn(*const SlotInfo, *mut c_void) -> bool;
+    type Part = extern "system" fn(*const PartInfo, *mut c_void) -> bool;
+    type Open = extern "system" fn(This, *const c_void, *const c_char, bool, *mut Block) -> i32;
+    type Read = extern "system" fn(This, *const Slot, *const *const c_char, *mut u32, usize, *mut u8) -> i32;
+    type Lookup = extern "system" fn(This, *const Store, *const c_char, *mut c_void, Option<Info>) -> i32;
+    type List = extern "system" fn(This, *const Slot, *const c_char, *mut c_void, Option<Part>) -> i32;
+    extern "system" fn slot_seen(_: *const SlotInfo, context: *mut c_void) -> bool {
+        // SAFETY: an exclusive counter for the synchronous enumeration.
+        unsafe { *context.cast::<u32>() += 1 };
+        true
+    }
+    extern "system" fn part_seen(_: *const PartInfo, context: *mut c_void) -> bool {
+        // SAFETY: as for slot_seen.
+        unsafe { *context.cast::<u32>() += 1 };
+        true
+    }
+    const NO_ROOM: i32 = 0x8083_0007u32 as i32;
+    const NOT_FOUND: i32 = 0x8083_0008u32 as i32;
+    let root = game().saves.join(format!("{:016X}", user::ID));
+    assert!(root.starts_with(std::env::temp_dir()));
+    for index in [22, 23] {
+        let service = object(index, &xgamesave::OBJECT);
+        let start = method!(service, 4, Open);
+        let opened = method!(service, 5, extern "system" fn(This, *mut Block, *mut *mut Store) -> i32);
+        let close = method!(service, 6, extern "system" fn(This, *mut Store));
+        let quota = method!(service, 8, extern "system" fn(This, *const Store, *mut Block) -> i32);
+        let remaining = method!(service, 9, extern "system" fn(This, *mut Block, *mut i64) -> i32);
+        let remove = method!(service, 11, extern "system" fn(This, *const Store, *const c_char, *mut Block) -> i32);
+        let removed = method!(service, 12, extern "system" fn(This, *mut Block) -> i32);
+        let lookup = method!(service, 13, Lookup);
+        let slots = method!(service, 14, extern "system" fn(This, *const Store, *mut c_void, Option<Info>) -> i32);
+        let create = method!(service, 16, extern "system" fn(This, *const Store, *const c_char, *mut *mut Slot) -> i32);
+        let close_slot = method!(service, 17, extern "system" fn(This, *mut Slot));
+        let list = method!(service, 19, List);
+        let read = method!(service, 20, Read);
+        let fetch = method!(service, 21, extern "system" fn(This, *const Slot, *const *const c_char, u32, *mut Block) -> i32);
+        let result = method!(service, 22, extern "system" fn(This, *mut Block, usize, *mut u8, *mut u32) -> i32);
+        let update = method!(service, 23, extern "system" fn(This, *const Slot, *const c_char, *mut Handle) -> i32);
+        let close_update = method!(service, 24, extern "system" fn(This, Handle));
+        let write = method!(service, 25, extern "system" fn(This, Handle, *const c_char, *const u8, usize) -> i32);
+        let delete = method!(service, 26, extern "system" fn(This, Handle, *const c_char) -> i32);
+        let submit = method!(service, 28, extern "system" fn(This, *const Arc<Update>, *mut Block) -> i32);
+        let submitted = method!(service, 29, extern "system" fn(This, *mut Block) -> i32);
+
+        let config = std::ffi::CString::new(format!("save_api_{index}")).unwrap();
+        let folder = root.join(config.to_str().unwrap());
+        assert!(!folder.exists());
+        let block = tasks::tests::block(null(), null_mut(), None);
+        let mut store = null_mut();
+        assert_eq!(start(service, null(), config.as_ptr(), false, block), 0);
+        assert_eq!(removed(service, block), E_INVALIDARG);
+        assert_eq!(submitted(service, block), E_INVALIDARG);
+        assert_eq!(opened(service, block, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+        assert_eq!(opened(service, block, &mut store), 0);
+        assert!(folder.is_dir());
+        let mut left = 0i64;
+        assert_eq!(quota(service, store, block), 0);
+        assert_eq!(remaining(service, block, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+        assert_eq!(result(service, block, 0, null_mut(), &mut 0), E_INVALIDARG);
+        assert_eq!(opened(service, block, null_mut()), E_INVALIDARG);
+        assert_eq!(remaining(service, block, &mut left), 0);
+        assert!(left > 0);
+        let (name, keep, gone) = (c"test/save_1".as_ptr(), c"keep".as_ptr(), c"gone".as_ptr());
+        let (mut slot, mut change) = (null_mut(), null_mut());
+        assert_eq!(create(service, store, c"../bad".as_ptr(), &mut slot), 0x8083_0001u32 as i32);
+        assert_eq!(create(service, store, name, null_mut()), E_INVALIDARG);
+        assert_eq!(create(service, store, name, &mut slot), 0);
+        assert_eq!(update(service, slot, null(), null_mut()), E_INVALIDARG);
+        assert_eq!(update(service, slot, c"Test".as_ptr(), &mut change), 0);
+        assert_eq!(delete(service, change, c"".as_ptr()), E_INVALIDARG);
+        assert_eq!(delete(service, null_mut(), keep), E_INVALIDARG);
+        assert_eq!(write(service, change, keep, b"abc".as_ptr(), 3), 0);
+        assert_eq!(saves::write_part(change, gone, b"x".as_ptr(), 1), S_OK);
+        assert_eq!(submit(service, change, block), 0);
+        assert_eq!(delete(service, change, gone), 0);
+        assert_eq!(tasks::status(block, true), S_OK);
+        assert_eq!(submitted(service, block), 0);
+
+        let mut seen = 0u32;
+        let context = (&raw mut seen).cast();
+        assert_eq!(slots(service, store, context, Some(slot_seen)), 0);
+        assert_eq!(lookup(service, store, name, context, Some(slot_seen)), 0);
+        assert_eq!(seen, 2);
+        seen = 0;
+        assert_eq!(list(service, slot, c"g".as_ptr(), context, Some(part_seen)), 0);
+        assert_eq!(seen, 1, "the first submitted snapshot still contains gone");
+        assert_eq!(saves::write_async(change, block), S_OK);
+        close_update(service, change);
+        assert_eq!(tasks::status(block, true), S_OK);
+        assert_eq!(submitted(service, block), 0);
+        seen = 0;
+        assert_eq!(list(service, slot, null(), context, Some(part_seen)), 0);
+        assert_eq!(seen, 1);
+
+        let mut bytes = [0xa5; 34];
+        let out = bytes[1..].as_mut_ptr();
+        let mut count = 7;
+        assert_eq!(read(service, slot, null(), &mut count, 31, out), NO_ROOM);
+        assert_eq!((count, bytes), (7, [0xa5; 34]));
+        assert_eq!(read(service, slot, null(), &mut count, 32, out), 0);
+        assert_eq!(count, 1);
+        assert_eq!(&bytes[25..], b"keep\0abc\xa5");
+        assert_eq!(&bytes[13..17], &[0; 4]);
+        assert_eq!(usize::from_le_bytes(bytes[1..9].try_into().unwrap()), out as usize + 24);
+        assert_eq!(usize::from_le_bytes(bytes[17..25].try_into().unwrap()), out as usize + 29);
+        let expected = bytes;
+        assert_eq!(fetch(service, slot, &keep, 1, block), 0);
+        bytes.fill(0xa5);
+        let out = bytes[1..].as_mut_ptr();
+        assert_eq!(result(service, block, 32, out, null_mut()), E_INVALIDARG);
+        assert_eq!(result(service, block, 31, out, &mut count), NO_ROOM);
+        assert_eq!(bytes, [0xa5; 34]);
+        assert_eq!(result(service, block, 32, out, &mut count), 0);
+        assert_eq!(bytes, expected);
+        assert_eq!(result(service, block, 32, out, &mut count), xasync::E_ILLEGAL_METHOD_CALL);
+        assert_eq!(fetch(service, slot, &gone, 1, block), 0);
+        assert_eq!(result(service, block, 32, out, &mut count), NOT_FOUND);
+        assert_eq!(submit(service, null(), block), 0);
+        assert_eq!(submitted(service, block), E_INVALIDARG);
+        assert_eq!(update(service, slot, null(), &mut change), 0);
+        assert_eq!(delete(service, change, keep), 0);
+        assert_eq!(submit(service, change, block), 0);
+        close_update(service, change);
+        assert_eq!(tasks::status(block, true), S_OK);
+        count = 5;
+        assert_eq!(read(service, slot, null(), &mut count, 0, null_mut()), NO_ROOM);
+        assert_eq!(count, 5);
+        assert_eq!(read(service, slot, null(), &mut count, 0, bytes.as_mut_ptr()), 0);
+        assert_eq!(count, 0);
+        assert_eq!(fetch(service, slot, null(), 0, block), 0);
+        count = 5;
+        assert_eq!(result(service, block, 0, null_mut(), &mut count), 0);
+        assert_eq!(count, 0);
+        close_slot(service, slot);
+        assert_eq!(remove(service, store, name, block), 0);
+        assert_eq!(removed(service, block), 0);
+        seen = 0;
+        assert_eq!(slots(service, store, context, Some(slot_seen)), 0);
+        assert_eq!(seen, 0);
+        close(service, store);
+        // SAFETY: no callback and all operations finished before release.
+        unsafe { drop(Box::from_raw(block)) };
+        std::fs::remove_dir(folder).unwrap();
+    }
 }

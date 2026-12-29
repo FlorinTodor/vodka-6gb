@@ -84,6 +84,7 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-hle/src/modules/xuser.rs",
                                "crates/larp-hle/src/modules/storage.rs",
                                "crates/larp-hle/src/modules/xpackage.rs",
+                               "crates/larp-hle/src/modules/xgamesave/objects.rs",
                                "crates/larp-hle/src/modules/xasync.rs", "crates/larp-hle/src/modules/xasync/direct.rs",
                                "crates/larp-hle/src/modules/xstore.rs", "crates/larp-hle/src/runtime/manifest.rs",
                                "crates/larp-game/src/manifest.rs",

@@ -120,9 +120,14 @@ pub(super) fn answer_with(block: *mut Block, work: impl FnOnce() -> Result<Outco
     }
 }
 
-/// What came out for a block, for the one who asks first.
+/// Check the result type and caller's capacity together with the single take.
+pub(super) fn result_in<T: 'static>(block: *mut Block, capacity: usize) -> Result<T, HRESULT> {
+    direct::outcome(block, capacity).map_err(HRESULT)
+}
+
+#[cfg(test)]
 pub(super) fn outcome<T: 'static>(block: *mut Block) -> Result<T, HRESULT> {
-    direct::outcome(block).map_err(HRESULT)
+    result_in(block, usize::MAX)
 }
 
 pub(super) extern "system" fn status(block: *mut Block, wait: bool) -> HRESULT {
@@ -315,6 +320,24 @@ pub(super) mod tests {
         assert_eq!(end_queue(pool, true, std::ptr::null_mut(), None), S_OK);
         assert_eq!(told.load(SeqCst), 10);
         close_queue(pool);
+    }
+
+    #[test]
+    fn a_size_observed_before_reuse_cannot_consume_the_larger_replacement() {
+        let at = block(std::ptr::null(), std::ptr::null_mut(), None);
+        assert_eq!(answered(at, Ok(Outcome::sized(vec![1u8], 32))), S_OK);
+        let mut first_size = 0;
+        assert_eq!(size(at, &mut first_size), S_OK);
+        let address = at as usize;
+        std::thread::spawn(move || {
+            let at = address as *mut Block;
+            assert_eq!(result_in::<Vec<u8>>(at, 32), Ok(vec![1]));
+            assert_eq!(answered(at, Ok(Outcome::sized(vec![2u8, 3], 33))), S_OK);
+        }).join().unwrap();
+        assert_eq!(result_in::<u64>(at, 0), Err(E_INVALIDARG));
+        assert_eq!(result_in::<Vec<u8>>(at, first_size), Err(HRESULT(xasync::E_NOT_SUFFICIENT_BUFFER)));
+        assert_eq!(result_in::<Vec<u8>>(at, 33), Ok(vec![2, 3]));
+        free(at);
     }
 
     #[test]

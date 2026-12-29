@@ -36,7 +36,7 @@ impl Pending {
     }
 }
 
-pub fn outcome<T: 'static>(block: *mut AsyncBlock) -> Result<T, HRESULT> {
+pub fn outcome<T: 'static>(block: *mut AsyncBlock, capacity: usize) -> Result<T, HRESULT> {
     if block.is_null() {
         return Err(E_INVALIDARG);
     }
@@ -49,6 +49,11 @@ pub fn outcome<T: 'static>(block: *mut AsyncBlock) -> Result<T, HRESULT> {
     let mut state = lock(&call.state);
     if !matches!(&state.direct, Some(State::Value(value)) if value.is::<T>()) {
         return Err(E_INVALIDARG);
+    }
+    // A size read earlier can belong to a previous use of this block.
+    // Check the typed value and this call's actual size before consuming it.
+    if state.claimed.is_some_and(|(_, size)| capacity < size) {
+        return Err(E_NOT_SUFFICIENT_BUFFER);
     }
     let Some(State::Value(value)) = state.direct.take() else {
         unreachable!()

@@ -47,11 +47,13 @@ pub(super) mod xpackage;
 pub(super) mod xstore;
 #[path = "../../../../../crates/larp-hle/src/modules/display.rs"]
 pub(super) mod display;
+#[path = "save_service.rs"]
+mod xgamesave;
 use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
-    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES, display::INTERFACES, xasync::INTERFACES,
+    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES, display::INTERFACES, xasync::INTERFACES, xgamesave::INTERFACES,
 ];
 
 fn display_info(preference: u32) -> Result<Option<[f32; 3]>, ()> {

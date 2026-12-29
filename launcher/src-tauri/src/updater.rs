@@ -1833,7 +1833,9 @@ mod tests {
         assert_eq!(fs::read(&core).unwrap(), b"installed");
         apply_archive(native_release(&[], None), root).unwrap();
         assert_eq!(fs::read(&core).unwrap(), b"updated");
-        assert_eq!(fs::read(folder.join(NATIVE_FILES[0])).unwrap(), b"old");
+        // A release without Native takes the renderer of another version away, and nothing of the player's.
+        assert!(!folder.join(NATIVE_FILES[0]).exists());
+        assert_eq!(fs::read(folder.join("data/save")).unwrap(), b"player");
         apply_archive(native_release(&NATIVE_FILES, None), root).unwrap();
         for name in NATIVE_FILES {
             assert_eq!(fs::read(folder.join(name)).unwrap(), name.as_bytes());

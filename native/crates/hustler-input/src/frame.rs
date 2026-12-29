@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Match skuzadev's physical key prompt selection (27988e9d).
 // VODKA Continued, 2026-12-29. Adapt keyboard map handoff by skuzadev and zDiazG (a2442c89, eddcb41a).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
@@ -180,6 +181,7 @@ struct Reader {
     /// A pad was used: from then on a keyboard without bindings is a keyboard, and no stand-in for a pad.
     pad_used: bool,
     key_directions: u32,
+    prompt_keys: Keys,
     buttons: Kept,
     keys: Kept,
     /// Something of ours had the input in the frame before.
@@ -212,6 +214,7 @@ impl Reader {
             motors: Vec::new(),
             pad_used: false,
             key_directions: 0,
+            prompt_keys: Keys::default(),
             buttons: Kept::default(),
             keys: Kept::default(),
             out: false,
@@ -266,7 +269,7 @@ pub(crate) fn begin(script: Option<Scripted>) {
 
 /// Reads everything for the frame that begins. The answer is the keyboard's keys.
 pub(crate) fn next() -> Keys {
-    let window = keys::window();
+    let window = keys::window().filter(|&hwnd| mouselook::title_window(hwnd));
     let focused = window.is_some();
     let (out, (made, world)) = (crate::held_out(), crate::progress());
     FOCUSED.store(focused, Relaxed);
@@ -380,6 +383,16 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     let typed = mnk::sample(
         window.filter(|_| !out), keys::was_unfocused(), held, passed.buttons(), pad.right_stick_active(),
     );
+    finish_frame(reader, pad, held, typed, shaped)
+}
+
+fn finish_frame(
+    reader: &mut Reader,
+    mut pad: PadState,
+    held: Keys,
+    typed: Option<mnk::Sample>,
+    shaped: impl FnOnce(PadState) -> PadState,
+) -> Keys {
     reader.every_press = typed.as_ref().is_some_and(|typed| typed.retain_taps);
     let keyboard = held.without(keys::MOUSE);
     let typed = typed.unwrap_or_else(|| mnk::Sample {
@@ -387,7 +400,14 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
         ..Default::default()
     });
     menumouse::on_keys(typed.pad, &mut reader.key_directions);
-    if !pad.pressed() && (!keyboard.is_empty() || typed.pad.pressed()) {
+    // A virtual stick can hold a mouse angle indefinitely. Only a new
+    // physical press counts here. Raw motion has its own prompt threshold.
+    // Button messages already exclude clicks that just brought us to the front.
+    let pressed = keyboard.without(reader.prompt_keys);
+    reader.prompt_keys = keyboard;
+    if !pad.pressed() && pressed.iter().any(|vk| {
+        !matches!(vk, 0x2C | 0x5B..=0x5D | 0xA4..=0xB7 | 0xC3..=0xDA | 0xE5 | 0xE7 | 0xFF)
+    }) {
         note_input(LastInput::KeyboardMouse);
     }
     // The script is already mixed into host slot zero. Never reinterpret a
@@ -428,6 +448,59 @@ mod tests {
 
     fn frame(reader: &mut Reader, focused: bool, now: u64, reports: &[(u64, PadState)]) -> PadState {
         reader.pads(Mode::Auto, focused, now, |out, _| out.extend_from_slice(reports)).all
+    }
+
+    #[test]
+    fn polled_activation_click_leaves_prompts_on_the_pad_until_the_next_click() {
+        use crate::pad::last_input;
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+        let test = concat!(module_path!(), "::polled_activation_click_leaves_prompts_on_the_pad_until_the_next_click");
+        let Some(ini) = mnk::tests::alone_with_bindings(test, false) else { return };
+        std::fs::write(ini, "MoveUp = W\n").unwrap();
+        assert!(mnk::enabled());
+        let mut reader = Reader::new(None);
+        let message = |kind, data| mnk::window_message(std::ptr::null_mut(), kind, 0, data);
+        note_input(LastInput::Pad);
+        message(wm::WM_MOUSEACTIVATE, ((wm::WM_LBUTTONDOWN as isize) << 16) | wm::HTCLIENT as isize);
+        message(wm::WM_LBUTTONDOWN, 0);
+        for _ in 0..2 {
+            let held = [1].into_iter().collect();
+            assert!(finish_frame(&mut reader, PadState::REST, held, None, |pad| pad).is_empty());
+            assert_eq!(last_input(), Some(LastInput::Pad));
+        }
+        message(wm::WM_LBUTTONUP, 0);
+        assert_eq!(last_input(), Some(LastInput::Pad));
+        message(wm::WM_LBUTTONDOWN, 0);
+        assert_eq!(last_input(), Some(LastInput::KeyboardMouse));
+    }
+
+    #[test]
+    fn virtual_stick_keeps_its_angle_without_claiming_the_keyboard_prompts() {
+        use crate::pad::last_input;
+        let test = concat!(module_path!(), "::virtual_stick_keeps_its_angle_without_claiming_the_keyboard_prompts");
+        if !crate::alone(test, &[]) {
+            return;
+        }
+        let mut reader = Reader::new(None);
+        let angle = 200.0 * 0.045 * 0.06;
+        let mut sample = |keys: Keys| {
+            let typed = mnk::Sample {
+                pad: PadState { right_x: angle, ..PadState::REST },
+                ..Default::default()
+            };
+            finish_frame(&mut reader, PadState::REST, keys, Some(typed), |pad| pad);
+            assert_eq!(shown().pad.right_x, angle);
+            last_input()
+        };
+        note_input(LastInput::Pad);
+        assert_eq!(sample(Keys::default()), Some(LastInput::Pad));
+        assert_eq!(sample([0xA4].into_iter().collect()), Some(LastInput::Pad));
+        let key = [b'W'].into_iter().collect();
+        assert_eq!(sample(key), Some(LastInput::KeyboardMouse));
+        note_input(LastInput::PlayStationPad);
+        assert_eq!(sample(key), Some(LastInput::PlayStationPad));
+        assert_eq!(sample(Keys::default()), Some(LastInput::PlayStationPad));
+        assert_eq!(sample(key), Some(LastInput::KeyboardMouse));
     }
 
     #[test]

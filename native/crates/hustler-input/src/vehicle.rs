@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Distinguish a paused player from leaving the world for input scans.
 // VODKA Continued, 2026-12-29. Adapt somacoder's saved F8 camera cycle (89790f56).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
@@ -362,24 +363,41 @@ unsafe fn hold_auto_center(ac: u64, heading: f32, pitch: f32) {
     }
 }
 
-fn in_play(base: usize) -> bool {
-    if crate::mouselook::map_active() {
-        return false;
+#[derive(Clone, Copy, Default)]
+pub(super) struct InputWorld {
+    pub(super) player: Option<u64>,
+    pub(super) playing: bool,
+}
+
+fn input_world_at(base: usize) -> InputWorld {
+    if base == 0 || crate::mouselook::map_active() {
+        return InputWorld::default();
     }
     // SAFETY: `.data` globals of build 1.0.2.1.
     unsafe {
-        *((base + UI_FRONTEND_ACTIVE) as *const u8) == 0
+        if *((base + UI_FRONTEND_ACTIVE) as *const u8) != 0 {
+            return InputWorld::default();
+        }
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        let playing = player != 0
             && *((base + USER_PAUSE) as *const u8) == 0
             && *((base + MENU_PAUSE) as *const u8) == 0
-            && *((base + SYS_PAUSE) as *const u8) == 0
-            && ((base + LOCAL_PLAYER) as *const u64).read_unaligned() != 0
+            && *((base + SYS_PAUSE) as *const u8) == 0;
+        InputWorld { player: (player != 0).then_some(player), playing }
     }
+}
+
+pub(super) fn input_world() -> InputWorld {
+    input_world_at(BASE.load(Ordering::Acquire))
+}
+
+fn in_play(base: usize) -> bool {
+    input_world_at(base).playing
 }
 
 /// Whether the supported title has a local player and gameplay input is active.
 pub(crate) fn in_world() -> bool {
-    let base = BASE.load(Ordering::Acquire);
-    base != 0 && in_play(base)
+    input_world().playing
 }
 
 /// Who the player is, where the title says so: its model's name (`+0x174`)
@@ -1012,6 +1030,24 @@ unsafe fn vehicle_model_type(veh: u64) -> Option<u32> {
         }
         Some(((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned())
     }
+}
+
+#[cfg(test)]
+pub(super) fn pause_samples(player: u64) -> [InputWorld; 4] {
+    let last = USER_PAUSE.max(MENU_PAUSE).max(SYS_PAUSE).max(LOCAL_PLAYER + 7).max(UI_FRONTEND_ACTIVE);
+    let mut image = vec![0u8; last + 1];
+    image[LOCAL_PLAYER..LOCAL_PLAYER + 8].copy_from_slice(&player.to_ne_bytes());
+    [None, Some(USER_PAUSE), Some(MENU_PAUSE), Some(SYS_PAUSE)].map(|flag| {
+        if let Some(i) = flag {
+            image[i] = 1;
+        }
+        let world = input_world_at(image.as_ptr() as usize);
+        assert_eq!(in_play(image.as_ptr() as usize), flag.is_none() && player != 0);
+        if let Some(i) = flag {
+            image[i] = 0;
+        }
+        world
+    })
 }
 
 #[cfg(test)]

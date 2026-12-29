@@ -78,6 +78,7 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-hle/src/mapmark.rs",
                                "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
                                "crates/larp-hle/src/modules/speech.rs", "crates/larp-hle/src/modules/xgame_abi.rs",
+                               "crates/larp-hle/src/modules/xgameui.rs",
                                "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
                                "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
                                "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",

@@ -874,9 +874,17 @@ pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mu
         Ok(call) => call,
         Err(e) => return e,
     };
-    call.take();
+    dispatch_write(call, update, tasks::on_the_pool);
+    S_OK
+}
+
+fn dispatch_write(call: Arc<tasks::Call>, update: Arc<Update>, submit: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+    // Cancellation may already have handed the block back to the caller.
+    if !call.take() {
+        return;
+    }
     let (asked, ticket) = (Instant::now(), ticket());
-    tasks::on_the_pool(Box::new(move || {
+    submit(Box::new(move || {
         let done = {
             let _turn = ticket.come();
             write(&update.root, &update.name, update.shown.as_deref(), &update.changes)
@@ -886,7 +894,6 @@ pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mu
         tracing::info!("saves: {}: {} parts, {bytes} bytes, after {after} ms: {done:?}", update.name, update.changes.len());
         call.finish(done.map(|()| Outcome::nothing()));
     }));
-    S_OK
 }
 
 #[cfg(test)]
@@ -1353,6 +1360,35 @@ mod tests {
             assert_eq!(c(bad), Err(BAD_NAME), "{bad}");
         }
         assert_eq!(slot_name(std::ptr::null()), Err(E_INVALIDARG));
+    }
+
+    #[test]
+    fn a_save_cancelled_before_dispatch_cannot_finish_a_reused_ui_block() {
+        use super::super::tasks::xasync;
+        use std::ptr::{null, null_mut};
+        let folder = Folder::new();
+        let update = Arc::new(Update { root: folder.0.clone(), name: "slot".into(), shown: None, changes: vec![new("header", b"old")] });
+        let at = block(null(), null_mut(), None);
+        let save = tasks::begin(at).unwrap();
+        tasks::cancel(at);
+        assert_eq!(tasks::status(at, false).0, xasync::E_ABORT);
+        let (release, wait) = std::sync::mpsc::channel();
+        assert_eq!(xasync::pending_with(at, null(), move || {
+            wait.recv().unwrap();
+            Ok(vec![42, 0])
+        }), 0);
+        let mut submitted = false;
+        dispatch_write(save, update, |_| submitted = true);
+        let pending = tasks::status(at, false);
+        release.send(()).unwrap();
+        assert_eq!(tasks::status(at, true), S_OK);
+        let mut bytes = [0u8; 2];
+        assert_eq!(xasync::XAsyncGetResult(at, null(), 2, bytes.as_mut_ptr().cast(), null_mut()), 0);
+        assert_eq!(bytes, [42, 0]);
+        assert_eq!(pending.0, 0x8000_000Au32 as i32);
+        // SAFETY: the UI result has been consumed, with no outstanding callback.
+        unsafe { drop(Box::from_raw(at)) };
+        assert!(!submitted);
     }
 
     #[test]

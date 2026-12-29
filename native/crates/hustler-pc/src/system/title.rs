@@ -23,6 +23,7 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const DISPLAY: u32 = 4;
     const GAME: u32 = 5;
     const SAVES: u32 = 7;
+    const GAME_UI: u32 = 8;
     const NETWORK: u32 = 10;
     const PACKAGE: u32 = 11;
     const STORAGE: u32 = 12;
@@ -31,7 +32,7 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const MACHINE: u32 = 15;
     const QUEUES: u32 = 16;
     const PLAYER: u32 = 18;
-    [ACCESSIBILITY, TASKS, DISPLAY, GAME, SAVES, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER].contains(&part)
+    [ACCESSIBILITY, TASKS, DISPLAY, GAME, SAVES, GAME_UI, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER].contains(&part)
 }
 
 pub(super) extern "system" fn id(out: *mut u32) -> HRESULT {

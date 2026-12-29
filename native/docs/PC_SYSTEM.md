@@ -308,6 +308,10 @@ The replacement helper checks both the provider and the interface identifier. Fo
 the same offline speech object as Normal. It lists no voices. Text and SSML each produce a valid 44-byte WAVE header with
 no audio samples, so narration is silent. Closed captions, high contrast and speech recognition remain unimplemented here.
 
+The Game UI pair shares Normal's offline profile card and text entry dialog. The card closes immediately. Text entry runs on a separate
+thread. A successful answer includes a final NUL in its UTF-8 byte count. A short buffer leaves the result available to retry. Dismissing
+the dialog or cancelling the pending call reports a cancellation. A late answer cannot replace the result of a reused task block.
+
 The helper rejects other pairs and logs each pair of calling locations once.
 
     the game asks for a service there is none of: +55dce7c, asked at +5a75f9e

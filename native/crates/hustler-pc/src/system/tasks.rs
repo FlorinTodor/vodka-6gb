@@ -14,6 +14,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::HRESULT;
 
+#[path = "ui_async.rs"]
+pub(super) mod xasync;
+
 const E_PENDING: HRESULT = HRESULT(0x8000_000A_u32 as i32);
 
 pub(super) fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,6 +280,10 @@ static CALLS: LazyLock<Mutex<HashMap<usize, Arc<Call>>>> = LazyLock::new(Mutex::
 
 /// The block says "pending" from here on.
 pub(super) fn begin(block: *mut Block) -> Result<Arc<Call>, HRESULT> {
+    register(block, false)
+}
+
+fn register(block: *mut Block, game_ui: bool) -> Result<Arc<Call>, HRESULT> {
     // SAFETY: the caller's block, which it keeps until it has an answer.
     let Some(given) = (unsafe { block.as_ref() }) else { return Err(E_INVALIDARG) };
     let call = Arc::new(Call {
@@ -286,9 +293,17 @@ pub(super) fn begin(block: *mut Block) -> Result<Arc<Call>, HRESULT> {
         state: Mutex::new(State::Waiting),
     });
     let mut calls = lock(&CALLS);
-    // (An outcome nobody asked for may still stand under the address of a block that was freed since.)
-    if calls.get(&call.block).is_some_and(|before| !matches!(*lock(&before.state), State::Over(_))) {
-        return Err(E_ILLEGAL_METHOD_CALL);
+    if let Some(before) = calls.get(&call.block) {
+        // A fresh block can occupy the address of an abandoned Native result.
+        // Keep pending calls and unread UI text through short-buffer retries.
+        let abandoned = match &*lock(&before.state) {
+            State::Over(Some(value)) => !value.is::<xasync::Bytes>(),
+            State::Over(None) => true,
+            _ => false,
+        };
+        if !abandoned {
+            return Err(if game_ui { E_INVALIDARG } else { E_ILLEGAL_METHOD_CALL });
+        }
     }
     given.size.store(0, Release);
     given.answer.store(E_PENDING.0, Release);
@@ -313,13 +328,11 @@ impl Call {
             Ok(outcome) => (S_OK, outcome),
             Err(answer) => (answer, Outcome::nothing()),
         };
-        {
-            let mut calls = lock(&CALLS);
-            if kept.is_none() {
-                calls.remove(&self.block);
-            }
-            *lock(&self.state) = State::Over(kept);
+        let mut calls = lock(&CALLS);
+        if kept.is_none() {
+            calls.remove(&self.block);
         }
+        *lock(&self.state) = State::Over(kept);
         let block = self.block as *mut Block;
         // SAFETY: the block is the game's until it reads the answer, which is written last; Windows only compares the address it is woken by.
         unsafe {
@@ -328,6 +341,7 @@ impl Call {
             (*answer_at).store(answer.0, Release);
             WakeByAddressAll(answer_at.cast());
         }
+        drop(calls);
         if let Some(done) = self.done {
             let block = self.block;
             self.queue.hand_in(DONE, Box::new(move |_| done(block as *mut Block)));
@@ -339,8 +353,9 @@ impl Call {
 pub(super) fn answered(block: *mut Block, outcome: Result<Outcome, HRESULT>) -> HRESULT {
     match begin(block) {
         Ok(call) => {
-            call.take();
-            call.finish(outcome);
+            if call.take() {
+                call.finish(outcome);
+            }
             S_OK
         }
         Err(e) => e,
@@ -349,13 +364,22 @@ pub(super) fn answered(block: *mut Block, outcome: Result<Outcome, HRESULT>) -> 
 
 /// What came out for a block, for the one who asks first.
 pub(super) fn outcome<T: 'static>(block: *mut Block) -> Result<T, HRESULT> {
+    let mut calls = lock(&CALLS);
     let answer = status(block, false);
     if answer.is_err() {
         return Err(answer);
     }
-    let call = lock(&CALLS).remove(&(block as usize)).ok_or(E_ILLEGAL_METHOD_CALL)?;
-    let State::Over(kept) = std::mem::replace(&mut *lock(&call.state), State::Over(None)) else { return Err(E_ILLEGAL_METHOD_CALL) };
-    kept.and_then(|kept| kept.downcast().ok()).map(|kept| *kept).ok_or(E_INVALIDARG)
+    let call = calls.get(&(block as usize)).ok_or(E_ILLEGAL_METHOD_CALL)?;
+    let value = {
+        let mut state = lock(&call.state);
+        let State::Over(kept) = &mut *state else { return Err(E_ILLEGAL_METHOD_CALL) };
+        if !kept.as_ref().is_some_and(|value| value.is::<T>()) {
+            return Err(E_INVALIDARG);
+        }
+        kept.take().and_then(|value| value.downcast().ok()).ok_or(E_INVALIDARG)?
+    };
+    calls.remove(&(block as usize));
+    Ok(*value)
 }
 
 /// The answer in a block, or "pending"; with `wait` not before there is one.
@@ -581,6 +605,7 @@ pub(super) mod tests {
         assert_eq!(answered(one, Ok(Outcome::sized(String::from("text"), 5))), S_OK);
         assert_eq!((size(one, &mut bytes), bytes), (S_OK, 5));
         assert_eq!(outcome::<u64>(one), Err(E_INVALIDARG));
+        assert_eq!(outcome::<String>(one).as_deref(), Ok("text"));
         // An outcome nobody asked for does not keep the block's address from being used again.
         assert_eq!(answered(one, Ok(Outcome::of(1_u32))), S_OK);
         assert_eq!(answered(one, Err(E_ABORT)), S_OK);

@@ -42,15 +42,21 @@ pub(super) mod xuser;
 pub(super) mod storage;
 #[path = "../../../../../crates/larp-hle/src/modules/xpackage.rs"]
 pub(super) mod xpackage;
+#[path = "../../../../../crates/larp-hle/src/modules/xstore.rs"]
+pub(super) mod xstore;
 use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
-    storage::INTERFACES, xpackage::INTERFACES,
+    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES,
 ];
 
 fn package_folder() -> Option<std::path::PathBuf> {
     Some(game().folder.clone())
+}
+
+fn owned_ids() -> &'static [String] {
+    &game().owned
 }
 
 // The shared method tables include the object pointer. Keep direct calls

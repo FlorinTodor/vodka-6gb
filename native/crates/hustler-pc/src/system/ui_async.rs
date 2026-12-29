@@ -2,11 +2,16 @@
 //! Async operations used by shared runtime services. Only the Native task queue owns the caller's block.
 #![allow(non_snake_case)]
 
-use super::{CALLS, E_ILLEGAL_METHOD_CALL, E_INVALIDARG, HRESULT, Outcome, S_OK, State, c_void, lock, register, size};
+use super::{CALLS, E_INVALIDARG, HRESULT, Outcome, S_OK, State, c_void, lock, register, size};
 use windows::Win32::Foundation::E_FAIL;
 
 pub use super::Block as AsyncBlock;
 pub const E_ABORT: i32 = super::E_ABORT.0;
+pub const E_ILLEGAL_METHOD_CALL: i32 = super::E_ILLEGAL_METHOD_CALL.0;
+
+pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> i32 {
+    super::status(block, wait).0
+}
 
 pub(super) struct Bytes {
     identity: usize,
@@ -98,9 +103,9 @@ pub fn XAsyncGetResult(block: *mut AsyncBlock, identity: *const c_void, room: us
         return hr.0;
     }
     if len != 0 {
-        let Some(call) = calls.get(&(block as usize)) else { return E_ILLEGAL_METHOD_CALL.0 };
+        let Some(call) = calls.get(&(block as usize)) else { return E_ILLEGAL_METHOD_CALL };
         let state = lock(&call.state);
-        let State::Over(Some(kept)) = &*state else { return E_ILLEGAL_METHOD_CALL.0 };
+        let State::Over(Some(kept)) = &*state else { return E_ILLEGAL_METHOD_CALL };
         let Some(bytes) = kept.downcast_ref::<Bytes>() else { return E_INVALIDARG.0 };
         if bytes.identity != identity as usize || bytes.data.len() != len {
             return E_INVALIDARG.0;

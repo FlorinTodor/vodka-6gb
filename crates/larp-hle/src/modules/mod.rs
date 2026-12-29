@@ -50,6 +50,25 @@ fn package_folder() -> Option<std::path::PathBuf> {
     Some(exe.parent()?.to_owned())
 }
 
+/// The store ids of add-ons the user owns on their console account
+/// (`LARP_OWNED`: ids separated by commas, as the store names them, such as
+/// `9PN4LLBR8RCH`, the Ultimate Edition Upgrade). Not set: none, as before.
+/// Only durables named here get a valid licence; nothing is granted by
+/// pattern or to every id asked.
+fn owned_ids() -> &'static [String] {
+    static OWNED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    OWNED.get_or_init(|| {
+        let ids: Vec<String> = std::env::var("LARP_OWNED")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        tracing::info!(owned = ?ids, "store: add-ons the user owns (LARP_OWNED)");
+        ids
+    })
+}
+
 pub(crate) fn all() -> Vec<HleModule> {
     vec![
         kernel::module(),

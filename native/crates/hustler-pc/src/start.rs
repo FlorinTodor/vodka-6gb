@@ -131,6 +131,19 @@ fn texture_cache(gigabytes: u64, make: impl FnOnce() -> Result<PathBuf, String>)
     }
 }
 
+#[path = "../../../../crates/larp-game/src/manifest.rs"]
+mod manifest;
+#[path = "../../../../crates/larp-hle/src/runtime/manifest.rs"]
+mod xml;
+
+fn manifest_store_id(folder: &std::path::Path) -> String {
+    manifest::find_title_manifest(folder)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| xml::elements(&text).into_iter().find(|(path, _)| path == "Game/StoreId"))
+        .map(|(_, id)| id)
+        .unwrap_or_default()
+}
+
 /// The game as the system is told of it.
 fn game(at: &Folders) -> Result<Game, String> {
     // The engine has its settings for two consoles, and asks which of them it is on: the larger one's are the usual, `LARP_CONSOLE=series-s` asks for
@@ -142,6 +155,7 @@ fn game(at: &Folders) -> Result<Game, String> {
     let gigabytes = variable("LARP_DSTORAGE_CACHE_GB").and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(20);
     Ok(Game {
         id: title::ID,
+        store_id: manifest_store_id(&at.game),
         folder: at.game.clone(),
         temporary: at.kept("temp")?,
         unpacked: texture_cache(gigabytes, || at.made("dstorage")),
@@ -285,6 +299,25 @@ fn crashes(at: &Folders, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_store_id_uses_the_game_element_and_prefers_config() {
+        let folder = std::env::temp_dir().join(format!("package-id-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(manifest_store_id(&folder), "");
+        let fallback = folder.join("MicrosoftGame.Config.txt");
+        std::fs::write(&fallback, "<Game><StoreId>fallback</StoreId></Game>").unwrap();
+        assert_eq!(manifest_store_id(&folder), "fallback");
+        let config = folder.join("MicrosoftGame.Config");
+        let xml = "<Game><Item><StoreId>not this</StoreId></Item><!--<StoreId>skip</StoreId>--><StoreId> X&amp;Y </StoreId></Game>";
+        std::fs::write(&config, xml).unwrap();
+        assert_eq!(manifest_store_id(&folder), "X&Y");
+        std::fs::write(&config, "<Game/>").unwrap();
+        assert_eq!(manifest_store_id(&folder), "");
+        let _ = std::fs::remove_file(config);
+        let _ = std::fs::remove_file(fallback);
+        let _ = std::fs::remove_dir(folder);
+    }
 
     #[test]
     fn texture_cache_is_optional_and_uses_binary_units() {

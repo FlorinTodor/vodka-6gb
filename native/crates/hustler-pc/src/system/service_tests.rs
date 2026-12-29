@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 16] = [
+const PAIRS: [(u128, u128); 18] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -19,6 +19,8 @@ const PAIRS: [(u128, u128); 16] = [
     (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0xd29411df_0794_4553_8b27_95fc02d0f75d),
     (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0x41a4e10c_5a7e_41d9_8c37_37bde62a07d6),
     (0xaf406016_e850_4aa8_a88d_2f3dcb9dac7e, 0x0b9d556e_ab70_43f4_baa0_9999ac4cb040),
+    (0x0dd112ac_7c24_448c_b92b_3960fb5bd30c, 0xb09d803c_2414_4a05_82c6_66dfdc9e9a44),
+    (0x0dd112ac_7c24_448c_b92b_3960fb5bd30c, 0x2d42fea5_e71d_4b76_97cd_c50afbb3ae5d),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -396,4 +398,99 @@ fn package_language_uses_the_same_override_as_the_game() {
     assert_eq!(text[0], 0xFF);
     assert_eq!(locale(package, expected.len() + 1, text.as_mut_ptr().cast()), 0);
     assert_eq!(CStr::from_bytes_until_nul(&text).unwrap().to_bytes(), expected.as_bytes());
+}
+
+type StoreHandle = *const c_void;
+
+#[test]
+fn both_store_interfaces_use_the_native_add_on_list_and_task_results() {
+    let block = tasks::tests::block(null(), null_mut(), None);
+    let mut direct = 0;
+    assert_eq!(title::store(0, &mut direct), S_OK);
+    assert_ne!(direct, 0);
+    for index in [16, 17] {
+        let store = object(index, &xstore::OBJECT);
+        let create = method!(store, 3, extern "system" fn(This, StoreHandle, *mut StoreHandle) -> i32);
+        let check = method!(store, 71, extern "system" fn(This, StoreHandle, *const c_char, *mut Block) -> i32);
+        let result = method!(store, 72, extern "system" fn(This, *mut Block, *mut StoreHandle) -> i32);
+        let valid = method!(store, 22, extern "system" fn(This, StoreHandle) -> bool);
+        let query = method!(store, 10, extern "system" fn(This, *mut Block, *mut StoreHandle) -> i32);
+        let mut context = null();
+        assert_eq!(create(store, null(), &mut context), 0);
+        assert_eq!(context as usize, direct);
+        let products = [(c"9abc".as_ptr(), true), (c"9ABCD".as_ptr(), false), (c"9AB".as_ptr(), false), (c"".as_ptr(), false), (null(), false)];
+        for (product, owned) in products {
+            let mut license = null();
+            assert_eq!(title::licence_async(direct, product, block), S_OK);
+            assert_eq!(query(store, block, &mut license), E_INVALIDARG);
+            assert_eq!(result(store, block, &mut license), 0);
+            assert_eq!(valid(store, license), owned);
+            assert_eq!(check(store, context, product, block), 0);
+            let mut answer = 0;
+            assert_eq!(title::licence(block, null_mut()).0, E_NOT_SUFFICIENT_BUFFER);
+            assert_eq!(title::licence(block, &mut answer), S_OK);
+            assert_eq!(answer, license as usize);
+            assert_eq!(title::is_owned(answer), owned);
+        }
+    }
+    // SAFETY: no callback or pending call remains.
+    unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn the_offline_store_leaves_online_outputs_untouched() {
+    use xstore::NETWORK_ERROR;
+    let store = object(16, &xstore::OBJECT);
+    let block = tasks::tests::block(null(), null_mut(), None);
+    let products = method!(store, 9, extern "system" fn(This, StoreHandle, u32, u32, *mut Block) -> i32);
+    let result = method!(store, 10, extern "system" fn(This, *mut Block, *mut StoreHandle) -> i32);
+    let more = method!(store, 16, extern "system" fn(This, StoreHandle) -> bool);
+    let next = method!(store, 17, extern "system" fn(This, StoreHandle, *mut Block) -> i32);
+    let mut query = null();
+    assert_eq!(products(store, null(), 0, 10, block), 0);
+    assert_eq!(result(store, block, &mut query), 0);
+    assert!(!query.is_null() && !more(store, query));
+    assert_eq!(next(store, query, block), 0);
+    assert_eq!(result(store, block, &mut query), xasync::E_ILLEGAL_METHOD_CALL);
+
+    let updates = method!(store, 55, extern "system" fn(This, StoreHandle, *mut Block) -> i32);
+    let count = method!(store, 56, extern "system" fn(This, *mut Block, *mut u32) -> i32);
+    let mut total = 7;
+    assert_eq!(updates(store, null(), block), 0);
+    assert_eq!(count(store, block, &mut total), NETWORK_ERROR);
+    assert_eq!(total, 7);
+    let purchase = method!(store, 49, extern "system" fn(This, StoreHandle, *const c_char, *const c_char, *const c_char, *mut Block) -> i32);
+    assert_eq!(purchase(store, null(), null(), null(), null(), block), 0);
+    assert_eq!(tasks::status(block, true).0, NETWORK_ERROR);
+    // SAFETY: no callback or pending call remains.
+    unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn the_store_uses_the_manifest_product_and_an_initialized_response() {
+    use xstore::GameLicense;
+    let store = object(17, &xstore::OBJECT);
+    let identify = method!(store, 65, extern "system" fn(This, *const c_char, usize, *mut u8) -> i32);
+    let mut out = [0xff; 9];
+    assert_eq!(identify(store, c"other".as_ptr(), 9, out.as_mut_ptr()), xpackage::NO_PACKAGE);
+    assert_eq!(identify(store, c"TESTPRODUCT1".as_ptr(), 8, out.as_mut_ptr()), E_NOT_SUFFICIENT_BUFFER);
+    assert_eq!(out, [0xff; 9]);
+    assert_eq!(identify(store, c"TESTPRODUCT1".as_ptr(), 9, out.as_mut_ptr()), 0);
+    assert_eq!(&out, b"1234ABCD\0");
+    let block = tasks::tests::block(null(), null_mut(), None);
+    let begin = method!(store, 28, extern "system" fn(This, StoreHandle, *mut Block) -> i32);
+    let read = method!(store, 29, extern "system" fn(This, *mut Block, *mut GameLicense) -> i32);
+    assert_eq!(begin(store, null(), block), 0);
+    let mut len = 0;
+    assert_eq!(tasks::size(block, &mut len), S_OK);
+    assert_eq!((len, size_of::<GameLicense>()), (104, 104));
+    assert_eq!(read(store, block, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+    let mut words = [u64::MAX; 13];
+    assert_eq!(read(store, block, words.as_mut_ptr().cast()), 0);
+    let bytes = words.map(u64::to_ne_bytes);
+    let bytes = bytes.as_flattened();
+    assert_eq!(&bytes[..18], b"TESTPRODUCT1/0010\0");
+    assert!(bytes[19..].iter().all(|&byte| byte == 0));
+    // SAFETY: no callback or pending call remains.
+    unsafe { drop(Box::from_raw(block)) };
 }

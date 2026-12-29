@@ -5,13 +5,13 @@
 use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::HRESULT;
 
 use super::imports::Ours;
 use super::services::storage::{self, SpaceInfo as Room};
-use super::tasks::{Block, Outcome, answered, outcome};
-use super::{game, put, put_text, registration, text};
+use super::services::xstore;
+use super::tasks::Block;
+use super::{game, put, put_text, text};
 
 // ---- The game ----------------------------------------------------------------------------------------------------------------------------
 
@@ -242,32 +242,24 @@ pub(super) extern "system" fn each_package(kind: u32, scope: u32, context: usize
 
 // ---- The store ---------------------------------------------------------------------------------------------------------------------------
 
-/// Licences of the add-ons: those the player says they own, and no others.
-const OWNED: usize = 2;
-const NOT_OWNED: usize = 3;
-
-pub(super) extern "system" fn store(_player: usize, out: *mut usize) -> HRESULT {
-    put(out, HANDLE)
+pub(super) extern "system" fn store(player: usize, out: *mut usize) -> HRESULT {
+    HRESULT(xstore::create_context(&xstore::OBJECT, player as *const _, out.cast()))
 }
 
-pub(super) extern "system" fn licence_async(_store: usize, product: *const c_char, block: *mut Block) -> HRESULT {
-    let Some(product) = text(product) else { return E_INVALIDARG };
-    let owned = game().owned.iter().any(|owned| owned.eq_ignore_ascii_case(&product));
-    tracing::info!("the game asks whether {product} is owned: {owned}");
-    answered(block, Ok(Outcome::of(if owned { OWNED } else { NOT_OWNED })))
+pub(super) extern "system" fn licence_async(store: usize, product: *const c_char, block: *mut Block) -> HRESULT {
+    HRESULT(xstore::license_for_durables_async(&xstore::OBJECT, store as *const _, product, block))
 }
 pub(super) extern "system" fn licence(block: *mut Block, out: *mut usize) -> HRESULT {
-    outcome(block).map_or_else(|e| e, |licence: usize| put(out, licence))
+    HRESULT(xstore::license_result(&xstore::OBJECT, block, out.cast()))
 }
 pub(super) extern "system" fn is_owned(licence: usize) -> bool {
-    licence == OWNED
+    xstore::is_license_valid(&xstore::OBJECT, licence as *const _)
 }
-/// What is owned stays so: nobody is told.
-pub(super) extern "system" fn when_lost(_licence: usize, _queue: usize, _context: usize, _tell: usize, out: *mut u64) -> HRESULT {
-    put(out, registration())
+pub(super) extern "system" fn when_lost(licence: usize, queue: usize, context: usize, tell: usize, out: *mut u64) -> HRESULT {
+    HRESULT(xstore::register(&xstore::OBJECT, licence as *const _, queue as *const _, context as *mut _, tell as *const _, out))
 }
-pub(super) extern "system" fn no_longer(_licence: usize, _registration: u64, _wait: bool) -> bool {
-    true
+pub(super) extern "system" fn no_longer(licence: usize, registration: u64, wait: bool) -> bool {
+    xstore::unregister(&xstore::OBJECT, licence as *const _, registration, wait)
 }
 
 #[cfg(test)]

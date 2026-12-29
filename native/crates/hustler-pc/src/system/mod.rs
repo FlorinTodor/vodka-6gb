@@ -50,6 +50,7 @@ pub use window::Messages;
 /// The game as the system knows it.
 pub struct Game {
     pub id: u32,
+    pub store_id: String,
     /// The folder with its files, and the one for what it needs only for a while.
     pub folder: PathBuf,
     pub temporary: PathBuf,
@@ -94,6 +95,7 @@ fn game() -> &'static Game {
         let folder = std::env::temp_dir().join(format!("hustler-system-{}", std::process::id()));
         Game {
             id: 0x1234_ABCD,
+            store_id: "TESTPRODUCT1".into(),
             folder: folder.join("game"),
             temporary: folder.join("temporary"),
             unpacked: None,

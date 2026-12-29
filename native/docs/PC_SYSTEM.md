@@ -382,7 +382,9 @@ input without an account association. Looking up its owner reports no such user.
 ### The game and its machine
 
 The title service reports the game ID, machine model, display range, persistent storage drive and offline network state.
-Only the add-ons the player selects through `LARP_OWNED` are owned.
+The two offline store interfaces use the same add-on list as the direct calls. Only exact product IDs in the configured list
+match, ignoring letter case. The game folder's manifest supplies the store ID. Without one, a store ID lookup cannot resolve
+the package. Online catalog, account, purchase and update requests report a network error without contacting a service.
 
 The installation monitor counts bytes under the game folder once. The total, installed and launch sizes match. All game chunks
 are ready. Installation requests return the same monitor without a download. Uninstall requests leave files intact.

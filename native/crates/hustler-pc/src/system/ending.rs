@@ -305,6 +305,10 @@ pub(super) fn anew(_program: &str, arguments: &str) {
     use std::os::windows::process::CommandExt;
     let arguments = arguments.to_owned();
     end_then("it begins anew", move || {
+        if super::identity::benchmark() {
+            tracing::error!("VIrage cannot follow a replacement game process");
+            gone(1);
+        }
         // A supervised collector answers its waiting parent, a game its launcher.
         // Direct starts without a matching helper keep the original path.
         if let Some(id) = std::env::var_os(restart::KEY) {

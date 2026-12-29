@@ -729,6 +729,20 @@ the folder of the saves, the sum of the program's file, the settings and the dri
 every five seconds how long frames took, how many draws they had and how much of the card's memory is in use, under the name `larp_gpu::host`. Their words
 have to stay as they are. Everything else in the log says it in its own.
 
+## VIrage benchmarks
+
+The desktop Benchmark page uses the selected renderer. Prepare shaders for Native before starting.
+The hosted helper checks the prepared generation and its packages, then holds the session lock while
+[VIrage](https://github.com/VIrage-bench/VIrage/blob/v0.7.3/virage/record.py) starts that generation's
+`larp.exe` directly. This keeps the game out of the runner's background load figures. A stale generation
+requires preparation again. The helper never falls back to Normal.
+
+VIrage uses the Native shader cache and a new data folder with the run's settings. Frame generation is
+off. Uncapped runs disable the saved refresh interval too. The runner uses fresh bindings and an
+exclusive benchmark mod folder. It skips automatic collection and driver preparation, and a game
+restart ends the run. If Native mods are disabled the run stops. Existing runs
+without a renderer label were measured on Normal.
+
 ## Checks
 
 | | |

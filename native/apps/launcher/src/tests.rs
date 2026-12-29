@@ -61,6 +61,67 @@ impl Drop for Folder {
 }
 
 #[test]
+fn native_benchmark_uses_the_prepared_program_and_only_its_run_folder() {
+    let dir = Folder::new("benchmark");
+    let package = dir.0.join("package");
+    let track = package.join("tracks/a.toml");
+    let runs = dir.0.join("run one");
+    let settings = dir.0.join("isolated");
+    for path in [package.join("tracks"), package.join("tools"), settings.clone(), runs.clone()] {
+        fs::create_dir_all(path).unwrap();
+    }
+    for file in [package.join("virage.exe"), package.join("tools/virage.dll"), track.clone()] {
+        fs::write(file, b"fixture").unwrap();
+    }
+    let options = [
+        "--hosted", "--virage", package.to_str().unwrap(), track.to_str().unwrap(),
+        settings.to_str().unwrap(), runs.to_str().unwrap(),
+    ];
+    for action in ["prepare", "plan"] {
+        assert!(dir.session(action, &options).is_err());
+    }
+    assert!(dir.session("play", &options[1..]).is_err());
+    assert!(dir.session("play", &options[..5]).is_err());
+    let session = dir.session("play", &options).unwrap();
+    let generation = dir.0.join("generation");
+    let mut game = session.configured(&generation, false);
+    game.arg("-skipToIIS")
+        .env("VODKA_NATIVE_ADAPTER", "000000001234abcd")
+        .env("LARP_DATA_DIR", "personal")
+        .env("LARP_MNK_BINDINGS", "bindings")
+        .env("VODKA_NATIVE_VISE", "enabled")
+        .env("LARP_XESS_FG", "3");
+    let bench = session.benchmark.as_ref().unwrap();
+    let runner = bench.command(&game, &session.root).unwrap();
+    assert_eq!(Path::new(runner.get_program()), package.join("virage.exe"));
+    let args: Vec<_> = runner.get_args().collect();
+    let value = |name: &str| args[args.iter().position(|&arg| arg == name).unwrap() + 1];
+    assert_eq!(Path::new(value("--executable")), generation.join("larp.exe"));
+    assert_eq!(Path::new(value("--cache")), session.root.join("cache"));
+    assert_eq!(Path::new(value("--mods-dir")), runs.join("mods"));
+    assert_eq!(Path::new(value("--title-settings")), settings);
+    assert_eq!(Path::new(value("--runs")), runs);
+    assert_eq!(Path::new(value("--track")), track);
+    assert!(args.contains(&OsStr::new("--title-arg=-skipToIIS")));
+    assert!(args.contains(&OsStr::new("--no-inject")));
+    let value = |name: &str| runner.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(name)).unwrap().1;
+    assert_eq!(value("LARP_MODS_DIR"), Some(runs.join("mods").as_os_str()));
+    for key in ["LARP_MODS_DIR_ONLY", "VODKA_NATIVE_BENCHMARK", "VISE_XINPUT_NO_BOOTSTRAP"] {
+        assert_eq!(value(key), Some(OsStr::new("1")));
+    }
+    assert_eq!(value("LARP_PC_RENDER_PREPARE"), Some(OsStr::new("0")));
+    assert_eq!(value("LARP_MNK_BINDINGS"), Some(runs.join("bindings.ini").as_os_str()));
+    assert!(runs.join("bindings.ini").is_file());
+    for key in ["LARP_DATA_DIR", "VODKA_NATIVE_SHARED_BINDINGS", "VODKA_NATIVE_VISE"] {
+        assert_eq!(value(key), None);
+    }
+    assert_eq!(value("LARP_FRAME_GENERATION"), Some(OsStr::new("off")));
+    assert_eq!(value("LARP_XESS_FG"), Some(OsStr::new("0")));
+    assert_eq!(value("VODKA_NATIVE_ADAPTER"), Some(OsStr::new("000000001234abcd")));
+    assert!(bench.command(&game, &session.root).is_err());
+}
+
+#[test]
 fn desktop_package_options_require_separate_play_and_valid_combinations() {
     let dir = Folder::new("desktop packages");
     let id = "0123456789abcdef0123456789abcdef";

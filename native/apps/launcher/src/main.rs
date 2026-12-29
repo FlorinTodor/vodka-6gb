@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep the prepared Native generation locked during VIrage runs.
 // VODKA Continued, 2026-12-29. Keep the desktop controller camera override for Play and restart.
 // VODKA Continued, 2026-12-28. Reject empty Native tools before creating player files.
 // VODKA Continued, 2026-12-28. Opt into a trusted VISE installation independently of standalone mods.
@@ -41,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod benchmark;
 #[cfg(windows)]
 mod family;
 #[path = "../../../game_options.rs"]
@@ -173,6 +175,7 @@ struct Session {
     vise: Option<Vise>,
     /// Started by VODKA's launcher, with the player's settings in its variables.
     hosted: bool,
+    benchmark: Option<benchmark::Run>,
     desktop_stop: Option<String>,
     bindings: Option<PathBuf>,
     controller_only: Option<&'static str>,
@@ -736,6 +739,7 @@ impl Session {
         let mut helper = None;
         let mut desktop_packages = DesktopPackages::default();
         let mut int8_fg = false;
+        let mut benchmark = None;
         let mut warmup = false;
         let mut mods = false;
         let mut mods_dir = None;
@@ -869,6 +873,9 @@ impl Session {
                     skip_nvidia = true
                 }
                 "--hosted" if !hosted => hosted = true,
+                "--virage" if action == Action::Play && hosted && benchmark.is_none() => {
+                    benchmark = Some(benchmark::Run::parse(&mut args)?);
+                }
                 "--allow-nvidia-profile" if !profile && action != Action::Prepare => profile = true,
                 "--ultrawide" if !ultrawide => ultrawide = true,
                 "--resolution" if resolution.is_none() => {
@@ -889,6 +896,7 @@ impl Session {
             || (profile && !nvidia)
             || (hosted && (fetch || mods))
             || (vise_dir.is_some() && (hosted || desktop_stop.is_some()))
+            || (benchmark.is_some() && (config.is_some() || profile || desktop_stop.is_some()))
             || (mods_dir.is_some() && !mods)
             || (bindings.is_some() && (hosted || controller_only.is_some()))
             || game.is_empty()
@@ -1018,6 +1026,7 @@ impl Session {
             dstorage_gb,
             fetch,
             hosted,
+            benchmark,
         })
     }
 
@@ -1538,7 +1547,7 @@ impl Session {
             current?.ok_or("Run native prepare first")?.selected(&key)
         };
         let dir = match select(current) {
-            Err(why) if self.hosted => {
+            Err(why) if self.hosted && self.benchmark.is_none() => {
                 println!("{why} {PREPARING}");
                 self.prepare(&key, &adapter)?;
                 select(Generation::read(&self.root))?
@@ -1557,6 +1566,20 @@ impl Session {
             if run(&mut stage).is_err() {
                 eprintln!("Warning: could not stage optional DLSS Ray Reconstruction.");
             }
+        }
+        if let Some(benchmark) = &self.benchmark {
+            if enabled("LARP_NO_MODS") {
+                return Err("VIrage needs its benchmark mod. Native mods are disabled.".into());
+            }
+            self.verify_play()?;
+            let mut game = self.runtime(&dir, false);
+            game.env("VODKA_NATIVE_ADAPTER", &adapter);
+            let result = run(&mut benchmark.command(&game, &self.root)?);
+            #[cfg(windows)]
+            if let Some(family) = family::ours() {
+                family.until_alone();
+            }
+            return result;
         }
         // The desktop reads the hosted output. Standalone launches keep one log across restarts.
         let log = if self.hosted {

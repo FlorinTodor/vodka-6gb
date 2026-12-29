@@ -88,12 +88,25 @@ pub(super) extern "system" fn disable_calls(module: HMODULE) -> i32 {
     unsafe { host::DisableThreadLibraryCalls(module) }
 }
 
+pub(super) fn benchmark() -> bool {
+    std::env::var_os("VODKA_NATIVE_BENCHMARK").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+// VIrage supplies its port command even to a prepared Native executable.
+// Only the title arguments after the separator belong to the game.
+fn title_arguments(args: &[String], benchmark: bool) -> &[String] {
+    if benchmark && matches!(args, [run, _, execute, ..] if run == "run" && execute == "--execute") {
+        return args.iter().position(|arg| arg == "--").map_or(&[], |i| &args[i + 1..]);
+    }
+    args
+}
+
 fn arguments() -> &'static shared::TitleArgs {
     static ARGS: OnceLock<shared::TitleArgs> = OnceLock::new();
     ARGS.get_or_init(|| {
         // Both launchers pass the game arguments directly, including a restart's replacements.
         let args: Vec<_> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
-        shared::TitleArgs::new(&game().folder.join(PROGRAM), &args)
+        shared::TitleArgs::new(&game().folder.join(PROGRAM), title_arguments(&args, benchmark()))
     })
 }
 
@@ -141,6 +154,15 @@ mod tests {
     use super::*;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, GetLastError};
+
+    #[test]
+    fn native_benchmark_drops_the_runner_prefix_only_for_its_own_launch() {
+        let args = ["run", "game.exe", "--execute", "--", "-skipToIIS"].map(String::from);
+        assert_eq!(title_arguments(&args, true), &args[4..]);
+        assert!(title_arguments(&args[..3], true).is_empty());
+        assert_eq!(title_arguments(&args, false), &args);
+        assert_eq!(title_arguments(&args[4..], true), &args[4..]);
+    }
 
     #[test]
     fn title_images_use_the_original_filename_only() {

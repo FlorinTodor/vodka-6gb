@@ -16,6 +16,8 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 
 use super::imports::Ours;
 
+mod audio;
+
 #[path = "../../../../../crates/larp-hle/src/modules/placement/boost.rs"]
 mod boost;
 
@@ -90,9 +92,11 @@ struct Begins {
 unsafe extern "system" fn begins(at: *mut c_void) -> u32 {
     // SAFETY: made by `create` for this thread alone.
     let Begins { routine, own } = *unsafe { Box::from_raw(at.cast::<Begins>()) };
+    audio::begin();
     near_nothing_is_nothing();
     // SAFETY: the engine's routine, with what it wants to have there.
     let result = routine.map_or(0, |routine| unsafe { routine(own) });
+    audio::finish();
     boost::finished();
     result
 }
@@ -153,8 +157,7 @@ extern "system" fn priority(thread: HANDLE, wish: i32) -> i32 {
             processors,
         )
     });
-    // SAFETY: the engine's thread.
-    unsafe { SetThreadPriority(thread, at_most(wish, limit)) }
+    audio::set_priority(thread, at_most(wish, limit))
 }
 
 extern "system" fn process_boost(process: HANDLE, off: i32) -> i32 {

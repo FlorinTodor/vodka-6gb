@@ -149,33 +149,59 @@ fn exports(mut find: impl FnMut(PCSTR) -> FARPROC) -> Option<(Proc, Proc)> {
     Some((find(s!("AvSetMmThreadCharacteristicsW"))?, find(s!("AvRevertMmThreadCharacteristics"))?))
 }
 
-struct ProAudio {
+/// A successful Pro Audio registration belongs to the calling thread.
+pub struct ProAudio {
     task: HANDLE,
     revert: Revert,
-    _library: Avrt,
+    _thread: std::marker::PhantomData<*mut ()>,
 }
 
 impl ProAudio {
-    fn start() -> windows::core::Result<Self> {
+    /// Both decoder workers and time-critical game threads honor the installed sound setting.
+    pub fn requested() -> bool {
+        super::SOUND.get().is_some_and(|sound| sound.mmcss)
+    }
+
+    pub fn for_game_thread() -> Option<Self> {
+        register(Self::requested(), Self::start)
+    }
+
+    fn functions() -> windows::core::Result<(Set, Revert)> {
+        static FUNCTIONS: std::sync::OnceLock<(Set, Revert)> = std::sync::OnceLock::new();
+        if let Some(&pair) = FUNCTIONS.get() {
+            return Ok(pair);
+        }
         // SAFETY: the terminated library name is resolved only in the system directory.
         let library = Avrt(unsafe { LoadLibraryExW(w!("avrt.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? });
         // SAFETY: the library remains loaded and both names are terminated.
         let (set, revert) = exports(|name| unsafe { GetProcAddress(library.0, name) }).ok_or_else(Error::from_thread)?;
-        // SAFETY: the two system exports have these respective AVRT signatures. Keep the library until after revert.
-        let (set, revert) = unsafe { (std::mem::transmute::<Proc, Set>(set), std::mem::transmute::<Proc, Revert>(revert)) };
+        // SAFETY: the two system exports have these respective AVRT signatures.
+        let pair = unsafe {
+            (std::mem::transmute::<Proc, Set>(set), std::mem::transmute::<Proc, Revert>(revert))
+        };
+        if FUNCTIONS.set(pair).is_ok() {
+            // Keep one system module reference for the process. A thread-local guard must never
+            // unload a DLL while Windows is detaching the thread. Concurrent loads drop their extra references.
+            std::mem::forget(library);
+        }
+        Ok(pair)
+    }
+
+    fn start() -> windows::core::Result<Self> {
+        let (set, revert) = Self::functions()?;
         let mut index = 0;
         // SAFETY: the task name is terminated and the index remains writable for this call.
         let task = unsafe { set(w!("Pro Audio").as_ptr(), &mut index) };
         if task.is_invalid() {
             return Err(Error::from_thread());
         }
-        Ok(Self { task, revert, _library: library })
+        Ok(Self { task, revert, _thread: std::marker::PhantomData })
     }
 }
 
 impl Drop for ProAudio {
     fn drop(&mut self) {
-        // SAFETY: the worker owns this successful registration for its entire loop.
+        // SAFETY: only the thread that registered the task can own and release this guard.
         let _ = unsafe { (self.revert)(self.task) };
     }
 }
@@ -186,11 +212,11 @@ fn register<T>(requested: bool, start: impl FnOnce() -> windows::core::Result<T>
     }
     match start() {
         Ok(task) => {
-            tracing::info!("sound: Pro Audio scheduling active for this worker");
+            tracing::info!("sound: Pro Audio scheduling active for this thread");
             Some(task)
         }
         Err(e) => {
-            tracing::warn!("sound: Pro Audio registration failed, keeping the worker priority: {e}");
+            tracing::warn!("sound: Pro Audio registration failed, keeping the thread priority: {e}");
             None
         }
     }

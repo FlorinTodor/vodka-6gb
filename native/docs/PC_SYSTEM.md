@@ -623,8 +623,12 @@ disk. "All as it was in the beginning" keeps what was there as `bindings.ini.old
 threads at the mixer's importance: its waves (XMA2), its streams (Opus), its reverb. The mixer never waits for a decoder; when a voice is about to fall
 silent it decodes a frame itself. Every ten seconds the log says how many voices began, and how often something was late.
 
-Steadier sound asks the workers to register for Windows Pro Audio scheduling. If the request fails, the log reports it and the workers keep decoding.
-It also sets the XMA queue target to 150 ms at each voice's decoder rate. Each queue has room for the last whole frame crossing the target.
+Steadier sound asks decoder workers and time-critical game threads to register for Windows Pro Audio scheduling
+(`LARP_AUDIO_MMCSS=1`). A game thread registers on its own first instruction if raised while suspended, or
+when it raises its own priority. Lowering its own priority ends the registration. Changes from another thread
+after startup cannot register or unregister it. Registration failure leaves the thread running at its current priority.
+
+Steadier sound also sets the XMA queue target to 150 ms at each voice's decoder rate. Each queue has room for the last whole frame crossing the target.
 Without a buffer setting, each voice still holds four frames. The [launch options](../README.md#desktop-launch-options) describe the two overrides.
 
 With `LARP_STEREO_AUDIO=1`, Native uses the same shared-mode stereo mix as Normal on the default Windows output. This lets the endpoint's effects,

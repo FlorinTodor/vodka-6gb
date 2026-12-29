@@ -38,6 +38,7 @@ mod spatial;
 mod spatial_core;
 mod xma;
 
+pub use crew::ProAudio;
 pub use imports::imports;
 
 /// What the library needs from the program around it.

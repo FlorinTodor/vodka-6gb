@@ -86,6 +86,7 @@ pub(crate) trait Shots: Send {
 }
 
 /// What the window showed.
+#[derive(Clone)]
 pub(crate) struct Shot {
     pub(crate) size: [u32; 2],
     pub(crate) format: DXGI_FORMAT,
@@ -376,9 +377,12 @@ impl State {
                     flight.fsr = self.fsr.context.clone();
                 }
             }
+            let scene_shot = generated.is_none() && self.shots.wants(frame);
+            let photo = if generated.is_none() { pictures::claim_photo() } else { None };
+            let [before_panels, after_panels] = readback_passes(photo.is_some(), scene_shot, !panes.is_empty());
             // SAFETY: the submitter holds both engine planes through the two submissions.
             // Each flight retains its resources, sheets and private descriptor slots.
-            let read = unsafe {
+            let reads = unsafe {
                 if let Some(t) = &generated {
                     framegen::turn(&list, t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 }
@@ -397,22 +401,38 @@ impl State {
                 if let Some(t) = &generated {
                     framegen::turn(&list, t, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 }
+                let before = if before_panels {
+                    barrier(&list, buffer, Use::Target, Use::CopiedFrom);
+                    let read = read_back(&self.device, &list, buffer).ok();
+                    barrier(&list, buffer, Use::CopiedFrom, Use::Target);
+                    read
+                } else {
+                    None
+                };
                 for pane in &panes {
                     let sheet = Sheet::of(&mut self.sheets, &self.device, pane, self.air.fence.GetCompletedValue());
                     let laid = sheet.and_then(|at| self.pass.lay(&self.device, &list, format, pane, at, chain.white));
                     if let Err(why) = laid { note(&mut self.whys, format!("a panel: {why}")); }
                 }
                 let mut now = Use::Target;
-                let read = if generated.is_none() && self.shots.wants(frame) {
+                let after = if after_panels {
                     barrier(&list, buffer, now, Use::CopiedFrom);
                     now = Use::CopiedFrom;
-                    Some(read_back(&self.device, &list, buffer)?)
+                    match read_back(&self.device, &list, buffer) {
+                        Ok(read) => Some(read),
+                        Err(why) if scene_shot => return Err(why),
+                        Err(_) => None,
+                    }
                 } else {
                     None
                 };
                 barrier(&list, buffer, now, Use::Shown);
-                read
+                [before, after]
             };
+            let reading = reads.iter().any(Option::is_some);
+            // A failed Signal or wait can leave submitted copies in progress.
+            // Their destinations stay with this list until fence completion.
+            flight.readbacks = reads;
             if let Some(intel) = &mut chain.intel {
                 let tags = match (generator, &inputs, &bare) {
                     (Some(Generator::Xess(n)), Some(i), Some((t, _))) => Some((i, t, n)),
@@ -447,10 +467,28 @@ impl State {
                 shown = 2;
                 continue;
             }
-            if let Some((bytes, footprint)) = read {
+            if reading {
                 self.air.settle(&self.queue)?;
-                let shot = Shot { size, format, pitch: footprint.RowPitch as usize, rows: mapped(&bytes)?, white: chain.white };
-                self.shots.take(frame, shot);
+                let [before, after] = std::mem::take(&mut self.air.all[n].readbacks);
+                let shot = |(bytes, footprint): Readback| {
+                    mapped(&bytes).map(|rows| Shot { size, format, pitch: footprint.RowPitch as usize, rows, white: chain.white })
+                };
+                let mut composed = after.map(shot);
+                if let Some(send) = photo {
+                    let result = if before_panels {
+                        before.map(shot)
+                    } else if scene_shot {
+                        composed.clone()
+                    } else {
+                        composed.take()
+                    };
+                    if let Some(Ok(picture)) = result {
+                        let _ = send.send(picture);
+                    }
+                }
+                if let Some(picture) = composed {
+                    self.shots.take(frame, picture?);
+                }
             }
             if let Some(deadline) = due {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -602,6 +640,24 @@ unsafe fn barrier(list: &ID3D12GraphicsCommandList7, buffer: &ID3D12Resource, fr
     unsafe { list.Barrier(&group) };
 }
 
+// Title photos exclude Native panels. Scene captures include them. Without
+// panels a single readback serves both callers.
+fn readback_passes(photo: bool, scene: bool, panels: bool) -> [bool; 2] {
+    [photo && panels, scene || (photo && !panels)]
+}
+
+#[test]
+fn photo_and_scene_share_only_when_no_panels_intervene() {
+    for panels in [false, true] {
+        assert_eq!(readback_passes(false, false, panels), [false, false]);
+        assert_eq!(readback_passes(false, true, panels), [false, true]);
+        assert_eq!(readback_passes(true, false, panels), [panels, !panels]);
+        assert_eq!(readback_passes(true, true, panels), [panels, true]);
+    }
+}
+
+type Readback = (ID3D12Resource, D3D12_SUBRESOURCE_FOOTPRINT);
+
 /// Records a copy of `buffer`, which is to be copied from, into memory of the processor's.
 ///
 /// # Safety
@@ -743,6 +799,7 @@ struct Flight {
     open: bool,
     until: u64,
     pictures: Vec<Arc<Tex>>,
+    readbacks: [Option<Readback>; 2],
     inputs: Option<(Arc<framegen::Copies>, ID3D12Resource)>,
     fsr: Option<fsrfg::Held>,
     nr: Option<nr::Held>,
@@ -827,7 +884,8 @@ impl Air {
                     list.Close().map_err(err("the present's list"))?;
                     (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
                 };
-                self.all.push(Flight { warp: None, copies: None, nr: None, allocator, list, open: false, until: 0, pictures: Vec::new(), inputs: None, fsr: None });
+                self.all.push(Flight { warp: None, copies: None, nr: None, allocator, list, open: false, until: 0, pictures: Vec::new(),
+                    readbacks: [None, None], inputs: None, fsr: None });
                 self.all.len() - 1
             }
         };
@@ -835,6 +893,7 @@ impl Air {
         let f = &mut self.all[i];
         f.copies = None;
         f.pictures.clear();
+        f.readbacks = [None, None];
         f.inputs = None;
         f.fsr = None;
         f.nr = None;

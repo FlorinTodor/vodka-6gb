@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 18] = [
+const PAIRS: [(u128, u128); 21] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -21,6 +21,9 @@ const PAIRS: [(u128, u128); 18] = [
     (0xaf406016_e850_4aa8_a88d_2f3dcb9dac7e, 0x0b9d556e_ab70_43f4_baa0_9999ac4cb040),
     (0x0dd112ac_7c24_448c_b92b_3960fb5bd30c, 0xb09d803c_2414_4a05_82c6_66dfdc9e9a44),
     (0x0dd112ac_7c24_448c_b92b_3960fb5bd30c, 0x2d42fea5_e71d_4b76_97cd_c50afbb3ae5d),
+    (0x03f0fe74_fdd9_4e5c_b630_f9339c47acc5, 0x35f07670_706e_4bfb_9476_090798c5ebf3),
+    (0x1b339674_328d_4283_a200_3171f18d3639, 0x1b339674_328d_4283_a200_3171f18d3639),
+    (0xa4f1aee2_4bf1_4485_b008_a7c26d52ac27, 0x22e672d7_b4e3_406c_bd50_8f0d25236f9e),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -81,7 +84,7 @@ fn the_title_and_feature_table_match_native_direct_calls() {
     let has = method!(features, 3, extern "system" fn(This, u32) -> bool);
     for n in (0..=22).chain([u32::MAX]) {
         assert_eq!(has(features, n), title::has(n));
-        assert_eq!(has(features, n), matches!(n, 0 | 2 | 4..=8 | 10..=16 | 18 | 20));
+        assert_eq!(has(features, n), matches!(n, 0..=2 | 4..=16 | 18 | 20));
     }
 }
 
@@ -493,4 +496,66 @@ fn the_store_uses_the_manifest_product_and_an_initialized_response() {
     assert!(bytes[19..].iter().all(|&byte| byte == 0));
     // SAFETY: no callback or pending call remains.
     unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn display_interfaces_reject_unknown_modes_uris_and_null_output() {
+    let hdr = object(18, &display::HDR_OBJECT);
+    let enable = method!(hdr, 4, extern "system" fn(This, u32, *mut c_void) -> u32);
+    assert_eq!(enable(hdr, 2, null_mut()), 0);
+    let shell = object(19, &display::SHELL_OBJECT);
+    let launch = method!(shell, 3, extern "system" fn(This, *const c_void, *const c_char) -> i32);
+    assert_eq!(launch(shell, null(), c"unavailable:".as_ptr()), xgameruntime::NOT_SUPPORTED);
+    let acquire = method!(shell, 4, extern "system" fn(This, *mut *mut c_void) -> i32);
+    let close = method!(shell, 5, extern "system" fn(This, *mut c_void));
+    assert_eq!(acquire(shell, null_mut()), E_INVALIDARG);
+    assert_eq!(title::stay_on(null_mut()).0, E_INVALIDARG);
+    close(shell, null_mut());
+    title::release_display(0);
+    let photo = object(20, &display::CAPTURE_OBJECT);
+    let take = method!(photo, 5, extern "system" fn(This, *const c_void, *mut c_void) -> i32);
+    assert_eq!(take(photo, null(), null_mut()), E_INVALIDARG);
+}
+
+#[test]
+#[ignore = "requires LARP_DATA_DIR set to a new photo-fixture folder under TEMP"]
+fn an_offline_photo_request_returns_the_written_sdr_file() {
+    use crate::render::{pictures, screen::Shot};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    let dir = std::env::temp_dir().join("photo-fixture");
+    assert_eq!(larp_core::Config::load().unwrap().data_dir, dir);
+    assert!(!dir.exists());
+    let photo = object(20, &display::CAPTURE_OBJECT);
+    let take = method!(photo, 5, extern "system" fn(This, *const c_void, *mut c_void) -> i32);
+    let producer = std::thread::spawn(|| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(send) = pictures::claim_photo() {
+                let frame = Shot { size: [1, 1], format: DXGI_FORMAT_R8G8B8A8_UNORM, pitch: 4, rows: vec![1, 2, 3, 255], white: 0.0 };
+                assert!(send.send(frame).is_ok());
+                break;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let mut output = [u16::MAX; 128];
+    assert_eq!(take(photo, null(), output[1..].as_mut_ptr().cast()), 0);
+    producer.join().unwrap();
+    assert_eq!((output[0], output[126], output[127]), (u16::MAX, 1, u16::MAX));
+    let name = output[1..126].iter().flat_map(|word| word.to_ne_bytes()).collect::<Vec<_>>();
+    let id = CStr::from_bytes_until_nul(&name).unwrap().to_str().unwrap();
+    assert!(id.starts_with("photo-") && id.bytes().all(|c| c == b'-' || c.is_ascii_alphanumeric()));
+    let file = dir.join("screenshots").join(format!("{id}.png"));
+    let png = std::fs::read(&file).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+    let mut out = [0; 16];
+    let (rows, code) = zlib_rs::decompress_slice(&mut out, &png[41..41 + len], Default::default());
+    assert_eq!(code, zlib_rs::ReturnCode::Ok);
+    assert_eq!(rows, [0, 1, 2, 3]);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir.join("screenshots")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

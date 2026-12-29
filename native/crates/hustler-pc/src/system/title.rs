@@ -9,6 +9,7 @@ use windows::core::HRESULT;
 
 use super::imports::Ours;
 use super::services::storage::{self, SpaceInfo as Room};
+use super::services::display;
 use super::services::xstore;
 use super::tasks::Block;
 use super::{game, put, put_text, text};
@@ -18,12 +19,14 @@ use super::{game, put, put_text, text};
 /// Whether a part of the system is there at all, by the console's numbers.
 pub(super) extern "system" fn has(part: u32) -> bool {
     const ACCESSIBILITY: u32 = 0;
+    const CAPTURE: u32 = 1;
     const TASKS: u32 = 2;
     const DISPLAY: u32 = 4;
     const GAME: u32 = 5;
     const INVITES: u32 = 6;
     const SAVES: u32 = 7;
     const GAME_UI: u32 = 8;
+    const LAUNCHER: u32 = 9;
     const NETWORK: u32 = 10;
     const PACKAGE: u32 = 11;
     const STORAGE: u32 = 12;
@@ -33,7 +36,7 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const QUEUES: u32 = 16;
     const PLAYER: u32 = 18;
     const EVENTS: u32 = 20;
-    [ACCESSIBILITY, TASKS, DISPLAY, GAME, INVITES, SAVES, GAME_UI, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER, EVENTS]
+    [ACCESSIBILITY, CAPTURE, TASKS, DISPLAY, GAME, INVITES, SAVES, GAME_UI, LAUNCHER, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER, EVENTS]
         .contains(&part)
 }
 
@@ -88,25 +91,7 @@ pub(super) extern "system" fn machine(out: *mut Machine) -> *mut Machine {
 
 /// Both preferences ask for HDR. Windows already chose the refresh rate and colour space together.
 pub(super) extern "system" fn high_range(wish: u32, out: *mut [f32; 3]) -> u32 {
-    range_result(wish, out, crate::render::hdr::title_info)
-}
-
-fn range_result(wish: u32, out: *mut [f32; 3], query: impl FnOnce() -> Result<Option<[f32; 3]>, ()>) -> u32 {
-    // PreferHdr = 0, PreferRefreshRate = 1. Neither is a request to turn it off.
-    if wish > 1 {
-        return 0;
-    }
-    match query() {
-        Err(()) => 0, // Unknown
-        Ok(None) => 2, // Disabled
-        Ok(Some(info)) => {
-            if !out.is_null() {
-                // SAFETY: the title supplies room for minimum, peak and full-frame luminance.
-                unsafe { out.write_unaligned(info) };
-            }
-            1 // Enabled
-        }
-    }
+    display::try_enable_hdr(&display::HDR_OBJECT, wish, out.cast())
 }
 
 #[test]
@@ -114,22 +99,22 @@ fn hdr_preferences_and_optional_luminance() {
     let info = [0.001, 800.0, 350.0];
     for wish in [0, 1] {
         let mut out = [0.0; 3];
-        assert_eq!(range_result(wish, &mut out, || Ok(Some(info))), 1);
-        assert_eq!(range_result(wish, std::ptr::null_mut(), || Ok(Some(info))), 1);
-        assert_eq!(range_result(wish, &mut out, || Ok(None)), 2);
-        assert_eq!(range_result(wish, &mut out, || Err(())), 0);
+        assert_eq!(display::hdr_result(wish, &mut out, Ok(Some(info))), 1);
+        assert_eq!(display::hdr_result(wish, std::ptr::null_mut(), Ok(Some(info))), 1);
+        assert_eq!(display::hdr_result(wish, &mut out, Ok(None)), 2);
+        assert_eq!(display::hdr_result(wish, &mut out, Err(())), 0);
         assert_eq!(out, info);
     }
     assert_eq!(high_range(2, std::ptr::null_mut()), 0);
 }
 
-/// The screen stays on as long as the game runs, whether it asks for that or not.
 pub(super) extern "system" fn stay_on(out: *mut usize) -> HRESULT {
-    put(out, HANDLE)
+    HRESULT(display::acquire_deferral(&display::SHELL_OBJECT, out.cast()))
+}
+pub(super) extern "system" fn release_display(handle: usize) {
+    display::close_deferral(&display::SHELL_OBJECT, handle as *mut _)
 }
 
-/// For what has a handle and nothing behind it.
-const HANDLE: usize = 1;
 pub(super) extern "system" fn nothing(_: usize) {}
 
 /// Which kind of console the engine takes this for: 6 is a Series S, 7 a Series X. (It lays its memory out by that, and picks its settings.)
@@ -284,7 +269,7 @@ mod tests {
         let at = &raw mut made;
         assert_eq!(machine(at), at);
         assert_eq!((said(&made.family), said(&made.model), made.system), ("Xbox".into(), "A PC".into(), [10, 0, 22000, 0]));
-        assert!(has(10) && !has(1));
+        assert!(has(10) && has(1) && has(9) && !has(17));
     }
 
     #[test]
@@ -302,10 +287,12 @@ mod tests {
 
     #[test]
     fn owned_is_what_the_player_says_they_own() {
+        let mut context = 0;
+        assert_eq!(store(0, &mut context), S_OK);
         let one = block(std::ptr::null(), std::ptr::null_mut(), None);
         for (product, owned) in [(c"9abc", true), (c"9ABC", true), (c"9ABCD", false), (c"", false)] {
             let mut licence_of = 0;
-            assert_eq!(licence_async(HANDLE, product.as_ptr(), one), S_OK);
+            assert_eq!(licence_async(context, product.as_ptr(), one), S_OK);
             assert_eq!(licence(one, &mut licence_of), S_OK);
             assert_eq!(is_owned(licence_of), owned, "{product:?}");
         }

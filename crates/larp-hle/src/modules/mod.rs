@@ -44,6 +44,11 @@ pub mod xuser;
 use crate::HleModule;
 use crate::runtime::{self, title as service_title};
 use kernel::GetUserDefaultLocaleName as package_language;
+use larp_gpu::capture::photo::capture_png;
+
+fn display_info(_: u32) -> Result<Option<[f32; 3]>, ()> {
+    Ok(larp_gpu::hdr::title_display_info())
+}
 
 fn package_folder() -> Option<std::path::PathBuf> {
     let exe = runtime::main_image().and_then(runtime::image_path)?;

@@ -320,6 +320,12 @@ information service is unreachable, including certificate checks.
 Both persistent storage interfaces and the direct calls use the same path and quota. A short path buffer returns `E_FAIL`.
 Space requests complete through the task queue. A request above the remaining quota returns `E_ABORT`.
 
+The display service shares the direct HDR answer and the shell's display deferral handles. The process also keeps the screen
+awake during play. The shell refuses URI launches. Photo mode requests the next real picture with the game's own interface,
+before the Native panels appear. Scene captures retain the panels. Photo mode
+waits up to two seconds for readback. The caller writes a full-size SDR PNG to `<data>/screenshots`. A failed readback,
+timeout or file collision leaves the result untouched. Test scene captures keep their own frame schedule.
+
 The helper rejects other pairs and logs each pair of calling locations once.
 
     the game asks for a service there is none of: +55dce7c, asked at +5a75f9e

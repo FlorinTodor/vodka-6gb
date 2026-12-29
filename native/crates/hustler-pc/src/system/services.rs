@@ -14,6 +14,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
 use super::tasks::{lock, xasync};
 use super::{Game, files, game, game as service_title, put, saves, tasks, title, user};
+use crate::render::pictures::capture_png;
 use title::language as package_language;
 
 #[path = "../../../../../crates/larp-hle/src/modules/xgame_abi.rs"]
@@ -44,12 +45,21 @@ pub(super) mod storage;
 pub(super) mod xpackage;
 #[path = "../../../../../crates/larp-hle/src/modules/xstore.rs"]
 pub(super) mod xstore;
+#[path = "../../../../../crates/larp-hle/src/modules/display.rs"]
+pub(super) mod display;
 use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
-    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES,
+    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES, display::INTERFACES,
 ];
+
+fn display_info(preference: u32) -> Result<Option<[f32; 3]>, ()> {
+    if preference > 1 {
+        return Err(());
+    }
+    crate::render::hdr::title_info()
+}
 
 fn package_folder() -> Option<std::path::PathBuf> {
     Some(game().folder.clone())
@@ -154,7 +164,7 @@ services! {
     0x55D_EA0C BD0 title::machine;
     0x55D_CDFC R30 title::high_range;
     0x55D_EC88 D30 title::stay_on;
-    0x55D_ECF8 B30 title::nothing;
+    0x55D_ECF8 B30 title::release_display;
     0x55E_09A0 R40 title::folder;
     0x55E_0A34 D30 title::room;
     0x55E_0E30 R30 title::network;
@@ -375,7 +385,7 @@ mod tests {
         assert_eq!(query_service(p, i, &mut out), S_OK);
         assert_eq!(out, &raw const speech::OBJECT as usize);
         assert!(title::has(0) && title::has(13));
-        assert!(!title::has(1) && !title::has(17));
+        assert!(title::has(1) && title::has(9) && !title::has(17));
         let null = std::ptr::null();
         for (provider, interface) in [(null, i), (p, null), (p, p), (i, i), (i, p)] {
             out = 1;

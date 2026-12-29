@@ -86,6 +86,8 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-hle/src/modules/xpackage.rs",
                                "crates/larp-hle/src/modules/xstore.rs", "crates/larp-hle/src/runtime/manifest.rs",
                                "crates/larp-game/src/manifest.rs",
+                               "crates/larp-hle/src/modules/display.rs", "crates/larp-gpu/src/capture/photo/shared.rs",
+                               "crates/larp-gpu/src/primitive/half.rs",
                                "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
                                "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
                                "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",

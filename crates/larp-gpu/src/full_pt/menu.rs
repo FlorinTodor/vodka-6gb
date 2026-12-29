@@ -29,14 +29,14 @@ pub const TAKEN: [(&str, &str, &str); 14] = [
     ("water_lighting_quality", "Replaced nearby", "Sea, rivers and pools near you are lit by our rays. It still counts in the distance."),
     ("frame_generation", "Keep off", "Never tested with path tracing. The launcher turns it off at each start."),
     ("raw_reflections", "Keep off", "It changes the very steps path tracing uses. Never tested together."),
-    ("neural_rendering", "Keep off", "Never tested with path tracing. The launcher turns it off at each start."),
+    ("neural_rendering", "Switched off", "Paused while path tracing runs. Your setting applies again when path tracing stops or pauses."),
 ];
 
 /// What becomes of this setting now, if path tracing takes it over.
 pub fn takes(key: &str) -> Option<&'static str> {
     let c = enabled().then(|| *CONTROL.lock().unwrap_or_else(|e| e.into_inner())).filter(|c| c.on)?;
     let how = TAKEN.iter().find(|t| t.0 == key)?.1;
-    let ours = how == "Forced on" || c.strength > 0.0 && hindered().is_none();
+    let ours = how == "Forced on" || super::whole(&c, hindered().is_none()) != 0;
     (ours && (how == "Forced on" || how == "Switched off" || how.starts_with("Replaced"))).then_some(how)
 }
 
@@ -93,7 +93,13 @@ pub fn status() -> Option<Status> {
 
 pub fn turn(on: bool) {
     CONTROL.lock().unwrap_or_else(|e| e.into_inner()).on = on;
+    sync_neural_rendering();
     tracing::info!(on, "PT full: menu");
+}
+
+/// Keep the F10 switch and the renderer in step even between gathers.
+pub fn sync_neural_rendering() -> bool {
+    enabled() && super::lighting(|| hindered().is_none()).1 != 0
 }
 
 pub fn side_by_side(split: bool) {
@@ -126,6 +132,46 @@ pub fn take(i: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neural_rendering_follows_live_light_and_resumes_only_if_requested() {
+        use super::super::lighting;
+        use crate::dlss::nr;
+
+        // The renderer and its switches are process globals.
+        const CHILD: &str = "LARP_TEST_PT_NR";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1").env("VODKA_PT_FULL", "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let frame = |ready| lighting(|| ready).1 != 0;
+        assert_eq!(TAKEN.iter().find(|row| row.0 == "neural_rendering").unwrap().1, "Switched off");
+        nr::ask(Some(true));
+        assert!(!frame(false) && nr::asked()); // Still preparing at startup.
+        assert!(frame(true) && !nr::asked());
+        side_by_side(true);
+        assert!(frame(true) && !nr::asked());
+        nr::ask(Some(true)); // A late request must not slip through.
+        assert!(frame(true) && !nr::asked());
+        turn(false);
+        assert!(nr::asked() && nr::epoch() == 0);
+        assert!(!frame(true) && nr::asked());
+        turn(true);
+        assert!(frame(true) && !nr::asked());
+        assert!(!frame(false) && nr::asked()); // Paused.
+        assert!(frame(true) && !nr::asked());
+        CONTROL.lock().unwrap().read("strength=0");
+        assert!(!frame(true) && nr::asked());
+        nr::ask(Some(false));
+        CONTROL.lock().unwrap().read("strength=1");
+        assert!(frame(true) && !nr::asked());
+        turn(false);
+        assert!(!nr::asked());
+    }
 
     #[test]
     fn profiles_differ_and_the_usual_one_is_how_it_starts() {

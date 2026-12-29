@@ -40,9 +40,9 @@ const KEYS: [(&str, &str); 9] = [
 /// ([`larp_gpu::path_tracing::TAKEN`]).
 const TAKES: [(&str, &str); 4] = [
     ("Forced on", "Ray Reconstruction. Upscaling must be DLSS"),
-    ("Switched off", "The game's own global illumination and reflections: ours take their place"),
+    ("Switched off", "The game's global illumination and reflections, and Neural Rendering"),
     ("Replaced", "Sun shadows, local light shadows, water lighting near you"),
-    ("Keep off", "Frame generation, Raw reflections, Neural Rendering. Soft shadows: Low"),
+    ("Keep off", "Frame generation, Raw reflections. Soft shadows: Low"),
 ];
 
 struct Menu {
@@ -90,9 +90,38 @@ pub(super) fn suspend() -> bool {
     m.open
 }
 
+/// F10 checks the run override both when editing and when saving a choice.
+/// Neural Rendering has no environment variable of its own. Pin only the
+/// effective value for the duration of the VODKA_PT_FULL override.
+fn pin_neural_rendering(s: &mut State, active: bool) -> bool {
+    const ITEM: Item = Item::Option("neural_rendering");
+    const WHY: &str = "Neural Rendering is off while path tracing runs. Press F3 to turn path tracing off.";
+    let Some(opt) = s.opts.iter_mut().find(|o| o.def.key == "neural_rendering" && o.def.env.is_none()) else { return false };
+    let mut dirty = opt.env.is_some() != active;
+    if dirty {
+        opt.env = active.then(|| ("off".into(), 0.0));
+        if active && s.menu.shown_index(ITEM).is_some() {
+            s.menu.pending = None;
+        }
+    }
+    if active && s.menu.open && s.menu.selected() == Some(ITEM) {
+        if s.menu.status.is_none() {
+            s.menu.report(Ok(()), WHY);
+            dirty = true;
+        }
+    } else if s.menu.status.as_ref().is_some_and(|status| status.text == WHY) {
+        s.menu.status = None;
+        dirty = true;
+    }
+    dirty
+}
+
 /// The menu's share of a poll: `None` leaves it to F10, else whether the title
 /// is to get nothing of it.
 pub(super) fn poll(s: &mut State, held: u32, raw_vks: &[u8], now: Instant) -> Option<bool> {
+    if tracing_::there() && pin_neural_rendering(s, tracing_::sync_neural_rendering()) && s.menu.open {
+        view::refresh(s, now, true);
+    }
     let mut m = menu();
     let key = raw_vks.contains(&F1);
     // (the exchange first: letting go of the key has to be noted too)
@@ -302,6 +331,54 @@ fn refresh(m: &mut Menu, now: Instant, dirty: bool) {
         overlay::show_path_tracing(view.clone());
         m.shown = Some(view);
     }
+}
+
+#[test]
+fn neural_rendering_pin_blocks_f10_without_changing_the_saved_choice() {
+    use crate::settings::{file, options};
+    use larp_overlay::settings::{Control, Row};
+
+    if !super::tests::isolated(&[("VODKA_PT_FULL", "1")]) { return }
+    let mut s = super::tests::closed_menu();
+    let ini = "[picture]\nneural_rendering = on\n";
+    s.path = std::env::temp_dir().join(format!("larp-pt-nr-{}.ini", std::process::id()));
+    std::fs::write(&s.path, ini).unwrap();
+    s.file = file::File::parse(ini);
+    s.opts = options(&s.path, &s.file);
+    s.menu.open = true;
+    let item = Item::Option("neural_rendering");
+    let now = Instant::now();
+    let row = |s: &mut State| {
+        let view = view::build(s);
+        let Row::Setting(row) = &view.rows[view.selected] else { panic!() };
+        row.control.clone()
+    };
+    assert!(act(&mut s, Action::Select(item), now));
+    assert_eq!(row(&mut s), Control::Switch(true));
+    assert!(act(&mut s, Action::Press, now));
+    assert!(s.menu.pending.is_some());
+    assert!(pin_neural_rendering(&mut s, true));
+    assert!(s.menu.pending.is_none());
+    assert!(s.menu.status.as_ref().unwrap().text.contains("path tracing"));
+    assert_eq!(row(&mut s), Control::Fixed("Off".into()));
+    for action in [Action::Press, Action::Step(1), Action::Reset] {
+        assert!(!act(&mut s, action, now));
+    }
+    let i = tracing_::TAKEN.iter().position(|row| row.0 == "neural_rendering").unwrap();
+    let line = tracing_tab::Line::Taken(i as u8);
+    assert_eq!(tracing_tab::info(&s, line).facts[0].1, "On");
+    assert_eq!(std::fs::read_to_string(&s.path).unwrap(), ini);
+    // No shaders in this process. The next poll restores the switch while PT waits.
+    assert!(tracing_::status().unwrap().hindered.is_some());
+    assert_eq!(poll(&mut s, 0, &[], now), None);
+    assert!(s.menu.status.is_none());
+    assert_eq!(row(&mut s), Control::Switch(true));
+    assert_eq!(tracing_tab::setting(&s, line).control, Control::Fixed("As you set it".into()));
+    assert!(act(&mut s, Action::Press, now));
+    assert!(act(&mut s, Action::Release, now));
+    assert_eq!(row(&mut s), Control::Switch(false));
+    assert!(std::fs::read_to_string(&s.path).unwrap().contains("neural_rendering = off"));
+    std::fs::remove_file(s.path).unwrap();
 }
 
 #[test]

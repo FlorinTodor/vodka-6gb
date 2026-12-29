@@ -112,6 +112,8 @@ fn figure(line: Line, status: &tracing_::Status) -> String {
         Line::Paths if !status.on => "None".into(),
         Line::Paths => format!("{}, up to {} bounces", status.paths, status.bounces),
         Line::Taken(_) if !status.on => "As you set it".into(),
+        Line::Taken(i) if TAKEN[i as usize].0 == "neural_rendering" =>
+            tracing_::takes("neural_rendering").unwrap_or("As you set it").into(),
         Line::Taken(i) => TAKEN[i as usize].1.into(),
         Line::Once => "Yours to change".into(),
         Line::Card => status.busy.map_or_else(unknown, |busy| format!("{busy:.0} % busy")),
@@ -152,7 +154,12 @@ pub(super) fn info(s: &State, line: Line) -> Info {
         }
         Line::Taken(i) => {
             if let Some(opt) = option(s, TAKEN[i as usize].0) {
-                info.facts = vec![("Your setting".into(), view::own_value(s, opt)), fact("With path tracing off", "Yours counts")];
+                let own = if opt.def.key == "neural_rendering" && opt.env.is_some() {
+                    opt.wanted.map_or_else(|| change::default_text(opt), |i| catalog::capital(opt.def.choices[i].text))
+                } else {
+                    view::own_value(s, opt)
+                };
+                info.facts = vec![("Your setting".into(), own), fact("With path tracing off", "Yours counts")];
             }
         }
         _ => (),

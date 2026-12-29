@@ -101,6 +101,7 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
                                "crates/larp-gpu/src/framewaits/sleeps.rs",
                                "apps/larp/src/record_room.rs",
+                               "crates/larp-gpu/src/copyback/pitch.rs",
                                "crates/larp-hle/src/modules/apu/workers/timing.rs",
                                "crates/larp-hle/src/modules/apu/workers/producer.rs",
                                "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",

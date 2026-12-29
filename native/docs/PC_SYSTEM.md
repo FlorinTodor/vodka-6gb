@@ -630,6 +630,11 @@ It goes both ways: the game lays rows into a texture (`laid_out`), and takes a l
 where the water of a river goes, for whatever swims in it: 64 by 64 texels at a time. (Until 12-23 it was told that there was no such function, and what
 swims in a river heard of no current.) The four questions it was never seen to ask have no answer yet; the log says which one if it does.
 
+The phone photo export and both JPEG readers now use the padded spacing of the item's own pixel rows.
+The [pitch correction from Aintor](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/0baee1c63ada3c19d5179c3addf86b0b3f8e9790)
+applies only when all three calls match the supported game build. Files and released items keep the original
+layout. The separate PNG screenshot service uses its own capture path.
+
 ## Films
 
 `system/movies.rs`. A library that comes with the game plays them. It is the processor's code alone. It is mapped beside the program and gets what it

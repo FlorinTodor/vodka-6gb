@@ -144,6 +144,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
 }
 
 fn last_things() {
+    crate::windowplace::flush();
     if !saves::settle(SAVES) {
         tracing::warn!("saves: not everything handed in is on disk yet, and the game ends");
     }

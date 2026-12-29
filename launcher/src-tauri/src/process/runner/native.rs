@@ -85,6 +85,10 @@ fn play_command(
         .arg(&config.paths.game_dir)
         .args(["--desktop-stop", id])
         .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
+    cmd.env_remove("LARP_DISPLAY");
+    if let Some(display) = crate::displays::launch_value(&launch.game_display) {
+        cmd.env("LARP_DISPLAY", display);
+    }
     if launch.weather_fix {
         cmd.env("LARP_WEATHER_FIX", "1");
     } else {
@@ -957,6 +961,21 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn separate_play_forwards_the_active_display_or_clears_it_for_last_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        let id = r"\\?\DISPLAY#TEST#uid2";
+        for (choice, expected) in [("last", None), ("invalid", None), ("primary", Some("primary")), (id, Some(id))] {
+            saved.launch.game_display = choice.into();
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            let value = cmd.get_envs().find(|(k, _)| *k == "LARP_DISPLAY").map(|(_, v)| v);
+            assert_eq!(value, Some(expected.map(std::ffi::OsStr::new)), "{choice}");
+        }
     }
 
     #[test]

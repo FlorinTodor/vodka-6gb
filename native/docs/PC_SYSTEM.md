@@ -446,6 +446,14 @@ was writing. At most 20 GB (`LARP_DSTORAGE_CACHE_GB`; 0 = none).
 
 ## The window
 
+The desktop renderer and separate Play button use the active profile's game display. Standalone play accepts the same choice through
+`--launcher-config` or, without a profile, `LARP_DISPLAY`. Use `primary` or a Windows display ID. With no explicit choice the game uses the
+last display saved in `game-window.json` beside its settings. An unavailable display falls back to the primary screen. The remembered choice
+survives a temporary override or disconnection until the player moves the window.
+
+Windowed play restores the frame inside the monitor's work area. Under Wine only the display is restored. Set `LARP_WINDOW_MEMORY=0`
+to disable reading and writing window state for a run. An explicit display still applies. Validation and offline preparation leave the file alone.
+
 `system/window.rs`. The engine makes one window and asks for its messages once a frame, on the same thread. The window is made here: over the whole
 screen it is on, or an ordinary one with an edge; Alt+Enter changes that, and it follows to another screen, or to another size of its own, also if that
 changed while it was minimised. A wish to close it ends the game. Keys and the mouse go to the input side first.

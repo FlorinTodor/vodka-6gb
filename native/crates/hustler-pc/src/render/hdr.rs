@@ -113,7 +113,7 @@ impl Display {
         };
         let name = match window {
             Some(w) => Some(window::display_name(w).ok_or(())?),
-            None => None,
+            None => window::first_display(),
         };
         let d = pick_output(&all, name).ok_or(())?;
         let peak = std::env::var("LARP_HDR_MAX_NITS").ok().and_then(|s| s.trim().parse().ok());

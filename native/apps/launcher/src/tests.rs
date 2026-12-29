@@ -895,6 +895,55 @@ fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
 }
 
 #[test]
+fn display_environment_is_scoped_to_play() {
+    const CHILD: &str = "VODKA_TEST_DISPLAY_CHOICE";
+    const DISPLAY: &str = r"\\.\DISPLAY2";
+    if env::var_os(CHILD).is_none() {
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::display_environment_is_scoped_to_play"])
+            .env(CHILD, "1").env("LARP_DISPLAY", DISPLAY).env("LARP_WINDOW_MEMORY", "0").output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        return;
+    }
+    let dir = Folder::new("display transport");
+    let get = |cmd: &Command, key: &str| cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v.map(OsStr::to_owned));
+    for options in [&[][..], &["--hosted"], &["--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let session = dir.session("play", options).unwrap();
+        for check in [false, true, false] {
+            let cmd = session.runtime(&dir.0, check);
+            assert_eq!(get(&cmd, "LARP_DISPLAY"), Some((!check).then(|| DISPLAY.into())));
+            assert_eq!(get(&cmd, "LARP_WINDOW_MEMORY"), Some((!check).then(|| "0".into())));
+        }
+    }
+    let path = dir.0.join("launcher-config.json");
+    fs::write(&path, r#"{"launch":{"gameDisplay":"last"}}"#).unwrap();
+    let last = dir.session("play", &["--launcher-config", path.to_str().unwrap()]).unwrap();
+    let prepare = dir.session("prepare", &[]).unwrap();
+    for session in [last, prepare] {
+        assert_eq!(get(&session.runtime(&dir.0, false), "LARP_DISPLAY"), Some(None));
+    }
+}
+
+#[test]
+fn display_choice_reaches_play_and_restarts_but_not_validation() {
+    let dir = Folder::new("display");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let id = r"\\?\DISPLAY#TEST#uid2";
+    for (choice, expected) in [("primary", Some("primary")), (id, Some(id)), ("last", None), ("invalid", None)] {
+        let data = serde_json::json!({"launch": {"gameDisplay": choice}, "profiles": {"inactive": {"gameDisplay": "primary"}}});
+        fs::write(&path, data.to_string()).unwrap();
+        let play = dir.session("play", &config).unwrap();
+        for check in [false, true, false] {
+            let cmd = play.runtime(&dir.0, check);
+            let value = cmd.get_envs().find(|(key, _)| *key == "LARP_DISPLAY").and_then(|(_, v)| v);
+            assert_eq!(value, if check { None } else { expected.map(OsStr::new) }, "{choice}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), data.to_string());
+    }
+}
+
+#[test]
 fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
     let dir = Folder::new("profile with spaces");
     let path = dir.0.join("launcher-config.json");

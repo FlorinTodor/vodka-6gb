@@ -215,6 +215,7 @@ fn set_up() -> Result<Option<usize>, String> {
         render::before_the_card(&places);
     }
     // The interactive collector also draws the game before its first restart.
+    crate::windowplace::remember_in(at.data.join("game-window.json"));
     // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
     let ultrawide = unsafe { crate::ultrawide::start_ultrawide(&at.game, &own.info) };
     // Collection can restart the process. Leave third-party startup for play.

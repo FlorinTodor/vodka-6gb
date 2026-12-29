@@ -17,6 +17,7 @@ mod reads;
 // VODKA Continued, 2026-12-27. Share the native restart handoff with the first-run collector.
 #[path = "../../../../restart.rs"]
 pub(crate) mod restart;
+mod runtime;
 mod saves;
 mod services;
 mod store;
@@ -157,6 +158,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     ending::install();
     let mut places = imports::places(&own.info, &[ours(base), game.answers.clone()].concat())?;
     places.extend(absent::places(&own.info)?);
+    places.extend(runtime::places(&own.info)?);
     places.extend(absent::upscaler(&own.info));
     places.extend(movies::places(&own.info, &game.folder, &game.copies, &[memory::imports(base), threads::imports()].concat())?);
     // SAFETY: the build all of these are for, by its hash.

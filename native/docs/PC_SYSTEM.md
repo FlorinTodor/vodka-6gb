@@ -304,6 +304,12 @@ The game reaches the console's services through 161 small functions of its own. 
 called one of its methods. Eighty-odd are replaced at their first instruction by ours. The table in `system/services.rs` lists each
 location, the instructions checked there and the replacement. No console library is loaded.
 
+Native also answers the eight named exports of `xgameruntime.dll` locally. The title can import them or ask for the library
+by name and look up a function. Startup and shutdown succeed without changing state. `QueryApiImpl` returns the same objects
+as the direct helper. An unknown pair leaves its output alone and reports an unsupported request. The direct helper retains
+its original failure code and clears the output. `XErrorReport` (feature 19) logs the error code locally and omits the
+title's free-form message, which may contain personal information.
+
 The replacement helper checks both the provider and the interface identifier. For the known accessibility pair it returns
 the same offline speech object as Normal. It lists no voices. Text and SSML each produce a valid 44-byte WAVE header with
 no audio samples, so narration is silent. Closed captions, high contrast and speech recognition remain unimplemented here.

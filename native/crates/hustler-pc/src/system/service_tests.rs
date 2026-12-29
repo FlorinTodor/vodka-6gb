@@ -51,6 +51,45 @@ fn the_offline_services_resolve_only_the_known_pairs() {
     }
 }
 
+#[test]
+fn named_queries_return_the_same_objects_and_leave_misses_untouched() {
+    use larp_pe::{ImageInfo, ImportEntry, ImportModule, ImportSymbol};
+    let entry = ImportEntry { symbol: ImportSymbol::Name { hint: 0, name: "QueryApiImpl".into() }, iat_slot_rva: 8 };
+    let library = ImportModule { dll: "XGameRuntime.dll".into(), entries: vec![entry] };
+    let info = ImageInfo { imports: vec![library], ..ImageInfo::default() };
+    let address = super::super::runtime::places(&info).unwrap()[0].1;
+    // SAFETY: the named export's signature is the one in Normal's xgameruntime.
+    let query: extern "system" fn(*const Guid, *const Guid, *mut *mut c_void) -> i32 = unsafe { std::mem::transmute(address) };
+    let pairs: Vec<_> = AREAS.iter().flat_map(|area| area.iter()).collect();
+    assert_eq!(pairs.len(), 26);
+    let sentinel = std::ptr::dangling_mut::<c_void>();
+    for &(provider, iid, object) in &pairs {
+        let mut direct = 0;
+        assert_eq!(query_service(provider, iid, &mut direct), S_OK);
+        let mut out = sentinel;
+        assert_eq!(query(provider, iid, &mut out), xgameruntime::S_OK);
+        assert_eq!(out as usize, direct);
+        assert_eq!(out.cast_const().cast::<Object>(), std::ptr::from_ref(*object));
+        assert_eq!(query(provider, iid, null_mut()), xgameruntime::NOT_SUPPORTED);
+        for p in [null(), provider as *const Guid] {
+            for i in [null(), iid as *const Guid] {
+                if p.is_null() || i.is_null() {
+                    out = sentinel;
+                    assert_eq!(query(p, i, &mut out), xgameruntime::NOT_SUPPORTED);
+                    assert_eq!(out, sentinel);
+                }
+            }
+        }
+        for &(_, other, _) in &pairs {
+            if !pairs.iter().any(|(p, i, _)| p == provider && i == other) {
+                out = sentinel;
+                assert_eq!(query(provider, other, &mut out), xgameruntime::NOT_SUPPORTED);
+                assert_eq!(out, sentinel);
+            }
+        }
+    }
+}
+
 type This = *const Object;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -87,7 +126,7 @@ fn the_title_and_feature_table_match_native_direct_calls() {
     let has = method!(features, 3, extern "system" fn(This, u32) -> bool);
     for n in (0..=22).chain([u32::MAX]) {
         assert_eq!(has(features, n), title::has(n));
-        assert_eq!(has(features, n), matches!(n, 0..=16 | 18 | 20));
+        assert_eq!(has(features, n), matches!(n, 0..=16 | 18..=20));
     }
 }
 

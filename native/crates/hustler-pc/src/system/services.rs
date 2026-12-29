@@ -228,17 +228,22 @@ extern "system" fn not_online(_: usize) -> HRESULT {
 }
 
 /// Only an exact provider and interface pair identifies the method layout.
+pub(super) fn service(provider: *const Guid, interface: *const Guid) -> Option<&'static Object> {
+    if provider.is_null() || interface.is_null() {
+        return None;
+    }
+    // SAFETY: QueryApiImpl takes two readable GUIDs. They can be embedded in packed data.
+    let pair = unsafe { (provider.read_unaligned(), interface.read_unaligned()) };
+    let mut interfaces = AREAS.iter().flat_map(|area| area.iter());
+    interfaces.find(|(p, i, _)| (*p, *i) == pair).map(|&(_, _, object)| object)
+}
+
 extern "system" fn query_service(provider: *const Guid, interface: *const Guid, out: *mut usize) -> HRESULT {
-    if !provider.is_null() && !interface.is_null() {
-        // SAFETY: QueryApiImpl takes two readable GUIDs. They can be embedded in packed data.
-        let pair = unsafe { (provider.read_unaligned(), interface.read_unaligned()) };
-        let mut interfaces = AREAS.iter().flat_map(|area| area.iter());
-        if let Some(&(_, _, object)) = interfaces.find(|(p, i, _)| (*p, *i) == pair) {
-            if out.is_null() {
-                return HRESULT(xgameruntime::NOT_SUPPORTED);
-            }
-            return put(out, std::ptr::from_ref(object) as usize);
+    if let Some(object) = service(provider, interface) {
+        if out.is_null() {
+            return HRESULT(xgameruntime::NOT_SUPPORTED);
         }
+        return put(out, std::ptr::from_ref(object) as usize);
     }
     static SAID: Mutex<BTreeSet<[usize; 2]>> = Mutex::new(BTreeSet::new());
     let mut up = [std::ptr::null_mut(); 2];

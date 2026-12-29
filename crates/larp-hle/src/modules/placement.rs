@@ -88,21 +88,8 @@ pub struct GroupAffinity {
     reserved: [u16; 3],
 }
 
-/// Processors the console gives a title, numbered from 0.
-const CONSOLE_PROCESSORS: usize = 14;
-
-/// Why the host has no core for each console processor.
-#[derive(Clone, Copy)]
-enum NoCores {
-    /// The host would not describe its cores.
-    NotTold,
-    /// Its processors are in more than one group: a thread's mask names
-    /// processors of one group only.
-    Groups,
-    /// It has this many cores of its fastest kind, fewer than the console
-    /// has processors.
-    Few(usize),
-}
+mod topology;
+use topology::{CONSOLE_PROCESSORS, NoCores, Placed, word};
 
 /// The host's cores of its fastest kind in the host's order, as the mask of
 /// each core's processors: the first [`CONSOLE_PROCESSORS`] of them, one
@@ -141,51 +128,11 @@ const CACHE: u32 = 2;
 /// (`GetLogicalProcessorInformationEx`): of each entry, its bytes.
 fn described(relation: u32) -> Option<Vec<Vec<u8>>> {
     let describe = host!("kernel32.dll", "GetLogicalProcessorInformationEx": extern "system" fn(u32, *mut u8, *mut u32) -> i32);
-    let mut len = 0u32;
-    describe(relation, std::ptr::null_mut(), &mut len);
-    // (In 8-byte words: the entries hold 8-byte masks.)
-    let mut words = vec![0u64; (len as usize).div_ceil(8)];
-    if len == 0 || describe(relation, words.as_mut_ptr().cast(), &mut len) == 0 {
-        return None;
-    }
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).take(len as usize).collect();
-    let mut entries = Vec::new();
-    let mut at = 0;
-    while at + 8 <= bytes.len() {
-        let size = word(&bytes, at + 4, 4) as usize;
-        if size < 8 || at + size > bytes.len() {
-            return None;
-        }
-        if word(&bytes, at, 4) as u32 == relation {
-            entries.push(bytes[at..at + size].to_vec());
-        }
-        at += size;
-    }
-    Some(entries)
+    topology::described(relation, |kind, buffer, len| describe(kind, buffer, len))
 }
 
-/// The `n` bytes of `bytes` at `at` as a number.
-fn word(bytes: &[u8], at: usize, n: usize) -> u64 {
-    bytes[at..at + n].iter().rev().fold(0u64, |v, &b| v << 8 | u64::from(b))
-}
-
-/// The host's cores: of each, its efficiency class and its processors.
 fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
-    /// A `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` of a core with one group:
-    /// relationship and size, flags, efficiency class, 20 reserved bytes,
-    /// the group count at 30, the group's mask at 32 and its number at 40.
-    const ENTRY: usize = 48;
-    let mut found = Vec::new();
-    for entry in described(CORE).ok_or(NoCores::NotTold)? {
-        if entry.len() < ENTRY {
-            return Err(NoCores::NotTold);
-        }
-        if word(&entry, 30, 2) != 1 || word(&entry, 40, 2) != 0 {
-            return Err(NoCores::Groups);
-        }
-        found.push((entry[9], word(&entry, 32, 8)));
-    }
-    Ok(found)
+    topology::classed_cores(described(CORE).ok_or(NoCores::NotTold)?)
 }
 
 /// The processors under the largest L3 cache(s), restricted to the fastest core class.
@@ -790,16 +737,7 @@ pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -
 }
 
 fn host_cores() -> Result<[u64; CONSOLE_PROCESSORS], NoCores> {
-    // (efficiency class, the core's processors)
-    let found = classed_cores()?;
-    // On a host with two kinds of core, the faster kind (the higher class).
-    let fastest = found.iter().map(|core| core.0).max().ok_or(NoCores::NotTold)?;
-    let mut masks: Vec<u64> = found.iter().filter(|core| core.0 == fastest && core.1 != 0).map(|core| core.1).collect();
-    masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
-    if masks.len() < CONSOLE_PROCESSORS {
-        return Err(NoCores::Few(masks.len()));
-    }
-    Ok(std::array::from_fn(|k| masks[k]))
+    topology::host_cores(&classed_cores()?)
 }
 
 /// The processors of `mask` as text: "8-12", "0-7, 13".
@@ -818,32 +756,6 @@ fn listed(mask: u64) -> String {
         out.push(if n - 1 == first { format!("{first}") } else { format!("{first}-{}", n - 1) });
     }
     out.join(", ")
-}
-
-/// What the layer does with a mask the title places a thread with, in
-/// [`Mode::Title`].
-enum Placed {
-    /// A mask of console processors: these host processors.
-    Host(u64),
-    /// A mask of console processors on a host with no core for each: the
-    /// thread is not placed.
-    Dropped,
-    /// Not console processors (no processor, or one past the console's:
-    /// the title's mask of "all", which it makes from the host's own
-    /// count): to the host as it is.
-    AsItIs,
-}
-
-fn placed(mask: u64) -> Placed {
-    if mask == 0 || mask >> CONSOLE_PROCESSORS != 0 {
-        return Placed::AsItIs;
-    }
-    match cores() {
-        Ok(cores) => Placed::Host(
-            (0..CONSOLE_PROCESSORS).filter(|k| mask >> k & 1 == 1).fold(0, |host, k| host | cores[k]),
-        ),
-        Err(_) => Placed::Dropped,
-    }
 }
 
 /// Says each mask of console processors the title places threads with once,
@@ -879,7 +791,11 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
-    let placed = if mode() == Mode::Title { placed(asked.mask as u64) } else { Placed::Dropped };
+    let placed = if mode() == Mode::Title {
+        topology::placed(asked.mask as u64, || cores().as_ref().ok().copied())
+    } else {
+        Placed::Dropped
+    };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
         Placed::Host(mask) => {

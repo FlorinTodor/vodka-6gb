@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn named_thread_imports_follow_the_game_policy_without_duplicate_slots() {
         let fixed = super::super::threads::imports();
-        for (dll, name, address) in fixed.into_iter().filter(|(_, name, _)| *name != "SetThreadGroupAffinity") {
+        for (dll, name, address) in fixed {
             let info = ImageInfo {
                 imports: vec![
                     library(dll, 16, &[name, name]),

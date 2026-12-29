@@ -1,5 +1,6 @@
 // VODKA Continued, 2026-12-29. Respect Normal's thread overrides (skuza-oss, b7669275 and a89d025b).
 //! The game's threads and the process they run in (docs/PC_SYSTEM.md, "Threads").
+//! The default placement described below can be overridden with `LARP_CORES=title`.
 //!
 //! The engine lays its threads out for the console: each on one of fourteen processors, some of them far above the rest. Windows knows better
 //! where they run on a PC, so its wishes for places are not passed on. What its arithmetic counts on is kept: numbers next to nothing are nothing.
@@ -16,6 +17,7 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 
 use super::imports::Ours;
 
+mod affinity;
 mod audio;
 
 #[path = "../../../../../crates/larp-hle/src/modules/placement/boost.rs"]
@@ -36,6 +38,7 @@ pub(super) fn entry(name: &str) -> Option<(&'static str, usize)> {
         "CreateThread" => create as *const (),
         "SetThreadPriority" => priority as *const (),
         "SetProcessPriorityBoost" => process_boost as *const (),
+        "SetThreadGroupAffinity" => return Some(("api-ms-win-core-processtopology-", place as *const () as usize)),
         _ => return None,
     };
     Some(("api-ms-win-core-processthreads-", address as usize))
@@ -167,10 +170,9 @@ extern "system" fn process_boost(process: HANDLE, off: i32) -> i32 {
     })
 }
 
-/// The thread stays where Windows puts it.
-extern "system" fn place(thread: HANDLE, _wish: *const GROUP_AFFINITY, before: *mut GROUP_AFFINITY) -> i32 {
-    // SAFETY: the engine's thread, and its room for the answer.
-    if before.is_null() { 1 } else { unsafe { GetThreadGroupAffinity(thread, before) } }
+extern "system" fn place(thread: HANDLE, wish: *const GROUP_AFFINITY, before: *mut GROUP_AFFINITY) -> i32 {
+    // SAFETY: the game supplies a GROUP_AFFINITY and optional room for the previous one.
+    unsafe { affinity::place(thread, wish, before) }
 }
 
 #[cfg(test)]
@@ -284,13 +286,8 @@ mod tests {
 
     #[test]
     fn places_are_asked_for_and_not_taken() {
-        // SAFETY: this thread, and room for the answer.
-        unsafe {
-            let (mut now, mut before): (GROUP_AFFINITY, GROUP_AFFINITY) = (std::mem::zeroed(), std::mem::zeroed());
-            let wish = GROUP_AFFINITY { Mask: 1, Group: 0, Reserved: [0; 3] };
-            assert_eq!(place(GetCurrentThread(), &wish, &mut before), 1);
-            assert!(GetThreadGroupAffinity(GetCurrentThread(), &mut now) != 0);
-            assert!(before.Mask == now.Mask && now.Mask.count_ones() > 1);
-        }
+        let wish = GROUP_AFFINITY { Mask: 1, Group: 0, Reserved: [0; 3] };
+        let result = affinity::request(false, Some(wish), || panic!(), |_| panic!(), || 7);
+        assert_eq!(result, 7);
     }
 }

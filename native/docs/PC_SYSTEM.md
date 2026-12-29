@@ -564,7 +564,13 @@ Set thread overrides in the active launcher's custom environment or before start
 `--launcher-config` reads them from the active profile. Profile values take priority over inherited values.
 Play and restarts use the same settings. Preparation and validation ignore them.
 
-Windows places the game's threads. On up to 12 available logical processors, Native caps the game's priority
+By default, Windows places the game's threads. Set `LARP_CORES=title` to translate the game's requests for
+its fourteen console processors to fourteen physical cores of the fastest class. Native uses only processors
+available to the process. If there are too few such cores, more than one processor group, or no usable
+topology, Windows keeps its choice. `free` or removing the override restores the default. This option
+does not assign Native background workers to cores.
+
+On up to 12 available logical processors, Native caps the game's priority
 requests at Above Normal (+1). Larger pools have no default cap. Set `LARP_TITLE_PRIORITY_MAX` to an integer
 (clamped to −2 through 15) to override either default, or to `off` or `none` to remove the cap. Requests at
 Time Critical (15) or above pass through unchanged.

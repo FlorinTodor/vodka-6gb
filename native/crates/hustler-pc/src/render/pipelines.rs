@@ -1995,8 +1995,9 @@ pub(crate) mod tests {
         let soon = [5, 2, 6].map(|n| pipelines.soon(&with_mask(n), false));
         let wanted = pipelines.get(&with_mask(6), false);
         assert!(Arc::ptr_eq(&wanted, &soon[2]) && Arc::ptr_eq(&ahead[1], &soon[1]));
-        let order: Vec<(Arc<Made>, bool)> = (0..6).map(|_| pipelines.shared.next().unwrap()).collect();
-        let want = [(&wanted, false), (&soon[0], true), (&soon[1], true), (&wanted, true), (&ahead[0], true), (&ahead[1], true)];
+        let order: Vec<(Arc<Made>, bool)> = (0..4).map(|_| pipelines.shared.next().unwrap()).collect();
+        // Where one stood before it became more urgent it is passed over.
+        let want = [(&wanted, false), (&soon[0], true), (&soon[1], true), (&ahead[0], true)];
         for ((made, was_ahead), (want, ahead_too)) in order.iter().zip(want) {
             assert!(Arc::ptr_eq(made, want) && *was_ahead == ahead_too);
             pipelines.shared.make_one(made);

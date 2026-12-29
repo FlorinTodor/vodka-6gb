@@ -25,6 +25,7 @@
 //! so the title never stalls on its audio.
 //!
 //! Settings (environment, read once): `LARP_STEREO_AUDIO` 0/1,
+//! `LARP_BG_MUTE_STEREO=1` fades this bridge out while the title is in the background,
 //! `LARP_SPATIAL_BASS_DB` and `LARP_SPATIAL_BASS_HZ` (low shelf),
 //! `LARP_SPATIAL_LFE_DB`, `LARP_SPATIAL_GAIN_DB`, `LARP_SPATIAL_LATENCY_MS`,
 //! `LARP_SPATIAL_FRAMES`, `LARP_SPATIAL_LOG`.
@@ -49,6 +50,7 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::spatial_core::{
     Biquad, Config, RATE, StereoRing, bed_gains, bed_types, is_object_format, mix_object,
@@ -532,7 +534,92 @@ unsafe fn play(shared: &Shared) -> windows::core::Result<()> {
     }
 }
 
+fn title_in_foreground() -> bool {
+    let mut pid = 0;
+    // SAFETY: the foreground window is borrowed and the PID points to local storage.
+    unsafe {
+        let window = GetForegroundWindow();
+        !window.is_null()
+            && GetWindowThreadProcessId(window, &mut pid) != 0
+            && pid == std::process::id()
+    }
+}
+
+const FADE_FRAMES: u32 = RATE / 100; // 10 ms
+
+struct OutputMix {
+    shelf: Biquad,
+    master: f32,
+    background_mute: bool,
+    level: Option<u32>,
+}
+
+impl OutputMix {
+    fn new(cfg: &Config, background_mute: Option<&str>) -> Self {
+        Self {
+            shelf: Biquad::low_shelf(RATE as f32, cfg.bass_hz, cfg.bass_db),
+            master: cfg.master,
+            background_mute: cfg.enabled && background_mute == Some("1"),
+            level: None,
+        }
+    }
+
+    fn mix<'a>(
+        &mut self,
+        rings: impl IntoIterator<Item = &'a StereoRing>,
+        mixed: &mut [[f32; 2]],
+        part: &mut [[f32; 2]],
+        foreground: impl FnOnce() -> bool,
+    ) -> usize {
+        // Drain and filter even in the background so the title keeps pacing
+        // and refocusing never plays queued audio from the muted interval.
+        mixed.fill([0.0; 2]);
+        let mut got_any = 0;
+        for ring in rings {
+            let got = ring.pop(&mut part[..mixed.len()]);
+            got_any = got_any.max(got);
+            for (m, p) in mixed[..got].iter_mut().zip(&part[..got]) {
+                m[0] += p[0];
+                m[1] += p[1];
+            }
+        }
+        if !self.shelf.is_identity() {
+            self.shelf.process(mixed);
+        }
+        for frame in mixed.iter_mut() {
+            *frame = frame.map(|sample| soft_clip(sample * self.master));
+        }
+        if self.background_mute {
+            self.fade(mixed, foreground());
+        }
+        got_any
+    }
+
+    fn fade(&mut self, frames: &mut [[f32; 2]], foreground: bool) {
+        let target = if foreground { FADE_FRAMES } else { 0 };
+        // Start at the actual focus state, including after a device reopen.
+        // Reverse from the current frame if focus changes during the ramp.
+        let level = self.level.get_or_insert(target);
+        let count = frames.len().min(level.abs_diff(target) as usize);
+        let (ramp, steady) = frames.split_at_mut(count);
+        for frame in ramp {
+            if foreground {
+                *level += 1;
+            } else {
+                *level -= 1;
+            }
+            let gain = *level as f32 / FADE_FRAMES as f32;
+            *frame = frame.map(|sample| sample * gain);
+        }
+        if !foreground {
+            steady.fill([0.0; 2]);
+        }
+    }
+}
+
 unsafe fn render(shared: &Shared, client: &IAudioClient, ready: *mut c_void) -> windows::core::Result<()> {
+    static BG_MUTE: LazyLock<Option<String>> =
+        LazyLock::new(|| std::env::var("LARP_BG_MUTE_STEREO").ok());
     let cfg = &*CONFIG;
     // SAFETY: as in `play`.
     unsafe {
@@ -545,7 +632,7 @@ unsafe fn render(shared: &Shared, client: &IAudioClient, ready: *mut c_void) -> 
         client.Start()?;
         tracing::info!(buffer_frames = size, rate = RATE, "spatial audio: playing through shared-mode WASAPI");
         let target = cfg.target_frames();
-        let mut shelf = Biquad::low_shelf(RATE as f32, cfg.bass_hz, cfg.bass_db);
+        let mut output = OutputMix::new(cfg, BG_MUTE.as_deref());
         let mut mixed = vec![[0f32; 2]; size as usize];
         let mut part = vec![[0f32; 2]; size as usize];
         let handles = [ready, shared.stop_event as *mut c_void];
@@ -562,27 +649,17 @@ unsafe fn render(shared: &Shared, client: &IAudioClient, ready: *mut c_void) -> 
                 continue;
             }
             let streams = snapshot(shared);
-            mixed[..free].fill([0.0; 2]);
-            let mut got_any = 0;
-            for s in &streams {
-                let got = s.ring.pop(&mut part[..free]);
-                got_any = got_any.max(got);
-                for (m, p) in mixed[..got].iter_mut().zip(&part[..got]) {
-                    m[0] += p[0];
-                    m[1] += p[1];
-                }
-            }
+            let got_any = output.mix(
+                streams.iter().map(|s| &s.ring),
+                &mut mixed[..free],
+                &mut part,
+                title_in_foreground,
+            );
             if !streams.is_empty() && got_any < free {
                 starved += 1;
             }
-            if !shelf.is_identity() {
-                shelf.process(&mut mixed[..free]);
-            }
-            let buffer = out.GetBuffer(free as u32)?.cast::<f32>();
-            for (i, f) in mixed[..free].iter().enumerate() {
-                *buffer.add(i * 2) = soft_clip(f[0] * cfg.master);
-                *buffer.add(i * 2 + 1) = soft_clip(f[1] * cfg.master);
-            }
+            let buffer = out.GetBuffer(free as u32)?.cast::<[f32; 2]>();
+            std::ptr::copy_nonoverlapping(mixed.as_ptr(), buffer, free);
             out.ReleaseBuffer(free as u32, 0)?;
             for s in &streams {
                 s.wake_if_low(target);
@@ -1146,6 +1223,70 @@ mod tests {
     fn signalled(event: *mut c_void) -> bool {
         // SAFETY: waits on our own event without blocking.
         unsafe { WaitForSingleObject(event, 0) == 0 }
+    }
+
+    #[test]
+    fn background_mute_is_opt_in_and_stereo_only() {
+        for (enabled, mute) in [(true, None), (true, Some("0")), (true, Some("yes")), (false, Some("1"))] {
+            let cfg = Config { enabled, master: 0.5, ..Config::default() };
+            let mut output = OutputMix::new(&cfg, mute);
+            let ring = StereoRing::new(2);
+            let input = [[0.25, -0.5], [3.0, -2.5]];
+            ring.push(&input);
+            let mut mixed = [[0.0; 2]; 2];
+            output.mix([&ring], &mut mixed, &mut [[0.0; 2]; 2], || panic!("unexpected focus poll"));
+            assert_eq!(mixed, input.map(|frame| frame.map(|x| soft_clip(x * cfg.master))));
+        }
+    }
+
+    #[test]
+    fn starting_in_background_drains_every_ring_without_playing_stale_pcm() {
+        let cfg = Config { enabled: true, ..Config::default() };
+        let mut output = OutputMix::new(&cfg, Some("1"));
+        let (a, b) = (StereoRing::new(4), StereoRing::new(4));
+        let mut mixed = [[1.0; 2]; 4];
+        let mut part = [[0.0; 2]; 4];
+        for _ in 0..3 {
+            assert_eq!(a.push(&[[0.5; 2]; 4]), 4);
+            assert_eq!(b.push(&[[0.25; 2]; 2]), 2);
+            assert_eq!(output.mix([&a, &b], &mut mixed, &mut part, || false), 4);
+            assert_eq!(mixed, [[0.0; 2]; 4]);
+            assert_eq!((a.len(), b.len()), (0, 0));
+        }
+        a.push(&[[-0.25; 2]; 2]);
+        assert_eq!(output.mix([&a, &b], &mut mixed, &mut part, || true), 2);
+        assert!(mixed[0][0] < 0.0 && mixed[0][0] > -0.001);
+        assert_eq!(mixed[2..], [[0.0; 2]; 2]);
+    }
+
+    #[test]
+    fn focus_changes_ramp_both_channels_and_restore_the_previous_gain() {
+        let cfg = Config { enabled: true, master: 0.5, ..Config::default() };
+        let mut output = OutputMix::new(&cfg, Some("1"));
+        let ring = StereoRing::new(128);
+        let mut mixed = [[0.0; 2]; 128];
+        let mut part = [[0.0; 2]; 128];
+        let mut last = 0.25;
+        // Reverse mid-ramp, then cross buffer boundaries in both directions.
+        for (foreground, blocks, expected) in [
+            (true, 1, 0.25),
+            (false, 1, 0.25 * (1.0 - 128.0 / FADE_FRAMES as f32)),
+            (true, 1, 0.25),
+            (false, 5, 0.0),
+            (true, 5, 0.25),
+        ] {
+            for _ in 0..blocks {
+                assert_eq!(ring.push(&[[0.5, -0.25]; 128]), 128);
+                assert_eq!(output.mix([&ring], &mut mixed, &mut part, || foreground), 128);
+                for [left, right] in mixed {
+                    let step = if foreground { left - last } else { last - left };
+                    assert!((0.0..=0.25 / FADE_FRAMES as f32 + f32::EPSILON).contains(&step));
+                    assert_eq!(right, -0.5 * left);
+                    last = left;
+                }
+            }
+            assert!((last - expected).abs() < f32::EPSILON);
+        }
     }
 
     #[test]

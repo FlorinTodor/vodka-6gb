@@ -8,9 +8,9 @@
 //! and a small page file. They are noted here and made in play, a few at a
 //! time and only while no other pipeline is wanted.
 //!
-//! The reserve in play is smaller. The game's own large allocations are over,
-//! and a pipeline that was drawn before takes this memory at its first draw
-//! anyway, some 30 KB. Pipelines never drawn keep the start's rule.
+//! In play we keep the same 2 GiB reserve as the default at startup for
+//! previously drawn pipelines. If either commit headroom or available RAM
+//! falls below it, new batches wait until both reach 2.25 GiB.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 use super::{NOT_QUEUED, PEAK, Pending, QUEUE, QUEUED, TIER_DRAWN, WAITING, WORKERS, Work, headroom};
 
-/// None are made with less commit or RAM free than this,
-const FLOOR: u64 = 1 << 30;
-/// and after a pause only from here on.
+/// Minimum headroom to queue or keep a deferred pipeline.
+const FLOOR: u64 = 2 << 30;
+/// Require a margin before queuing again after a pause.
 const RESUME: u64 = FLOOR + (256 << 20);
 /// At most so many are queued at once, every time the queue is found empty
 /// (four times a second). Fewer than show the banner.
@@ -185,6 +185,21 @@ mod tests {
         assert!(later.next(Some(FLOOR)).is_empty());
         assert_eq!(later.next(Some(RESUME)).len(), 20 - 2 * BATCH);
         assert!(later.list.is_empty() && later.next(Some(u64::MAX)).is_empty());
+    }
+
+    #[test]
+    fn deferred_pipelines_pause_below_two_gib_and_resume_with_256_mib_to_spare() {
+        let floor = 2 << 30;
+        let resume = 2304 << 20;
+        let p = drawn();
+        let mut later = Later::new();
+        later.list.push_back(Arc::downgrade(&p));
+
+        for free in [floor - 1, floor, floor + (128 << 20), resume - 1] {
+            assert!(later.next(Some(free)).is_empty(), "{free} bytes free");
+        }
+        let batch = later.next(Some(resume));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &p)));
     }
 
     #[test]

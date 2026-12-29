@@ -1,10 +1,10 @@
+// VODKA Continued, 2026-12-29. Use Normal's Wine exit policy for orderly close and restart.
 // VODKA Continued, 2026-12-29. Preserve final saves on worker refusal, following rodziggy's 80d95ec5.
 // VODKA Continued, 2026-12-27. Return native restart requests to the supervising helper.
 //! The end of the game (docs/PC_SYSTEM.md, "The end").
 //!
-//! The player closes the window, the game ends itself or begins anew, or something in it breaks. In each case what it wants kept has to be on
-//! disk and what the gamepads do has to stop; then the process goes at once, with all of its threads as they are: nothing of theirs is
-//! taken down, for they run until the last moment.
+//! When play ends, saves must reach disk and gamepad output must stop. Only orderly closes and restarts can use
+//! Wine's normal exit handlers. Explicit termination, crashes and offline preparation still end immediately.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -17,6 +17,9 @@ use super::imports::Ours;
 use super::restart;
 use super::tasks::lock;
 use super::{identity::said, saves};
+
+#[path = "../../../../../crates/larp-hle/src/modules/lifecycle/exit.rs"]
+mod exit;
 
 /// How long the engine may take to put itself aside, and how long the saves may. (They wait for others: [`super::patience`].)
 const ASIDE: Duration = Duration::from_secs(1);
@@ -159,7 +162,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
         move || {
             last_things();
             then();
-            gone(0);
+            finish(0);
         },
     );
 }
@@ -198,7 +201,18 @@ fn last_things() {
     }
 }
 
-/// The process ends at once. (In good order the drivers in it would clean up first: that takes seconds, is of no use to anybody, and may fail.)
+/// The window closed or the game requested a restart. Wine's exit handlers can persist the driver shader cache.
+fn finish(code: u32) -> ! {
+    let (streamline, generation) = crate::render::close_providers();
+    let clean = exit::prepare(code, crate::runs_under_wine(), streamline, generation);
+    if clean {
+        // SAFETY: end this process after suspend, saves, input and any restart handoff.
+        unsafe { windows_sys::Win32::System::Threading::ExitProcess(code) };
+    }
+    gone(code)
+}
+
+/// Immediate termination also serves crashes, direct termination requests and offline preparation.
 pub(crate) fn gone(code: u32) -> ! {
     // SAFETY: this process; nothing runs on after it.
     unsafe { TerminateProcess(GetCurrentProcess(), code) };
@@ -267,7 +281,7 @@ pub(super) fn anew(_program: &str, arguments: &str) {
         // Direct starts without a matching helper keep the original path.
         if let Some(id) = std::env::var_os(restart::KEY) {
             match restart::send(&id.to_string_lossy(), &arguments) {
-                Ok(()) => gone(restart::EXIT),
+                Ok(()) => finish(restart::EXIT),
                 Err(e) => {
                     tracing::error!("could not request a native restart: {e}");
                     gone(1);
@@ -288,8 +302,11 @@ pub(super) fn anew(_program: &str, arguments: &str) {
             }
             new.spawn()
         });
-        if let Err(e) = begun {
-            tracing::error!("the game could not begin anew: {e}");
+        // A direct child waits at most 30 seconds. Do not keep it waiting for an
+        // unbounded driver teardown. The supervised path starts its child after we exit.
+        match begun {
+            Ok(_) => gone(0),
+            Err(e) => tracing::error!("the game could not begin anew: {e}"),
         }
     });
 }

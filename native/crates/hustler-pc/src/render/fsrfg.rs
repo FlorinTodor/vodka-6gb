@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Track outstanding FSR contexts for clean exit.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! Manual FSR frame interpolation, following larp-gpu's fsrfg.rs (GPL-3.0).
@@ -138,7 +139,6 @@ struct Api {
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static FAILED: AtomicBool = AtomicBool::new(false);
-
 pub(super) fn failed() -> bool {
     FAILED.load(Relaxed)
 }
@@ -179,6 +179,7 @@ pub(super) struct Context {
     key: Key,
     next: u64,
     outputs: Vec<ID3D12Resource>,
+    _lifetime: super::teardown::Lifetime<'static>,
 }
 
 // SAFETY: used exclusively on the presenting thread under the screen lock.
@@ -189,6 +190,7 @@ impl Drop for Context {
         // SAFETY: the last flight using it has retired.
         let result = unsafe { (self.api.destroy)(&mut self.handle, std::ptr::null()) };
         if result != 0 {
+            super::teardown::GENERATORS.keep();
             tracing::warn!(result, "FSR frame generation destroy failed");
         }
     }
@@ -201,6 +203,7 @@ impl Context {
     }
 
     fn new(device: &ID3D12Device, key: Key) -> Result<Self, String> {
+        let lifetime = super::teardown::GENERATORS.begin()?;
         let api = API.get_or_init(load).as_ref().map_err(Clone::clone)?;
         let Key { size, format, render, flags } = key;
         let surface = fsr::surface_format(format);
@@ -233,7 +236,7 @@ impl Context {
                 println!("FSR frame generation provider: {name}");
             }
         }
-        Ok(Self { api, handle, key, next: 0, outputs: Vec::new() })
+        Ok(Self { api, handle, key, next: 0, outputs: Vec::new(), _lifetime: lifetime })
     }
 
     fn generate(

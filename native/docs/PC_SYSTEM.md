@@ -533,6 +533,17 @@ On window close or restart, `system/ending.rs` gives the engine's suspend routin
 a worker, shutdown skips those routines and still drains accepted saves, flushes the window position and stops gamepad
 output. It then runs any restart request with the new arguments and ends the old process. A direct exit also drains saves.
 
+On close or supervised restart under Wine, Native uses the same clean exit as Normal so the driver can save its shader cache.
+Native first stops new graphics providers from starting. An initialized Streamline session or a busy FSR or XeSS frame
+generator selects immediate termination. This includes setup, outstanding frames and teardown. Windows also uses
+immediate termination by default. Set `LARP_CLEAN_EXIT=1` to force clean exit or `0` to force immediate termination.
+
+Clean exit hides this process's windows. A watchdog requests immediate termination after 20 seconds if it can still
+run. Set `LARP_CLEAN_EXIT_TIMEOUT_MS` to a delay in milliseconds or `0` to disable it. If the watchdog cannot start,
+Native uses immediate termination. Both paths keep the launcher's restart status. When Native starts a new process
+directly, the old process still exits immediately to release the save lock before the child's wait expires.
+Direct termination requests, crashes and offline preparation are unchanged.
+
 If the card stops answering, what is known of it is written down and the game ends (`render/crash.rs`). The game's own reporter of crashes would send
 them away; it is kept and never called.
 

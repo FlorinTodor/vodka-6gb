@@ -578,6 +578,8 @@ pub(crate) fn init(card: LUID) {
         let _ = MISSING.set("not asked for".into());
         return;
     }
+    // VODKA Continued, 2026-12-29. Cover setup even before the device or features are available.
+    let Ok(_starting) = super::teardown::STREAMLINE.begin() else { return };
     if !intel && !helper() {
         chosen_runtime();
     }
@@ -772,6 +774,8 @@ fn load_and_init(luid: LUID, reflex_only: bool) -> Result<(), String> {
         let _ = REASON.set(failure(code));
         return Err(format!("slInit failed: {} ({code})", abi::result_name(code)));
     }
+    // No slShutdown on a later feature or device refusal. DLL teardown remains unsafe.
+    super::teardown::STREAMLINE.keep();
     let supported = |feature: u32, name: &str| -> Result<(), String> {
         let info = abi::AdapterInfo {
             base: abi::BaseStructure::new(abi::ADAPTER_INFO, 1),

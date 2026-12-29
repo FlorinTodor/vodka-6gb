@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Close graphics provider admission before deciding on clean exit.
 // VODKA Continued, 2026-12-28. Separate cache activity from the F9 queue counts.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
@@ -96,6 +97,9 @@ pub(crate) mod streamline;
 #[allow(dead_code)]
 mod streamline_abi;
 mod listing;
+
+mod teardown;
+pub(crate) use teardown::close as close_providers;
 
 /// Short, path-free reasons for settings that cannot take effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

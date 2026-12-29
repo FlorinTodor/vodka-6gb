@@ -26,6 +26,9 @@ const RESUME: u64 = FLOOR + (256 << 20);
 /// At most so many are queued at once, every time the queue is found empty
 /// (four times a second). Fewer than show the banner.
 const BATCH: usize = 8;
+/// Workers also take the list lock on completion. Bound the time spent
+/// skipping dead or already requested pipelines even when no batch fills.
+const SCAN_LIMIT: usize = 64;
 
 /// The world takes its own memory first: they begin so long after the title's
 /// render phases were built.
@@ -84,7 +87,10 @@ impl Later {
         let needed = if self.paused { RESUME } else { FLOOR };
         self.paused = free.is_none_or(|free| free < needed);
         let mut batch = Vec::new();
-        while !self.paused && batch.len() < BATCH {
+        for _ in 0..SCAN_LIMIT {
+            if self.paused || batch.len() == BATCH {
+                break;
+            }
             let Some(p) = self.list.pop_front() else { break };
             batch.extend(p.upgrade().filter(|p| wanted(p)));
         }
@@ -190,6 +196,37 @@ mod tests {
         drop(gone);
         let batch = later.next(Some(u64::MAX));
         assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &kept)));
+    }
+
+    #[test]
+    fn a_dead_prefix_is_removed_over_successive_ticks() {
+        let kept = drawn();
+        let mut later = Later::new();
+        later.list.resize_with(SCAN_LIMIT + 1, Weak::new);
+        later.list.push_back(Arc::downgrade(&kept));
+
+        assert!(later.next(Some(FLOOR)).is_empty());
+        assert_eq!(later.list.len(), 2);
+        assert!(later.next(None).is_empty());
+        assert_eq!(later.list.len(), 2);
+        let batch = later.next(Some(RESUME));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &kept)));
+        assert!(later.list.is_empty());
+    }
+
+    #[test]
+    fn live_and_already_requested_entries_count_towards_the_same_limit() {
+        let (first, asked, second, third) = (drawn(), drawn(), drawn(), drawn());
+        asked.asked.store(7, Ordering::Relaxed);
+        let mut later = Later::new();
+        later.list.push_back(Arc::downgrade(&first));
+        later.list.resize(SCAN_LIMIT, Arc::downgrade(&asked));
+        later.list.extend([&second, &third].map(Arc::downgrade));
+
+        let batch = later.next(Some(FLOOR));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &first)));
+        let batch = later.next(Some(FLOOR));
+        assert!(matches!(batch.as_slice(), [a, b] if Arc::ptr_eq(a, &second) && Arc::ptr_eq(b, &third)));
     }
 
     #[test]

@@ -35,9 +35,13 @@ mod xgame;
 mod xsystem;
 #[path = "../../../../../crates/larp-hle/src/modules/xnetworking.rs"]
 mod xnetworking;
+#[path = "../../../../../crates/larp-hle/src/modules/xuser.rs"]
+pub(super) mod xuser;
 use xgameruntime::{Guid, Interface, Object};
 
-const AREAS: &[&[Interface]] = &[speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES];
+const AREAS: &[&[Interface]] = &[
+    speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
+];
 
 // The shared method tables include the object pointer. Keep direct calls
 // and interface queries on the same title, launch path and feature list.
@@ -118,7 +122,7 @@ services! {
     0x55D_E4CC R30 user::age_group;
     0x55D_E548 S50 user::may;
     0x55D_E5F4 S40 user::ask_leave_async;
-    0x55D_E690 R30 saves::plain_answer;
+    0x55D_E690 R30 user::leave;
     0x55D_E6FC S70 user::token_async;
     0x55D_E7DC R30 tasks::size;
     0x55D_E858 S50 user::token;

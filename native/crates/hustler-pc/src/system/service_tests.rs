@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 9] = [
+const PAIRS: [(u128, u128); 13] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -12,6 +12,10 @@ const PAIRS: [(u128, u128); 9] = [
     (0xbbfbdcc7_bfe7_409b_a5ca_edf054960b4d, 0xbbfbdcc7_bfe7_409b_a5ca_edf054960b4d),
     (0x37e56907_2f10_41e8_b72f_36edb185331a, 0x37e56907_2f10_41e8_b72f_36edb185331a),
     (0x37e56907_2f10_41e8_b72f_36edb185331a, 0xbf2346b2_39af_4658_b5ea_44713c7e83b3),
+    (0x01acd177_91f9_4763_a38e_ccbb55ce32e0, 0xeb9bf948_18dc_4d82_bbcc_40e0a809c4c0),
+    (0x01acd177_91f9_4763_a38e_ccbb55ce32e0, 0x01acd177_91f9_4763_a38e_ccbb55ce32e0),
+    (0x01acd177_91f9_4763_a38e_ccbb55ce32e0, 0xcef4fac0_7676_4a94_a119_4c43f9eb5b74),
+    (0x7d824997_10dc_45ab_86b7_2737767c0bf1, 0x0cc6a956_e7e1_4fdf_9341_9d5da649ebc8),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -160,5 +164,76 @@ fn networking_reports_an_offline_stack_and_only_the_preferred_port() {
         assert_eq!(verify(net, null_mut(), null()), UNREACHABLE);
         // SAFETY: no callback or pending call remains.
         unsafe { drop(Box::from_raw(block)) };
+    }
+}
+
+type Player = *const xuser::User;
+
+#[test]
+fn both_user_interfaces_and_direct_calls_share_the_same_player_and_save_id() {
+    let block = tasks::tests::block(null(), null_mut(), None);
+    for service in [object(9, &xuser::OBJECT), object(10, &xuser::OBJECT)] {
+        let add = method!(service, 7, extern "system" fn(This, u32, *mut Block) -> i32);
+        let result = method!(service, 8, extern "system" fn(This, *mut Block, *mut Player) -> i32);
+        let mut handle = null();
+        assert_eq!(user::add_async(0, block), S_OK);
+        assert_eq!(result(service, block, &mut handle), 0);
+        let mut direct = 0;
+        assert_eq!(add(service, 1, block), 0);
+        assert_eq!(user::added(block, null_mut()).0, E_NOT_SUFFICIENT_BUFFER);
+        assert_eq!(user::added(block, &mut direct), S_OK);
+        assert_ne!(direct, 0);
+        assert_eq!(direct, handle as usize);
+        let mut duplicate = 0;
+        assert_eq!(user::again(direct, &mut duplicate), S_OK);
+        assert_eq!(duplicate, direct);
+        assert_eq!(user::ID, 0x0009_0000_0000_0001);
+        for (slot, expected) in [(9, 1), (11, user::ID)] {
+            let id = method!(service, slot, extern "system" fn(This, Player, *mut u64) -> i32);
+            let find = method!(service, slot + 1, extern "system" fn(This, u64, *mut Player) -> i32);
+            let mut value = 0;
+            assert_eq!((id(service, handle, &mut value), value), (0, expected));
+            let mut found = null();
+            assert_eq!(find(service, value + 1, &mut found), xuser::USER_NOT_FOUND);
+            assert!(found.is_null());
+            assert_eq!((find(service, value, &mut found), found), (0, handle));
+        }
+        let check = method!(service, 20, extern "system" fn(This, Player, u32, u32, *mut bool, *mut u32) -> i32);
+        let (mut allowed, mut reason) = (false, 7);
+        assert_eq!(check(service, handle, 0, 254, &mut allowed, &mut reason), 0);
+        assert!(allowed && reason == 0);
+        assert_eq!(user::ask_leave_async(direct, 0, 254, block), S_OK);
+        assert_eq!(user::leave(block), S_OK);
+        let size = method!(service, 24, extern "system" fn(This, *mut Block, *mut usize) -> i32);
+        assert_eq!(user::token_async(direct, 0, null(), null(), 0, null(), 0, null(), block), S_OK);
+        let mut bytes = 99;
+        assert_eq!(size(service, block, &mut bytes), xuser::FAILED_TO_GET_TOKEN);
+        assert_eq!(bytes, 99);
+        assert_eq!(user::token(block, 0, null_mut(), null_mut(), null_mut()).0, xuser::FAILED_TO_GET_TOKEN);
+    }
+    // SAFETY: each call completed on this block with no callbacks.
+    unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn player_name_and_device_queries_are_local_only() {
+    let device = object(12, &xuser::DEVICE_OBJECT);
+    let find = method!(device, 3, extern "system" fn(This, *const c_void, *mut Player) -> i32);
+    let mut player = null();
+    let pad = [1u8; 32];
+    assert_eq!(find(device, pad.as_ptr().cast(), &mut player), xuser::USER_NOT_FOUND);
+    assert!(player.is_null());
+    for (service, slot) in [(object(11, &xuser::GAMERTAG_OBJECT), 3), (object(10, &xuser::OBJECT), 15)] {
+        let name = method!(service, slot, extern "system" fn(This, Player, u32, usize, *mut u8, *mut usize) -> i32);
+        for part in 0..=3 {
+            let expected: &[u8] = if part == 2 { b"\0" } else { b"Player\0" };
+            let mut buffer = [0xFF; 9];
+            let mut used = 0;
+            assert_eq!(name(service, xuser::user(), part, expected.len() - 1, buffer.as_mut_ptr(), &mut used), E_NOT_SUFFICIENT_BUFFER);
+            assert_eq!((buffer, used), ([0xFF; 9], 0));
+            assert_eq!(name(service, xuser::user(), part, expected.len(), buffer.as_mut_ptr(), &mut used), 0);
+            assert_eq!(&buffer[..used], expected);
+            assert_eq!(buffer[used], 0xFF);
+        }
     }
 }

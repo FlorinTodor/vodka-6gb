@@ -344,6 +344,9 @@ A callback handed in is always run, also by a queue that has ended: a block is o
 `system/user.rs`. One, signed in from the start, grown up, allowed everything a player may do; no token, because there is no service that
 would want one. **Their number must stay 0009000000000001: the saves are filed under it.**
 
+Both user interfaces, the gamertag and the device query share Normal's offline player with the direct calls. A controller can supply
+input without an account association. Looking up its owner reports no such user. Online token requests fail locally.
+
 ### Saves
 
 `system/saves.rs`. The files are those the saves always had, so either way of starting reads the other's:

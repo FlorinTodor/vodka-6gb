@@ -109,7 +109,7 @@ fn play_command(
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
             "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST" => cmd.env(key, value),
             "LARP_SDL" | "LARP_SDL_PATH" => cmd.env(key, value),
-            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
+            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_PRIORITY" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
             | "LARP_SPATIAL_FRAMES" | "LARP_SPATIAL_LATENCY_MS" | "LARP_SPATIAL_LOG"
             | "LARP_SPATIAL_GAIN_DB" | "LARP_SPATIAL_BASS_DB" | "LARP_SPATIAL_BASS_HZ"
             | "LARP_SPATIAL_LFE_DB" => cmd.env(key, value),
@@ -1339,9 +1339,11 @@ mod tests {
         std::fs::create_dir(&saved.paths.data_dir).unwrap();
         for enabled in [false, true] {
             saved.launch.steadier_sound = enabled;
-            for custom in ["", "larp_audio_buffer_ms=200; LARP_AUDIO_MMCSS=off"] {
+            for custom in ["", "larp_audio_buffer_ms=200; LARP_AUDIO_MMCSS=off; larp_audio_priority=0"] {
                 saved.launch.custom_env = custom.into();
                 let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+                let priority = cmd.get_envs().find(|(key, _)| *key == "LARP_AUDIO_PRIORITY").and_then(|(_, v)| v?.to_str());
+                assert_eq!(priority, (!custom.is_empty()).then_some("0"));
                 for (name, value, default) in [("LARP_AUDIO_BUFFER_MS", "200", "150"), ("LARP_AUDIO_MMCSS", "off", "1")] {
                     let actual = cmd.get_envs().find(|(key, _)| *key == name).and_then(|(_, v)| v?.to_str());
                     let expected = if custom.is_empty() {

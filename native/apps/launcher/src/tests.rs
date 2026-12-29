@@ -1308,6 +1308,7 @@ fn inherited_audio_options_reach_play_and_restarts_but_not_validation() {
     const CHILD: &str = "VODKA_TEST_AUDIO_CONTROLS";
     let choices = [
         ("LARP_AUDIO_BUFFER_MS", "175"), ("LARP_AUDIO_MMCSS", "0"), ("LARP_STEREO_AUDIO", "1"),
+        ("LARP_AUDIO_PRIORITY", "off"),
         ("LARP_SPATIAL_FRAMES", "960"), ("LARP_SPATIAL_LATENCY_MS", "80"), ("LARP_SPATIAL_LOG", "1"),
         ("LARP_SPATIAL_GAIN_DB", "-3"), ("LARP_SPATIAL_BASS_DB", "2"), ("LARP_SPATIAL_BASS_HZ", "100"),
         ("LARP_SPATIAL_LFE_DB", "-6"),
@@ -1459,9 +1460,12 @@ fn steadier_sound_uses_only_the_active_audio_choices() {
     let mut saved = Launch { steadier_sound: true, ..Launch::default() };
     let inherited = |key: &str| (key == "LARP_AUDIO_BUFFER_MS").then(|| "90".into());
     assert_eq!(audio_options(&saved, inherited).unwrap()[..2], [Some("90".into()), Some("1".into())]);
-    saved.custom_env = "larp_audio_buffer_ms=45".into();
+    saved.custom_env = "larp_audio_buffer_ms=45; larp_audio_priority = off".into();
     assert_eq!(audio_options(&saved, inherited).unwrap()[..2], [Some("45".into()), Some("1".into())]);
-    for invalid in ["LARP_AUDIO_BUFFER_MS", "LARP_AUDIO_MMCSS=1;larp_audio_mmcss=0", "LARP_AUDIO_BUFFER_MS=x\0y"] {
+    let options = audio_options(&saved, |_| Some("1".into())).unwrap();
+    let index = AUDIO.iter().position(|(key, _)| *key == "LARP_AUDIO_PRIORITY").unwrap();
+    assert_eq!(options[index].as_deref(), Some(OsStr::new("off")));
+    for invalid in ["LARP_AUDIO_PRIORITY=1;larp_audio_priority=0", "LARP_AUDIO_BUFFER_MS", "LARP_AUDIO_MMCSS=1;larp_audio_mmcss=0", "LARP_AUDIO_BUFFER_MS=x\0y"] {
         saved.custom_env = invalid.into();
         assert!(audio_options(&saved, inherited).is_err());
     }

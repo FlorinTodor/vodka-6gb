@@ -284,7 +284,7 @@ impl Default for Launch {
 }
 
 // Only the first two controls have Steadier sound defaults. Stereo always needs its own opt-in.
-const AUDIO: [(&str, Option<&str>); 10] = [
+const AUDIO: [(&str, Option<&str>); 11] = [
     ("LARP_AUDIO_BUFFER_MS", Some("150")),
     ("LARP_AUDIO_MMCSS", Some("1")),
     ("LARP_STEREO_AUDIO", None),
@@ -295,6 +295,7 @@ const AUDIO: [(&str, Option<&str>); 10] = [
     ("LARP_SPATIAL_BASS_DB", None),
     ("LARP_SPATIAL_BASS_HZ", None),
     ("LARP_SPATIAL_LFE_DB", None),
+    ("LARP_AUDIO_PRIORITY", None),
 ];
 
 const THREADS: [&str; 3] = ["LARP_DENORMALS", "LARP_TITLE_PRIORITY_MAX", "LARP_PRIORITY_BOOST"];

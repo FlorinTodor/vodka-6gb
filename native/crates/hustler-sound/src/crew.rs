@@ -222,6 +222,21 @@ fn register<T>(requested: bool, start: impl FnOnce() -> windows::core::Result<T>
     }
 }
 
+fn schedule_decoder<T>(
+    priority_off: bool,
+    mmcss: bool,
+    raise: impl FnOnce() -> windows::core::Result<()>,
+    start: impl FnOnce() -> windows::core::Result<T>,
+) -> Option<T> {
+    if priority_off {
+        return None;
+    }
+    if let Err(e) = raise() {
+        tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");
+    }
+    register(mmcss, start)
+}
+
 impl Sound {
     /// Begins the threads, the first time it is called.
     pub fn begin(&'static self) {
@@ -234,15 +249,17 @@ impl Sound {
                 tracing::error!("sound: thread {n} of {count} did not begin: {e}");
             }
         }
-        tracing::info!("sound: {count} threads decode, at the mixer's priority");
+        tracing::info!(workers = count, priority_requested = !self.decoder_priority_off, "sound: decoding threads");
     }
 
     fn run(&self) {
-        // SAFETY: the thread's own handle and a priority there is.
-        if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
-            tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");
-        }
-        let _task = register(self.mmcss, ProAudio::start);
+        let _task = schedule_decoder(
+            self.decoder_priority_off,
+            self.mmcss,
+            // SAFETY: a decoder only raises its own priority.
+            || unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) },
+            ProAudio::start,
+        );
         lock(&self.crew.orders).awake += 1;
         loop {
             self.work(self.crew.wait());
@@ -306,6 +323,18 @@ mod tests {
         assert_eq!(register::<bool>(false, || panic!("not requested")), None);
         assert_eq!(register(true, || Ok(true)), Some(true));
         assert_eq!(register::<bool>(true, || Err(windows::core::Error::empty())), None);
+    }
+
+    #[test]
+    fn decoder_priority_opt_out_skips_both_windows_requests() {
+        for mmcss in [true, false] {
+            assert!(schedule_decoder::<()>(true, mmcss, || panic!(), || panic!()).is_none());
+        }
+        let mut raised = false;
+        let result = schedule_decoder::<()>(false, false, || { raised = true; Ok(()) }, || panic!());
+        assert!(raised && result.is_none());
+        assert_eq!(schedule_decoder(false, true, || Ok(()), || Ok(42)), Some(42));
+        assert_eq!(schedule_decoder(false, true, || Err(Error::empty()), || Ok(7)), Some(7));
     }
 
     #[test]

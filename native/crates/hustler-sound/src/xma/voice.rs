@@ -387,7 +387,8 @@ mod tests {
 
     #[test]
     fn an_explicit_lead_refills_after_one_frame_even_when_every_worker_is_asleep() {
-        let sound = Box::leak(Box::new(Sound::with_tuning(None, crate::Tuning { lead_ms: Some(150), mmcss: false })));
+        let tuning = crate::Tuning { lead_ms: Some(150), decoder_priority_off: true, ..Default::default() };
+        let sound = Box::leak(Box::new(Sound::with_tuning(None, tuning)));
         let data = stream(40, 19);
         let number = queue(sound, None, 0, &data, Wave::new(0, 40 * 512, None));
         let ahead = &sound.voices.all[number as usize / 2].ahead;
@@ -404,7 +405,7 @@ mod tests {
 
     #[test]
     fn reused_voice_changes_its_target_without_retaining_the_old_audio() {
-        let sound = Sound::with_tuning(None, crate::Tuning { lead_ms: Some(150), mmcss: false });
+        let sound = Sound::with_tuning(None, crate::Tuning { lead_ms: Some(150), ..Default::default() });
         let data = stream(40, 15);
         let mut prior = None;
         for rate in [48_000, 24_000, 32_000, 44_100, 48_000] {
@@ -430,7 +431,7 @@ mod tests {
         let data = stream(80, 17);
         let whole = linear(&data);
         for ms in [0, 60, 150, 500] {
-            let sound = Sound::with_tuning(None, crate::Tuning { lead_ms: Some(ms), mmcss: false });
+            let sound = Sound::with_tuning(None, crate::Tuning { lead_ms: Some(ms), ..Default::default() });
             let number = queue(&sound, None, 0, &data, Wave::new(101, (80 * FRAME) as u32, None));
             let voice = &sound.voices.all[number as usize / 2];
             work(&sound);

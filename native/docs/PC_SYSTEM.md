@@ -628,8 +628,12 @@ Steadier sound asks decoder workers and time-critical game threads to register f
 when it raises its own priority. Lowering its own priority ends the registration. Changes from another thread
 after startup cannot register or unregister it. Registration failure leaves the thread running at its current priority.
 
+Set `LARP_AUDIO_PRIORITY=0` or `off` to leave decoder workers at their usual Windows priority and skip
+their Pro Audio registration. Native shares these workers across XMA, Opus and reverb. The override leaves
+the game's own audio threads and the queue target unchanged.
+
 Steadier sound also sets the XMA queue target to 150 ms at each voice's decoder rate. Each queue has room for the last whole frame crossing the target.
-Without a buffer setting, each voice still holds four frames. The [launch options](../README.md#desktop-launch-options) describe the two overrides.
+Without a buffer setting, each voice still holds four frames. The [launch options](../README.md#desktop-launch-options) describe the overrides.
 
 With `LARP_STEREO_AUDIO=1`, Native uses the same shared-mode stereo mix as Normal on the default Windows output. This lets the endpoint's effects,
 including its equalizer, process the sound. If the engine rejects the stereo client, normal device recovery still applies. If shared output

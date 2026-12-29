@@ -59,12 +59,13 @@ impl Host {
 struct Tuning {
     lead_ms: Option<u32>,
     mmcss: bool,
+    decoder_priority_off: bool,
 }
 
 impl Tuning {
     // Match Normal's duration and switch words. With no duration override
     // Native keeps its original four-frame queue.
-    fn parse(buffer: Option<&str>, mmcss: Option<&str>) -> Self {
+    fn parse(buffer: Option<&str>, mmcss: Option<&str>, priority: Option<&str>) -> Self {
         let lead_ms = buffer.map(|value| match value.trim() {
             "off" => 0,
             "on" | "1" => 60,
@@ -73,7 +74,9 @@ impl Tuning {
         let mmcss = mmcss.is_some_and(|value| {
             ["1", "on", "true", "yes"].iter().any(|word| value.trim().eq_ignore_ascii_case(word))
         });
-        Self { lead_ms, mmcss }
+        // Normal's XMA opt-out applies to both priority and Pro Audio on decoder workers.
+        let decoder_priority_off = matches!(priority.map(str::trim), Some("0" | "off"));
+        Self { lead_ms, mmcss, decoder_priority_off }
     }
 }
 
@@ -81,6 +84,7 @@ impl Tuning {
 struct Sound {
     crew: crew::Crew,
     mmcss: bool,
+    decoder_priority_off: bool,
     voices: xma::Voices,
     streams: opus::Streams,
     rooms: reverb::Rooms,
@@ -97,6 +101,7 @@ impl Sound {
         Sound {
             crew: crew::Crew::new(),
             mmcss: tuning.mmcss,
+            decoder_priority_off: tuning.decoder_priority_off,
             voices: xma::Voices::new(tuning.lead_ms),
             streams: opus::Streams::new(),
             rooms: reverb::Rooms::new(),
@@ -127,8 +132,9 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     let tuning = Tuning::parse(
         std::env::var("LARP_AUDIO_BUFFER_MS").ok().as_deref(),
         std::env::var("LARP_AUDIO_MMCSS").ok().as_deref(),
+        std::env::var("LARP_AUDIO_PRIORITY").ok().as_deref(),
     );
-    tracing::info!(lead_ms = ?tuning.lead_ms, mmcss_requested = tuning.mmcss, "sound: decoder settings");
+    tracing::info!(lead_ms = ?tuning.lead_ms, mmcss_requested = tuning.mmcss, decoder_priority_off = tuning.decoder_priority_off, "sound: decoder settings");
     SOUND.set(Sound::with_tuning(host.record, tuning)).map_err(|_| "the sound is installed already")?;
     // SAFETY: by contract.
     let count = unsafe { program::install(base) }?;
@@ -167,15 +173,24 @@ mod tests {
             (Some("1"), Some(60)), (Some("on"), Some(60)), (Some(" 150 "), Some(150)),
             (Some("501"), Some(500)), (Some("4294967295"), Some(500)), (Some("-8"), Some(60)),
         ] {
-            let settings = Tuning::parse(value, None);
+            let settings = Tuning::parse(value, None, None);
             assert_eq!(settings.lead_ms, expected);
             assert!(!settings.mmcss);
         }
         for enabled in ["1", "ON ", "true", " Yes"] {
-            assert!(Tuning::parse(None, Some(enabled)).mmcss);
+            assert!(Tuning::parse(None, Some(enabled), None).mmcss);
         }
         for disabled in ["", "0", "off", "no", "false", "2", "maybe"] {
-            assert!(!Tuning::parse(None, Some(disabled)).mmcss);
+            assert!(!Tuning::parse(None, Some(disabled), None).mmcss);
+        }
+        for (priority, off) in [
+            (None, false), (Some("1"), false), (Some("other"), false),
+            (Some(" 0 "), true), (Some(" off "), true),
+        ] {
+            let settings = Tuning::parse(Some("150"), Some("on"), priority);
+            assert_eq!(settings.decoder_priority_off, off);
+            assert!(settings.mmcss, "game threads keep their own Pro Audio choice");
+            assert_eq!(settings.lead_ms, Some(150));
         }
     }
 

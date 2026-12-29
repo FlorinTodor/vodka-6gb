@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep the original camera when the selector is unavailable (skuza-oss, ad61e457).
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
 // VODKA Continued, 2026-12-27. Match the vehicles-only camera in Normal firstperson.rs (b2676aa6).
 //! The engine's own view through the player's eyes, which none of its controls reaches: the setting `first_person`, or F7.
@@ -29,7 +30,7 @@ pub fn set(view: u8) {
 }
 
 pub fn on() -> bool {
-    ON.load(Acquire)
+    super::gameplay().camera && ON.load(Acquire)
 }
 
 /// # Safety
@@ -113,13 +114,13 @@ extern "C" fn choice() {
 
 /// # Safety
 /// See [`super::install`].
-pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), String> {
+pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<bool, String> {
     const WHAT: &str = "the choice of the camera";
-    let p = super::known(hooks.first_person.as_ref(), WHAT)?;
+    let Some(p) = hooks.first_person.as_ref() else { return Ok(false) };
     STATE.store(base + p.view_state, Release);
     MODE_AT.store(p.view_mode_at, Release);
     // SAFETY: by contract; the hook keeps the function's registers and stack.
-    unsafe { super::before(base, &p.select, choice as *const () as usize, &CHOICE, WHAT) }
+    unsafe { super::optional_before(base, &p.select, choice as *const () as usize, &CHOICE, WHAT) }
 }
 
 #[cfg(test)]

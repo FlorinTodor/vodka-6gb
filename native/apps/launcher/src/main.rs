@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep the desktop texture cache limit across Native restarts.
 // VODKA Continued, 2026-12-29. Keep the prepared Native generation locked during VIrage runs.
 // VODKA Continued, 2026-12-29. Keep the desktop controller camera override for Play and restart.
 // VODKA Continued, 2026-12-28. Reject empty Native tools before creating player files.
@@ -193,6 +194,7 @@ struct Session {
     render_options: [Option<OsString>; RENDER_OPTIONS.len()],
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
+    kept_mips_mb: Option<u64>,
     dstorage_gb: u64,
 }
 
@@ -256,6 +258,7 @@ struct Launch {
     ultrawide: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
+    kept_mips_mb: Option<u64>,
     dstorage_cache_gb: Option<u64>,
     gpu_crash_diagnostics: bool,
     hide_pipeline_banner: bool,
@@ -282,6 +285,7 @@ impl Default for Launch {
             ultrawide: false,
             card_budget: None,
             stream_budget: None,
+            kept_mips_mb: None,
             dstorage_cache_gb: None,
             gpu_crash_diagnostics: false,
             rain_fix: true,
@@ -317,7 +321,8 @@ const THREADS: [&str; 8] = [
     "LARP_AUDIO_CORES", "LARP_CARD_TIMES", "LARP_AUDIO_TIMING", "LARP_RECORD_POOL",
 ];
 
-const RENDER_OPTIONS: [&str; 6] = [
+const RENDER_OPTIONS: [&str; 7] = [
+    "LARP_KEPT_TEXTURES_MB",
     "LARP_ALLOW_TAA_OFF", "LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP",
     "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP", "LARP_REFLEX_WITH_XEFG",
 ];
@@ -462,6 +467,9 @@ fn desktop_launch(path: &str) -> Result<Launch> {
     }
     // Never echo the contents of a private configuration in a parse error.
     let mut launch: Launch = serde_json::from_str(desktop.launch.get()).map_err(|_| invalid)?;
+    if launch.kept_mips_mb.is_some_and(|mb| !(1..=(u64::MAX >> 20)).contains(&mb)) {
+        return Err(invalid.into());
+    }
     if let Some(raw) = desktop.theme {
         if !raw.get().starts_with('{') {
             return Err(invalid.into());
@@ -996,6 +1004,8 @@ impl Session {
             saved.pad_output = PadOutput::from_desktop(|name| env::var(name).ok());
             saved.game_options = GameOptions::from_desktop(|name| env::var(name).ok());
             saved.theme = env::var("LARP_OVERLAY_THEME").ok();
+            saved.kept_mips_mb = env::var("LARP_KEPT_MIPS_MB").ok()
+                .and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mb| mb <= u64::MAX >> 20);
             saved.dlss_preset = env::var("LARP_DLSS_PRESET").ok();
             saved.rr_preset = env::var("LARP_RR_PRESET").ok();
         }
@@ -1083,6 +1093,7 @@ impl Session {
             render_options,
             card_budget,
             stream_budget,
+            kept_mips_mb: saved.kept_mips_mb,
             dstorage_gb,
             fetch,
             hosted,
@@ -1185,19 +1196,23 @@ impl Session {
     fn configured(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         if check || self.action == Action::Prepare {
+            cmd.env_remove("LARP_KEPT_MIPS_MB");
             GameOptions::default().apply(&mut cmd);
             cmd.env_remove("LARP_OVERLAY_THEME");
             for key in RENDER_OPTIONS {
                 cmd.env_remove(key);
             }
         } else if !self.hosted {
+            if let Some(mb) = self.kept_mips_mb {
+                cmd.env("LARP_KEPT_MIPS_MB", mb.to_string());
+            }
             self.game_options.apply(&mut cmd);
             if let Some(theme) = &self.theme {
                 cmd.env("LARP_OVERLAY_THEME", theme);
             }
             for (key, value) in RENDER_OPTIONS.into_iter().zip(&self.render_options) {
                 let Some(value) = value else { continue };
-                if key != "LARP_ALLOW_TAA_OFF" && (!self.nvidia || self.skip_nvidia) {
+                if !matches!(key, "LARP_ALLOW_TAA_OFF" | "LARP_KEPT_TEXTURES_MB") && (!self.nvidia || self.skip_nvidia) {
                     continue;
                 }
                 if key != "LARP_REFLEX_WITH_XEFG" || value == "1" {

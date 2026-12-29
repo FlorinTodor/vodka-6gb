@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Include Native's requested texture cache in VRAM history.
 // VODKA Continued, 2026-12-29. Share skuzadev's Normal VRAM observations (15449c1f) with Native.
 //! Only a completed window crosses to the writer. Each renderer builds its own
 //! copy of the summary module, with its own bounded channel and session.
@@ -6,7 +7,7 @@ mod record;
 #[path = "../../../../../../crates/larp-gpu/src/cardmem/summary.rs"]
 mod summary;
 
-use super::super::{frames, int8};
+use super::super::{files, frames, int8};
 use record::{Settings, VramObserved};
 use std::sync::{Mutex, OnceLock};
 use summary::Window;
@@ -38,7 +39,7 @@ fn settings(
     values: &std::collections::BTreeMap<&str, String>,
     cap: u64,
     env: impl Fn(&str) -> Option<String>,
-) -> Settings {
+) -> Option<Settings> {
     let small = env("LARP_CONSOLE").is_some_and(|v| v.trim().eq_ignore_ascii_case("series-s"));
     let console = if small { "series-s" } else { "series-x" };
     let mut s = Settings::from_choices(console, &format!("{w}x{h}"), |key| {
@@ -61,7 +62,13 @@ fn settings(
     s.stream_budget = env("LARP_STREAM_BUDGET_MB").and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&mb| mb <= u64::MAX >> 20).unwrap_or_default();
     s.card_budget = if cap == u64::MAX { 0 } else { cap >> 20 };
-    s
+    // History reserves zero for Auto. A raw override disabling retention has no matching profile.
+    s.kept_mips_mb = match files::kept_cap(env) {
+        Some(0) => return None,
+        Some(bytes) => bytes >> 20,
+        None => 0,
+    };
+    Some(s)
 }
 
 fn observe(window: &mut Window, revision: u64, frame: u64, [used, room, system]: [u64; 3]) -> Option<Window> {
@@ -91,7 +98,7 @@ pub(super) fn frame(revision: u64, sample: [u64; 3]) {
         // A queued window cannot outlive the settings that produced its samples.
         let cap = super::pretended(u64::MAX);
         let Some((path, output, values)) = crate::settings::vram_choices(window.revision) else { return };
-        let settings = settings(output, &values, cap, |k| std::env::var(k).ok());
+        let Some(settings) = settings(output, &values, cap, |k| std::env::var(k).ok()) else { return };
         if let Some(record) = session.record(window, settings, gpu, driver, true) {
             let _ = summary::save(&path, &record);
         }
@@ -112,6 +119,33 @@ mod tests {
     }
 
     #[test]
+    fn texture_cache_history_uses_the_runtime_cap_and_native_override() {
+        for (native, launcher, bytes) in [
+            (None, None, None),
+            (None, Some("0"), Some(0)),
+            (None, Some(" 384 "), Some(384 << 20)),
+            (Some("0"), Some("384"), Some(0)),
+            (Some("256"), Some("384"), Some(256 << 20)),
+            (Some("bad"), Some("384"), Some(384 << 20)),
+            (Some("17592186044416"), Some("384"), Some(u64::MAX)),
+            (None, Some("17592186044415"), Some((u64::MAX >> 20) << 20)),
+            (None, Some("17592186044416"), None),
+            (None, Some("-1"), None),
+            (None, Some("1.5"), None),
+        ] {
+            let env = |key: &str| match key {
+                "LARP_KEPT_TEXTURES_MB" => native.map(str::to_owned),
+                "LARP_KEPT_MIPS_MB" => launcher.map(str::to_owned),
+                _ => None,
+            };
+            assert_eq!(files::kept_cap(env), bytes);
+            let saved = settings((1920, 1080), &Default::default(), u64::MAX, env);
+            let expected = (bytes != Some(0)).then(|| bytes.unwrap_or_default() >> 20);
+            assert_eq!(saved.map(|s| s.kept_mips_mb), expected);
+        }
+    }
+
+    #[test]
     fn launch_values_are_bounded_and_canonical() {
         let values = [("ray_reconstruction_preset", "nvidia".into()), ("upscaler", "dlss".into())].into();
         let selected = settings((2560, 1440), &values, 6144 << 20, |k| Some(match k {
@@ -120,7 +154,7 @@ mod tests {
             "LARP_DLSS_INT8" => "auto-precision",
             "LARP_STREAM_BUDGET_MB" => "2048",
             _ => return None,
-        }.into()));
+        }.into())).unwrap();
         assert_eq!(selected.console, "series-s");
         assert_eq!(selected.resolution, "2560x1440");
         assert_eq!(selected.upscaler, "dlss");
@@ -128,7 +162,7 @@ mod tests {
         assert_eq!(selected.dlss_preset, "K");
         assert_eq!(selected.dlss_int8, "auto-precision");
         assert_eq!((selected.stream_budget, selected.card_budget), (2048, 6144));
-        let auto = settings((1920, 1080), &Default::default(), u64::MAX, |_| Some("unknown".into()));
+        let auto = settings((1920, 1080), &Default::default(), u64::MAX, |_| Some("unknown".into())).unwrap();
         assert_eq!((auto.stream_budget, auto.card_budget), (0, 0));
         assert_eq!(auto.rr_preset, "auto");
         assert!(!serde_json::to_string(&auto).unwrap().contains("unknown"));
@@ -138,7 +172,7 @@ mod tests {
     fn a_live_cap_change_starts_fresh_even_when_the_original_value_returns() {
         let mut window = Window::EMPTY;
         let mut session = summary::Session::default();
-        let current = settings((1920, 1080), &Default::default(), 7200 << 20, |_| None);
+        let current = settings((1920, 1080), &Default::default(), 7200 << 20, |_| None).unwrap();
         let mut count = |done| session.record(done, current.clone(), "card", "driver", true);
         let high = [7100 << 20, 7200 << 20, 8192 << 20];
         let low = [5000 << 20, 7200 << 20, 8192 << 20];
@@ -158,7 +192,7 @@ mod tests {
     fn capped_world_samples_preserve_the_uncapped_budget_and_replace_only_a_file() {
         let mut session = summary::Session::default();
         let mut window = Window::EMPTY;
-        let mut current = settings((1920, 1080), &Default::default(), 6000 << 20, |_| None);
+        let mut current = settings((1920, 1080), &Default::default(), 6000 << 20, |_| None).unwrap();
         let sample = |used: u64| [used << 20, 6000 << 20, 7200 << 20];
         assert!(observe(&mut window, 0, 0, sample(7123)).is_none());
         assert!(observe(&mut window, 0, 1, sample(3499)).is_none());

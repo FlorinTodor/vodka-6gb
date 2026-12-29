@@ -209,6 +209,8 @@ export interface GameDisplay {
 }
 
 export interface Hardware {
+  /** Local Native cache override, in MiB. Zero disables retention. */
+  nativeKeptTexturesMb?: number
   /** Of the display the game opens on. */
   displayWidth?: number
   displayHeight?: number

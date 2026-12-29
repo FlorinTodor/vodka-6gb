@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Let Native account for its own cache default in the shared model.
 //! Shared by the runtime advisor and launcher diagnostics. All costs are MiB.
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -155,6 +156,12 @@ impl Model {
     }
 
     pub fn costs(&self, s: &Settings, budget: i64, adapter: Adapter) -> Costs {
+        let auto = (budget / self.kept_divisor).clamp(self.kept_min, self.kept_max);
+        let requested = (s.kept_mips_mb > 0).then_some(s.kept_mips_mb);
+        self.costs_with_kept(s, budget, adapter, requested, auto)
+    }
+
+    pub fn costs_with_kept(&self, s: &Settings, budget: i64, adapter: Adapter, requested: Option<u64>, kept_auto: i64) -> Costs {
         let Adapter { nvidia, amd, .. } = adapter;
         let tier = usize::from(budget >= self.split);
         let x = s.console == "series-x";
@@ -225,10 +232,8 @@ impl Model {
                 as i64)
                 .clamp(self.stream_min, self.stream_max);
         }
-        if s.kept_mips_mb > 0 {
-            let auto = (budget / self.kept_divisor).clamp(self.kept_min, self.kept_max);
-            base +=
-                ((s.kept_mips_mb as f64 - auto as f64) * self.kept_percent / 100.0).round() as i64;
+        if let Some(mb) = requested {
+            base += ((mb as f64 - kept_auto as f64) * self.kept_percent / 100.0).round() as i64;
         }
         let mut c = Costs {
             base,

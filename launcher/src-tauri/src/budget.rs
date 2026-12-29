@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Include Native's texture cache override in VRAM estimates.
 //! Launcher diagnostics use the runtime advisor's integer MiB model.
 use crate::{Config, hardware::Hardware, settings::Values};
 use serde::Serialize;
@@ -44,7 +45,22 @@ fn gb(mib: i64) -> f32 {
     mib as f32 / 1024.0
 }
 
-fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> ConfigFit {
+fn texture_override(raw: &str) -> Option<u64> {
+    raw.trim().parse::<u64>().ok().map(|mb| mb.min(crate::config::MAX_BUDGET_MB))
+}
+
+pub(crate) fn inherited_texture_limit() -> Option<u64> {
+    texture_override(&std::env::var("LARP_KEPT_TEXTURES_MB").ok()?)
+}
+
+fn texture_limit(opt: &crate::config::LaunchOptions, inherited: Option<u64>) -> Option<u64> {
+    let entry = crate::config::custom_env(&opt.custom_env).ok()
+        .and_then(|vars| vars.into_iter().find(|(key, _)| key == "LARP_KEPT_TEXTURES_MB"));
+    // Even a malformed explicit value replaces the inherited variable in the game.
+    entry.map_or(inherited, |(_, value)| texture_override(&value)).or(opt.kept_mips_mb)
+}
+
+fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64, inherited: Option<u64>) -> ConfigFit {
     let opt = &config.launch;
     let output = match opt.resolution.as_str() {
         "default" => crate::hardware::auto_output(
@@ -63,12 +79,11 @@ fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> Co
     s.dlss_int8.clone_from(&opt.dlss_int8);
     s.stream_budget = opt.stream_budget.unwrap_or_default();
     s.card_budget = opt.card_budget.unwrap_or_default();
+    s.kept_mips_mb = opt.kept_mips_mb.unwrap_or_default();
     if opt.renderer == "native" {
         if let Some(saved) = values.get("vram_limit").and_then(|v| v.parse::<u64>().ok()).filter(|v| (512..=131072).contains(v)) {
             s.card_budget = opt.card_budget.map_or(saved, |mb| saved.min(mb));
         }
-    } else {
-        s.kept_mips_mb = opt.kept_mips_mb.unwrap_or_default();
     }
     let total = (hw.vram_bytes.unwrap_or_default() as f64 / 1048576.0).round() as i64;
     let model = vram::model();
@@ -82,7 +97,14 @@ fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> Co
         amd,
         nvidia_wine: nvidia && cfg!(target_os = "linux"),
     };
-    let c = model.costs(&s, budget, adapter);
+    let c = if opt.renderer == "native" {
+        // files::trim reserves 1 GiB, allows 1 GiB if the budget is unknown, and defaults to 128 MiB.
+        let room = if budget > 0 { (budget - 1024).max(0) } else { 1024 };
+        let requested = texture_limit(opt, inherited).map(|mb| mb.min(room as u64));
+        model.costs_with_kept(&s, budget, adapter, requested, 128.min(room))
+    } else {
+        model.costs(&s, budget, adapter)
+    };
     let x = opt.console == "series-x";
     let dlss = nvidia && matches!(s.upscaler.as_str(), "dlss" | "default");
     let mut segments = Vec::new();
@@ -185,14 +207,14 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
                 && o.native == (config.launch.renderer == "native")
         })
         .map_or(0, |o| i64::from(o.median_budget_mb));
-    evaluate(hw, config, settings, observed)
+    evaluate_with_limit(hw, config, settings, observed, inherited_texture_limit())
 }
 
-fn evaluate(hw: &Hardware, config: &Config, settings: &Values, observed: i64) -> ConfigFit {
+fn evaluate_with_limit(hw: &Hardware, config: &Config, settings: &Values, observed: i64, inherited: Option<u64>) -> ConfigFit {
     let mut values = settings.clone();
     #[cfg(target_os = "linux")]
     values.extend(config.linux.pins.clone());
-    let mut fit = measure(hw, config, &values, observed);
+    let mut fit = measure(hw, config, &values, observed, inherited);
     if fit.verdict == "fits" {
         return fit;
     }
@@ -238,7 +260,7 @@ fn evaluate(hw: &Hardware, config: &Config, settings: &Values, observed: i64) ->
                 values.insert(key.into(), value.into());
             }
         }
-        let candidate = measure(hw, &next, &values, observed);
+        let candidate = measure(hw, &next, &values, observed, inherited);
         if candidate.estimated_gb >= current.estimated_gb
             && !matches!(key, "dlssInt8" | "dlssPreset")
         {
@@ -261,6 +283,10 @@ fn evaluate(hw: &Hardware, config: &Config, settings: &Values, observed: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn evaluate(hw: &Hardware, config: &Config, settings: &Values, observed: i64) -> ConfigFit {
+        evaluate_with_limit(hw, config, settings, observed, None)
+    }
     use crate::{hardware::architecture, settings};
 
     fn adapter(name: &str, memory: f64) -> Hardware {
@@ -282,7 +308,21 @@ mod tests {
     }
 
     #[test]
-    fn native_budget_respects_the_saved_limit_and_ignores_the_normal_mip_cache() {
+    fn native_budget_resolves_inherited_and_explicit_texture_limits() {
+        let mut launch = crate::config::LaunchOptions::default();
+        launch.kept_mips_mb = Some(512);
+        assert_eq!(texture_limit(&launch, None), Some(512));
+        assert_eq!(texture_limit(&launch, texture_override(" 256 ")), Some(256));
+        assert_eq!(texture_limit(&launch, Some(0)), Some(0));
+        launch.custom_env = "LARP_KEPT_TEXTURES_MB=128".into();
+        assert_eq!(texture_limit(&launch, Some(256)), Some(128));
+        launch.custom_env = "LARP_KEPT_TEXTURES_MB=bad".into();
+        assert_eq!(texture_limit(&launch, Some(256)), Some(512));
+        assert_eq!(texture_override("18446744073709551615"), Some(u64::MAX >> 20));
+    }
+
+    #[test]
+    fn native_budget_respects_the_saved_limit_and_texture_cache() {
         let hw = adapter("GeForce RTX 3080", 10.0);
         let mut config = Config::default();
         config.launch.renderer = "native".into();
@@ -291,8 +331,24 @@ mod tests {
         assert!(!settings::in_profiles("vram_limit"));
         let fit = evaluate(&hw, &config, &values, 8500);
         assert_eq!(fit.budget_gb, 4.0);
-        config.launch.kept_mips_mb = Some(512);
+        config.launch.kept_mips_mb = Some(128);
         assert_eq!(fit, evaluate(&hw, &config, &values, 8500));
+        config.launch.kept_mips_mb = Some(512);
+        assert_eq!(evaluate(&hw, &config, &values, 8500).estimated_gb, fit.estimated_gb + gb(326));
+        let inherited = evaluate_with_limit(&hw, &config, &values, 8500, Some(256));
+        assert_eq!(inherited.estimated_gb, fit.estimated_gb + gb(109));
+        for (raw, delta) in [("256", 109), ("0", -109), ("bad", 326), ("18446744073709551616", 326)] {
+            config.launch.custom_env = format!("LARP_X=1; larp_kept_textures_mb = {raw}");
+            assert_eq!(evaluate(&hw, &config, &values, 8500).estimated_gb, fit.estimated_gb + gb(delta));
+        }
+        config.launch.custom_env.clear();
+        config.launch.kept_mips_mb = Some(1);
+        assert_eq!(evaluate(&hw, &config, &values, 8500).estimated_gb, fit.estimated_gb - gb(108));
+        config.launch.kept_mips_mb = Some(3072);
+        let max = evaluate(&hw, &config, &values, 8500);
+        config.launch.kept_mips_mb = Some(u64::MAX >> 20);
+        assert_eq!(evaluate(&hw, &config, &values, 8500), max);
+        config.launch.kept_mips_mb = None;
         config.launch.card_budget = Some(6144);
         assert_eq!(evaluate(&hw, &config, &values, 8500).budget_gb, 4.0);
         config.launch.card_budget = Some(3072);

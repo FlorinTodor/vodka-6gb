@@ -189,12 +189,25 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     })
 }
 
+// Keep the inherited cache setting local to the launcher's budget view.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherHardware {
+    #[serde(flatten)]
+    hardware: hardware::Hardware,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_kept_textures_mb: Option<u64>,
+}
+
 #[tauri::command]
-async fn hardware_info() -> Reply<hardware::Hardware> {
+async fn hardware_info() -> Reply<LauncherHardware> {
     async_runtime::spawn_blocking(|| {
         #[cfg(windows)]
         platform::ask_resizable_bar();
-        hardware::detect()
+        LauncherHardware {
+            hardware: hardware::detect(),
+            native_kept_textures_mb: budget::inherited_texture_limit(),
+        }
     })
     .await.map_err(|e|e.to_string())
 }

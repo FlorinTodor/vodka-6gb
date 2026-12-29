@@ -762,6 +762,10 @@ impl Config {
             );
         }
         ensure!(
+            options.kept_mips_mb.is_none_or(|mb| (1..=MAX_BUDGET_MB).contains(&mb)),
+            "Texture cache must be between 1 and {MAX_BUDGET_MB} MB"
+        );
+        ensure!(
             dstorage_supported(options.dstorage_cache_gb),
             "DirectStorage cache cap is too large"
         );
@@ -1613,8 +1617,15 @@ mod tests {
         config.launch.stream_budget = Some(511);
         assert!(config.validate().is_err());
         config.launch.stream_budget = Some(512);
-        config.launch.kept_mips_mb = Some(1);
-        assert!(config.validate().is_ok());
+        for mb in [0, MAX_BUDGET_MB + 1] {
+            config.launch.kept_mips_mb = Some(mb);
+            assert!(config.save(dir.path()).is_err());
+        }
+        for mb in [1, MAX_BUDGET_MB] {
+            config.launch.kept_mips_mb = Some(mb);
+            config.save(dir.path()).unwrap();
+            assert_eq!(Config::load(dir.path()).unwrap().launch.kept_mips_mb, Some(mb));
+        }
 
         // Existing launcher-config.json with a saved small value (e.g. `8`)
         // resets to None (Default) on load so the user auto-recovers.

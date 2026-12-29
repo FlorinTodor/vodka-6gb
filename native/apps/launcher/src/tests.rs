@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Verify texture cache overrides only reach gameplay.
 // VODKA Continued, 2026-12-29. Verify the controller camera choice is confined to desktop play.
 // VODKA Continued, 2026-12-28. Check Native tool availability with inert fixtures.
 // VODKA Continued, 2026-12-28. Check standalone VISE consent and supervised restarts with inert files.
@@ -1048,6 +1049,7 @@ fn controller_input_uses_the_install_folder_and_isolates_direct_launches() {
 fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
     const CHILD: &str = "VODKA_TEST_GAME_OPTIONS";
     let settings = [
+        ("LARP_KEPT_MIPS_MB", "384"),
         ("LARP_GAME_LANGUAGE", "fr-FR"), ("LARP_NO_TEARING", "1"),
         ("LARP_SUBRENDER_WORKERS", "8"), ("LARP_OWNED", "9PLVSSH8849X"),
         ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
@@ -1081,6 +1083,7 @@ fn game_options_follow_the_active_profile_only_during_play() {
     let config = ["--launcher-config", path.to_str().unwrap()];
     let active = serde_json::json!({
         "ultimateEdition": true, "viceCityPack": true, "allowTearing": false,
+        "keptMipsMb": 1,
         "subrenderWorkers": 7, "gameLanguage": "pt-BR",
         "vsync": true, "mipBias": -0.5, "resizableBar": false,
         "noLetterbox": true, "asyncCompute": false,
@@ -1096,6 +1099,7 @@ fn game_options_follow_the_active_profile_only_during_play() {
         for check in [false, true, false] {
             let cmd = session.runtime(&dir.0, check);
             for (key, value) in [
+                ("LARP_KEPT_MIPS_MB", "1"),
                 ("LARP_GAME_LANGUAGE", "pt-BR"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "7"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
                 ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
@@ -1130,7 +1134,8 @@ fn game_options_limit_render_overrides_and_warmup_to_supported_play() {
                     assert_eq!(enabled("VODKA_NATIVE_WARMUP_LEARNED"), learned && !check);
                     assert!(!enabled("LARP_NOT_LISTED"));
                     for key in RENDER_OPTIONS {
-                        assert_eq!(enabled(key), !check && (gpu == "--nvidia" || key == "LARP_ALLOW_TAA_OFF"), "{key}");
+                        let all_cards = matches!(key, "LARP_ALLOW_TAA_OFF" | "LARP_KEPT_TEXTURES_MB");
+                        assert_eq!(enabled(key), !check && (gpu == "--nvidia" || all_cards), "{key}");
                     }
                 }
             }
@@ -1303,6 +1308,8 @@ fn invalid_desktop_profiles_fail_before_preparation_or_play() {
         r#"[{"resolution":"auto"}]"#,
         r#"{"launch":{"cardBudget":511}}"#,
         r#"{"launch":{"streamBudget":17592186044416}}"#,
+        r#"{"launch":{"keptMipsMb":0}}"#,
+        r#"{"launch":{"keptMipsMb":17592186044416}}"#,
         r#"{"launch":{"dstorageCacheGb":17179869184}}"#,
         r#"{"launch":{"gpuCrashDiagnostics":"private-value"}}"#,
         r#"{"launch":{"resolution":"private-value"}}"#,

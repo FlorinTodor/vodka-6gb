@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Forward the active texture cache limit on separate Play.
 // VODKA Continued, 2026-12-29. Pass active desktop picture choices to separate Play.
 // VODKA Continued, 2026-12-29. Pass skuza-oss's draw and density choices (225e47f8) to separate Play.
 // VODKA Continued, 2026-12-29. Pass the controller camera choice without sharing a bindings file.
@@ -92,6 +93,10 @@ fn play_command(
         .args(["--desktop-stop", id])
         .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
     cmd.env_remove("LARP_DISPLAY");
+    cmd.env_remove("LARP_KEPT_MIPS_MB");
+    if let Some(mb) = launch.kept_mips_mb {
+        cmd.env("LARP_KEPT_MIPS_MB", mb.to_string());
+    }
     crate::process::environment::game_options(&mut cmd, launch);
     cmd.env("LARP_OVERLAY_THEME", config.theme.overlay());
     if launch.prepare_mode == "full" && !launch.lazy_pipelines {
@@ -111,7 +116,7 @@ fn play_command(
     let runner = crate::mods::runner(config);
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
-            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" | gpu_details::SWITCH => cmd.env(key, value),
+            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" | "LARP_KEPT_TEXTURES_MB" | gpu_details::SWITCH => cmd.env(key, value),
             "LARP_SL_REFLEX_LIMIT" | "LARP_SL_REFLEX_SLEEP" | "LARP_SL_REFLEX_MARKERS_OPT"
             | "LARP_REFLEX_CPU_SLEEP" | "LARP_REFLEX_WITH_XEFG" | "LARP_ALLOW_TAA_OFF" => cmd.env(key, value),
             "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST"
@@ -1376,6 +1381,7 @@ mod tests {
             saved.launch.subrender_workers = if active { 6 } else { 0 };
             saved.launch.game_language = if active { "es-MX" } else { "auto" }.into();
             saved.launch.allow_tearing = !active;
+            saved.launch.kept_mips_mb = active.then_some(384);
             saved.launch.vsync = active;
             saved.launch.mip_bias = active.then_some(-0.5);
             saved.launch.resizable_bar = !active;
@@ -1384,15 +1390,16 @@ mod tests {
             saved.theme.preset = "paper".into();
             saved.theme.colors.insert("accent".into(), "#abcdef".into());
             saved.launch.lazy_pipelines = !active;
-            saved.launch.custom_env = "larp_sl_reflex_limit=40;LARP_ALLOW_TAA_OFF=1;LARP_SL_UNKNOWN=1".into();
+            saved.launch.custom_env = "larp_sl_reflex_limit=40;LARP_ALLOW_TAA_OFF=1;LARP_SL_UNKNOWN=1;LARP_KEPT_TEXTURES_MB=256".into();
             let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
             assert_eq!(cmd.get_args().any(|arg| arg == "--warmup-learned"), active);
             for (key, value) in [("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
-                ("LARP_SL_REFLEX_LIMIT", "40"), ("LARP_ALLOW_TAA_OFF", "1")] {
+                ("LARP_SL_REFLEX_LIMIT", "40"), ("LARP_ALLOW_TAA_OFF", "1"), ("LARP_KEPT_TEXTURES_MB", "256")] {
                 assert!(cmd.get_envs().any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new(value))), "{key}");
             }
             assert!(!cmd.get_envs().any(|(key, _)| key == "LARP_SL_UNKNOWN"));
             for (key, value) in [
+                ("LARP_KEPT_MIPS_MB", "384"),
                 ("LARP_GAME_LANGUAGE", "es-MX"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "6"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
                 ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),

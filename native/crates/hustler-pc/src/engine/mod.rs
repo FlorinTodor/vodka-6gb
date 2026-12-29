@@ -25,6 +25,8 @@ pub(crate) mod order;
 pub mod rain;
 mod rain_range;
 mod ranges;
+#[path = "../../../../../apps/larp/src/record_room.rs"]
+mod record_room;
 pub(crate) mod reflections;
 mod small;
 mod tables;
@@ -148,6 +150,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         textures::install(base)?;
         reflections::install(base)?;
         small::install(base, hooks)?;
+        record_room::install(crate::title::BUILD, base)?;
         jobs::install(base)?;
         batches::install(base)?;
         order::install(base, hooks)?;

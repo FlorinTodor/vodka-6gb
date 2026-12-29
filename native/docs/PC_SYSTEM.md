@@ -180,6 +180,7 @@ given one change at a time: while a former one still waits, the next one does to
 | `threads` | eight recording threads instead of five |
 | `jobs` | workers look a moment longer for the next job before they sleep (below) |
 | `batches` | room for four times as many batches of jobs at once: when there is none left the engine stops itself, and on a busy PC batches last longer. `LARP_JOBPOOL_SCALE=<0 to 64>` says how many times (0 or 1: as the engine has it) |
+| `record_room` | [sanleesam’s draw-record safeguard](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/15449c1f329a8106851c0be2d878bac516f67a2d) uses the remaining space in the existing region for up to 40,000 records. Set `LARP_RECORD_POOL` to request a different count. The pool never shrinks. On exhaustion each worker gets its own temporary record. Textures can be missing until the next rebuild. Set `0` to disable both changes. |
 | `order` | the longest recording job goes first (below) |
 | `halves` | two threads record the lighting (below) |
 | `beside` | dispatches run beside the drawing, though there are eight recording threads (below) |

@@ -206,6 +206,17 @@ pub(super) fn build(
     )
 }
 
+pub(super) fn game_options(child: &mut Command, launch: &config::LaunchOptions) {
+    config::game_options::GameOptions {
+        ultimate_edition: launch.ultimate_edition,
+        vice_city_pack: launch.vice_city_pack,
+        game_language: launch.game_language.clone(),
+        subrender_workers: launch.subrender_workers,
+        allow_tearing: launch.allow_tearing,
+    }
+    .apply(child);
+}
+
 pub(super) fn dlss_presets(child: &mut Command, launch: &config::LaunchOptions) {
     // Keep both hints for F10 toggles and frames where RR falls back to SR.
     // The desktop encodes Auto as "auto" for RR and "default" for SR.
@@ -541,34 +552,13 @@ fn build_for_adapter(
     }
 
     dlss_presets(&mut child, launch);
-    let owned = [
-        (launch.ultimate_edition, "9PN4LLBR8RCH"),
-        (launch.vice_city_pack, "9PLVSSH8849X"),
-    ]
-    .into_iter()
-    .filter_map(|(owned, id)| owned.then_some(id))
-    .collect::<Vec<_>>();
-    if !owned.is_empty() {
-        child.env("LARP_OWNED", owned.join(","));
-    }
-
-    if launch.subrender_workers == 0 {
-        child.env_remove("LARP_SUBRENDER_WORKERS");
-    } else {
-        child.env("LARP_SUBRENDER_WORKERS", launch.subrender_workers.to_string());
-    }
+    game_options(&mut child, launch);
     child.env("LARP_LAZY_PIPELINES", if launch.lazy_pipelines { "1" } else { "0" });
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
-    if !launch.game_language.is_empty() && launch.game_language != "auto" {
-        child.env("LARP_GAME_LANGUAGE", &launch.game_language);
-    }
     if launch.no_letterbox {
         child.env("LARP_NO_LETTERBOX", "1");
-    }
-    if !launch.allow_tearing {
-        child.env("LARP_NO_TEARING", "1");
     }
     if launch.vsync {
         child.env("LARP_VSYNC", "1");

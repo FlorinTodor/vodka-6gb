@@ -42,6 +42,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 mod family;
+#[path = "../../../game_options.rs"]
+mod game_options;
+use game_options::GameOptions;
 #[allow(dead_code)]
 #[path = "../../../../crates/larp-gpu/src/gamedisplay.rs"]
 mod gamedisplay;
@@ -56,7 +59,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, game language, tearing, recording worker count, offline add-on choices, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -152,6 +155,7 @@ struct Session {
     root: PathBuf,
     resolution: String,
     display: Option<String>,
+    game_options: GameOptions,
     ultrawide: bool,
     // Package selection is part of the preparation key. A one-run opt-out
     // must still validate every file in the prepared generation.
@@ -234,6 +238,8 @@ struct Desktop<'a> {
 struct Launch {
     resolution: String,
     game_display: serde_json::Value,
+    #[serde(flatten)]
+    game_options: GameOptions,
     ultrawide: bool,
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
@@ -256,6 +262,7 @@ impl Default for Launch {
         Self {
             resolution: "default".into(),
             game_display: serde_json::Value::Null,
+            game_options: GameOptions::default(),
             ultrawide: false,
             card_budget: None,
             stream_budget: None,
@@ -341,6 +348,20 @@ impl PadOutput {
         }
         if let Some(color @ ("off" | "blue" | "red" | "amber" | "magenta" | "white")) = self.ds_lightbar.as_deref() {
             cmd.env("LARP_DS_LIGHTBAR", color);
+        }
+    }
+}
+
+impl GameOptions {
+    fn from_desktop(get: impl Fn(&str) -> Option<String>) -> Self {
+        let owned = get("LARP_OWNED").unwrap_or_default();
+        let selected = |id: &str| owned.split(',').any(|part| part == id);
+        Self {
+            ultimate_edition: selected(game_options::ULTIMATE),
+            vice_city_pack: selected(game_options::VICE_CITY),
+            game_language: get("LARP_GAME_LANGUAGE").unwrap_or_default(),
+            subrender_workers: get("LARP_SUBRENDER_WORKERS").and_then(|v| v.parse().ok()).unwrap_or(0),
+            allow_tearing: get("LARP_NO_TEARING").as_deref() != Some("1"),
         }
     }
 }
@@ -840,6 +861,7 @@ impl Session {
                 _ => None,
             };
             saved.pad_output = PadOutput::from_desktop(|name| env::var(name).ok());
+            saved.game_options = GameOptions::from_desktop(|name| env::var(name).ok());
             saved.dlss_preset = env::var("LARP_DLSS_PRESET").ok();
             saved.rr_preset = env::var("LARP_RR_PRESET").ok();
         }
@@ -895,6 +917,7 @@ impl Session {
             game,
             resolution: resolution.into(),
             display,
+            game_options: saved.game_options,
             ultrawide: resolution == "auto" && (ultrawide || saved.ultrawide),
             nvidia,
             skip_nvidia,
@@ -1020,6 +1043,11 @@ impl Session {
 
     fn configured(&self, dir: &Path, check: bool) -> Command {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
+        if check || self.action == Action::Prepare {
+            GameOptions::default().apply(&mut cmd);
+        } else if !self.hosted {
+            self.game_options.apply(&mut cmd);
+        }
         cmd.env_remove("LARP_DISPLAY").env_remove("LARP_WINDOW_MEMORY");
         if !check && self.action != Action::Prepare {
             if let Some(display) = &self.display {

@@ -86,6 +86,7 @@ fn play_command(
         .args(["--desktop-stop", id])
         .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
     cmd.env_remove("LARP_DISPLAY");
+    crate::process::environment::game_options(&mut cmd, launch);
     if let Some(display) = crate::displays::launch_value(&launch.game_display) {
         cmd.env("LARP_DISPLAY", display);
     }
@@ -961,6 +962,29 @@ mod tests {
         assert!(frozen.hide_pipeline_banner);
         assert!(!launch_defaults(&saved).hide_pipeline_banner);
         assert_eq!(frozen.alerts, UNSET);
+    }
+
+    #[test]
+    fn separate_play_uses_the_same_game_options_as_hosted_play() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        for active in [true, false] {
+            saved.launch.ultimate_edition = active;
+            saved.launch.vice_city_pack = active;
+            saved.launch.subrender_workers = if active { 6 } else { 0 };
+            saved.launch.game_language = if active { "es-MX" } else { "auto" }.into();
+            saved.launch.allow_tearing = !active;
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            for (key, value) in [
+                ("LARP_GAME_LANGUAGE", "es-MX"), ("LARP_NO_TEARING", "1"),
+                ("LARP_SUBRENDER_WORKERS", "6"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
+            ] {
+                let actual = cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v);
+                assert_eq!(actual, Some(active.then(|| std::ffi::OsStr::new(value))), "{key}");
+            }
+        }
     }
 
     #[test]

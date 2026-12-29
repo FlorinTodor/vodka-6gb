@@ -895,6 +895,61 @@ fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
 }
 
 #[test]
+fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
+    const CHILD: &str = "VODKA_TEST_GAME_OPTIONS";
+    let settings = [
+        ("LARP_GAME_LANGUAGE", "fr-FR"), ("LARP_NO_TEARING", "1"),
+        ("LARP_SUBRENDER_WORKERS", "8"), ("LARP_OWNED", "9PLVSSH8849X"),
+    ];
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::game_options_survive_separate_play_restarts_and_stay_out_of_validation"])
+            .env(CHILD, "1").envs(settings).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let dir = Folder::new("game settings");
+    for args in [&[][..], &["--desktop-stop", "0123456789abcdef0123456789abcdef"], &["--hosted"]] {
+        let session = dir.session("play", args).unwrap();
+        for check in [false, true, false] {
+            let cmd = session.runtime(&dir.0, check);
+            for (key, value) in settings {
+                let effective = cmd.get_envs().find(|(k, _)| *k == key).map_or(Some(OsStr::new(value)), |(_, v)| v);
+                assert_eq!(effective, (!check && !args.is_empty()).then(|| OsStr::new(value)), "{key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn game_options_follow_the_active_profile_only_during_play() {
+    let dir = Folder::new("game options");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    let active = serde_json::json!({
+        "ultimateEdition": true, "viceCityPack": true, "allowTearing": false,
+        "subrenderWorkers": 7, "gameLanguage": "pt-BR",
+    });
+    for enabled in [true, false] {
+        let selected = if enabled { active.clone() } else { serde_json::json!({}) };
+        let data = serde_json::json!({"launch": selected, "profiles": {"inactive": active}});
+        fs::write(&path, data.to_string()).unwrap();
+        let session = dir.session("play", &config).unwrap();
+        for check in [false, true, false] {
+            let cmd = session.runtime(&dir.0, check);
+            for (key, value) in [
+                ("LARP_GAME_LANGUAGE", "pt-BR"), ("LARP_NO_TEARING", "1"),
+                ("LARP_SUBRENDER_WORKERS", "7"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
+            ] {
+                let actual = cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+                assert_eq!(actual, (enabled && !check).then(|| OsStr::new(value)), "{key}");
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), data.to_string());
+    }
+}
+
+#[test]
 fn display_environment_is_scoped_to_play() {
     const CHILD: &str = "VODKA_TEST_DISPLAY_CHOICE";
     const DISPLAY: &str = r"\\.\DISPLAY2";

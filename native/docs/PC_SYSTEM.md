@@ -317,6 +317,9 @@ Retail identifiers are fixed. Invite and connectivity registrations return token
 The network reports that it is initialized and offline. The preferred UDP port is 3074. Querying the port opens no socket. The security
 information service is unreachable, including certificate checks.
 
+Both persistent storage interfaces and the direct calls use the same path and quota. A short path buffer returns `E_FAIL`.
+Space requests complete through the task queue. A request above the remaining quota returns `E_ABORT`.
+
 The helper rejects other pairs and logs each pair of calling locations once.
 
     the game asks for a service there is none of: +55dce7c, asked at +5a75f9e
@@ -435,9 +438,9 @@ for every category.
 The engine has one object for that (its "device" for the game's files) and calls it through its functions only. Those functions are ours, so the service is
 never asked for.
 
-- **Paths** all go through one function of the engine's. The game knows two drives: `g:` is its folder, `t:` the folder for what it needs for a while.
-  A machine may have drives G: and T: of its own: a path that already begins with one of these two folders, or with the one for what the game keeps
-  besides its saves (which it is told by its real path), stays as it is.
+- **Paths** go through the engine's path translator. The game uses `g:` for its files and `t:` for temporary files.
+  Persistent storage gets the highest unused letter from D through Z, excluding those two drives. If none is available,
+  the path query fails. The files stay under `storage`, separate from saves. Already translated paths stay as they are.
 - **Files** stay open once opened. Each reader waits directly for its bytes. Concurrent readers reuse synchronous handles to the same file,
   with at most six spare handles retained per file. When Windows refuses another handle the readers share the original with explicit offsets.
   VODKA Continued, 2026-12-26. Adapted from [relaymlg's Darner PR #1207](https://git.gtahub.st/TrustNo1/Darner/pulls/1207) at [4fa35c61f298b21fb2f7bee75aee009f78431f94](https://git.gtahub.st/TrustNo1/Darner/src/commit/4fa35c61f298b21fb2f7bee75aee009f78431f94).

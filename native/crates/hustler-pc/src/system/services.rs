@@ -13,7 +13,7 @@ use windows::core::HRESULT;
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
 use super::tasks::{lock, xasync};
-use super::{Game, game, put, saves, tasks, title, user};
+use super::{Game, files, game, game as storage_title, put, saves, tasks, title, user};
 
 #[path = "../../../../../crates/larp-hle/src/modules/xgame_abi.rs"]
 mod abi;
@@ -37,10 +37,13 @@ mod xsystem;
 mod xnetworking;
 #[path = "../../../../../crates/larp-hle/src/modules/xuser.rs"]
 pub(super) mod xuser;
+#[path = "../../../../../crates/larp-hle/src/modules/storage.rs"]
+pub(super) mod storage;
 use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
+    storage::INTERFACES,
 ];
 
 // The shared method tables include the object pointer. Keep direct calls

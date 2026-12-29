@@ -3,14 +3,13 @@
 //! What the game asks about itself, the machine and what comes with it ("The game and its machine" in docs/PC_SYSTEM.md): a PC with all of the game on
 //! its disk and no network.
 use std::ffi::{c_char, c_void};
-use std::path::Path;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
 use windows::core::HRESULT;
 
 use super::imports::Ours;
-use super::saves::free_on_disk;
+use super::services::storage::{self, SpaceInfo as Room};
 use super::tasks::{Block, Outcome, answered, outcome};
 use super::{game, put, put_text, registration, text};
 
@@ -181,36 +180,12 @@ pub(super) fn imports() -> Vec<Ours> {
 
 // ---- The disk ----------------------------------------------------------------------------------------------------------------------------
 
-/// The folder for what the game keeps besides its saves, with a separator at its end.
 pub(super) extern "system" fn folder(size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
-    let folder = game().storage.to_string_lossy().replace('/', "\\");
-    put_text(&format!("{}\\", folder.trim_end_matches('\\')), size, buffer, used)
-}
-
-#[repr(C)]
-#[derive(Debug, PartialEq)]
-pub(super) struct Room {
-    free_on_disk: u64,
-    free: u64,
-    used: u64,
-    all: u64,
-}
-
-fn bytes_in(folder: &Path) -> u64 {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let bytes = |entry: std::fs::DirEntry| match entry.metadata() {
-        Ok(meta) if meta.is_dir() => bytes_in(&entry.path()),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
-    };
-    entries.map(bytes).sum()
+    HRESULT(storage::path(&storage::OBJECT, size, buffer, used))
 }
 
 pub(super) extern "system" fn room(out: *mut Room) -> HRESULT {
-    let (folder, all) = (&game().storage, game().storage_bytes);
-    let used = bytes_in(folder);
-    let free = all.saturating_sub(used);
-    put(out, Room { free_on_disk: free.min(free_on_disk(folder)), free, used, all })
+    HRESULT(storage::space_info(&storage::OBJECT, out))
 }
 
 // ---- The network -------------------------------------------------------------------------------------------------------------------------
@@ -332,8 +307,7 @@ mod tests {
         assert_eq!((package(0x21, room.as_mut_ptr()), said(&room)), (S_OK, "1234ABCD".into()));
         assert!(package(8, room.as_mut_ptr()).is_err());
         assert_eq!(folder(room.len(), room.as_mut_ptr(), std::ptr::null_mut()), S_OK);
-        assert_eq!(Path::new(&said(&room)), game().storage);
-        assert!(said(&room).ends_with('\\') && !said(&room).ends_with("\\\\"));
+        assert_eq!(said(&room), r"Z:\");
         assert_eq!(size_of::<Machine>(), 0x90);
         let mut made = Machine { system: [0; 4], beneath: [0; 4], family: [1; 64], model: [1; 64] };
         let at = &raw mut made;
@@ -370,15 +344,5 @@ mod tests {
         assert!(!is_owned(0));
         // SAFETY: the test's own block, which has its answer.
         drop(unsafe { Box::from_raw(one) });
-    }
-
-    #[test]
-    fn the_room_is_what_the_folder_leaves() {
-        let folder = &game().storage;
-        std::fs::create_dir_all(folder.join("in")).unwrap();
-        std::fs::write(folder.join("in/one"), [0; 300]).unwrap();
-        let mut now = Room { free_on_disk: 0, free: 0, used: 0, all: 0 };
-        assert_eq!(super::room(&mut now), S_OK);
-        assert_eq!(now, Room { free_on_disk: 700.min(free_on_disk(folder)), free: 700, used: 300, all: 1000 });
     }
 }

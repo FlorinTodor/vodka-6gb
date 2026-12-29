@@ -27,6 +27,7 @@ mod spatial_core;
 mod spatial_host;
 pub mod speech;
 pub mod storage;
+use crate::runtime::title as storage_title;
 pub mod waits;
 pub mod xasync;
 pub mod xg;

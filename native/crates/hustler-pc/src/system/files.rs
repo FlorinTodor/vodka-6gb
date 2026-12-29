@@ -41,9 +41,11 @@ impl Drive {
         Drive { letter, folder }
     }
 
-    /// A folder of this machine that the engine is told by its real path, so that it stands in no drive's place.
-    pub(super) fn only(folder: &Path) -> Drive {
-        Drive::new(0, folder)
+    /// The highest unused letter, keeping both fixed guest drives and all host drives.
+    /// Without a free letter we can still recognise the folder by its real path.
+    fn storage(folder: &Path, host: u32) -> Drive {
+        let letter = (b'd'..=b'z').rev().find(|&l| !matches!(l, b'g' | b't') && host & (1 << (l - b'a')) == 0);
+        Drive::new(letter.unwrap_or(0), folder)
     }
 
     /// Whether `path` is this folder or in it, by its real path. A drive's root does not count: it would hold every path of its letter.
@@ -78,14 +80,54 @@ fn real(drives: &[Drive], spelled: &str) -> Vec<u16> {
     match drive {
         Some(drive) if !drives.iter().any(|drive| drive.holds(bare)) => {
             let rest = bare[2..].trim_start_matches('\\');
+            if !matches!(drive.letter, b'g' | b't') {
+                return storage_path(&drive.folder, rest);
+            }
             drive.folder.iter().copied().chain("\\".encode_utf16()).chain(rest.encode_utf16()).collect()
         }
         _ => spelled.encode_utf16().collect(),
     }
 }
 
+/// Resolve parents inside the virtual drive before passing the name to Windows.
+fn storage_path(root: &[u16], tail: &str) -> Vec<u16> {
+    let mut parts = Vec::new();
+    for part in tail.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Vec::new();
+                }
+            }
+            _ if part.contains(':') || part.trim_end_matches(' ') == ".." => return Vec::new(),
+            _ => parts.push(part),
+        }
+    }
+    let mut path = root.to_vec();
+    for part in parts {
+        path.push(u16::from(b'\\'));
+        path.extend(part.encode_utf16());
+    }
+    if path.len() == root.len() || tail.ends_with('\\') {
+        path.push(u16::from(b'\\'));
+    }
+    path
+}
+
 fn drives() -> &'static [Drive] {
+    #[cfg(test)]
+    DRIVES.get_or_init(|| {
+        let game = super::game();
+        [Drive::new(b'g', &game.folder), Drive::new(b't', &game.temporary), Drive::storage(&game.storage, 0)]
+    });
     DRIVES.get().map_or(&[], |drives| drives)
+}
+
+/// The storage service can publish only the root already installed in the engine's path translator.
+pub(super) fn mount(root: &Path) -> Option<char> {
+    let storage = drives().get(2)?;
+    (storage.letter != 0 && root == super::game().storage).then(|| char::from(storage.letter.to_ascii_uppercase()))
 }
 
 /// A file that is open for reading at any place, by any number of threads at once.
@@ -613,7 +655,10 @@ extern "system" fn end() {}
 /// # Safety
 /// `base` is where the game's program is mapped, of the build this is for, and nothing of it runs yet.
 pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path, storage: &Path) -> Result<(), String> {
-    if DRIVES.set([Drive::new(b'g', folder), Drive::new(b't', temporary), Drive::only(storage)]).is_err() {
+    // SAFETY: no arguments. If Windows cannot report the host drives, reserve every letter.
+    let host = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    let kept = Drive::storage(storage, if host == 0 { u32::MAX } else { host });
+    if DRIVES.set([Drive::new(b'g', folder), Drive::new(b't', temporary), kept]).is_err() {
         return Err("the game's files are installed already".into());
     }
     let replace = |what: &str, rva: usize, entry: &[u8], ours: usize| {

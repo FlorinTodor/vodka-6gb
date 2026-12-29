@@ -120,7 +120,7 @@ fn a_path_goes_to_its_drive() {
 /// This machine may have a drive G: or T: of its own. A path that begins with one of the real folders is real already.
 #[test]
 fn a_real_path_stays() {
-    let drives = [Drive::new(b'g', Path::new(r"G:\Games\Größe")), Drive::new(b't', Path::new("T:/while/")), Drive::only(Path::new(r"G:\data\storage"))];
+    let drives = [Drive::new(b'g', Path::new(r"G:\Games\Größe")), Drive::new(b't', Path::new("T:/while/")), Drive::storage(Path::new(r"G:\data\storage"), 0)];
     let real = |path: &str| String::from_utf16(&real(&drives, &spelled(path))).unwrap();
     let once = real("g:/common/data.meta");
     assert_eq!(once, r"G:\Games\Größe\common\data.meta");
@@ -136,6 +136,34 @@ fn a_real_path_stays() {
     let drives = [Drive::new(b'g', Path::new(r"T:\")), Drive::new(b't', Path::new(r"G:\"))];
     let real = |path: &str| String::from_utf16(&super::real(&drives, &spelled(path))).unwrap();
     assert_eq!((real("g:/x"), real("t:/x")), (r"T:\x".into(), r"G:\x".into()));
+}
+
+#[test]
+fn storage_avoids_occupied_drives_and_stays_under_its_root() {
+    let root = Path::new(r"G:\data\storage");
+    let bit = |letter: u8| 1u32 << (letter - b'a');
+    assert_eq!(Drive::storage(root, u32::MAX).letter, 0);
+    assert_eq!(Drive::storage(root, !(bit(b'g') | bit(b't') | bit(b'c'))).letter, 0);
+    let drives = [Drive::storage(root, bit(b'y') | bit(b'z'))];
+    let resolve = |name: &str| String::from_utf16(&real(&drives, &spelled(name))).unwrap();
+    assert_eq!(resolve(r"X:\"), r"G:\data\storage\");
+    assert_eq!(resolve(r"\\?\x:\é\test"), r"G:\data\storage\é\test");
+    assert_eq!(resolve(r"\??\x:/kept.txt"), r"G:\data\storage\kept.txt");
+    assert_eq!(resolve("x:/cache/../kept.txt"), r"G:\data\storage\kept.txt");
+    assert_eq!(resolve("x:/cache/../"), r"G:\data\storage\");
+    assert_eq!(resolve("x:/./in/a/../"), r"G:\data\storage\in\");
+    for name in ["X:/../saves", r"x:\in\.. \..\saves", "x:/G:/data", "x:/nested:stream"] {
+        assert!(resolve(name).is_empty());
+    }
+    assert!(mount(&super::super::game().saves).is_none());
+}
+
+pub(in crate::system) fn engine_path(name: &CStr) -> PathBuf {
+    let mut out = [0u16; ROOM];
+    path(out.as_mut_ptr(), name.as_ptr());
+    let len = out.iter().position(|&x| x == 0).unwrap();
+    assert_eq!(there(name.to_str().unwrap()), out[..=len]);
+    String::from_utf16(&out[..len]).unwrap().into()
 }
 
 #[test]

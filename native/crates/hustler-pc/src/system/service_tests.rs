@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 13] = [
+const PAIRS: [(u128, u128); 15] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -16,6 +16,8 @@ const PAIRS: [(u128, u128); 13] = [
     (0x01acd177_91f9_4763_a38e_ccbb55ce32e0, 0x01acd177_91f9_4763_a38e_ccbb55ce32e0),
     (0x01acd177_91f9_4763_a38e_ccbb55ce32e0, 0xcef4fac0_7676_4a94_a119_4c43f9eb5b74),
     (0x7d824997_10dc_45ab_86b7_2737767c0bf1, 0x0cc6a956_e7e1_4fdf_9341_9d5da649ebc8),
+    (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0xd29411df_0794_4553_8b27_95fc02d0f75d),
+    (0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84, 0x41a4e10c_5a7e_41d9_8c37_37bde62a07d6),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -236,4 +238,61 @@ fn player_name_and_device_queries_are_local_only() {
             assert_eq!(buffer[used], 0xFF);
         }
     }
+}
+
+#[test]
+fn both_storage_interfaces_return_the_drive_and_preserve_short_buffers() {
+    const FAIL: i32 = 0x8000_4005u32 as i32;
+    for index in [13, 14] {
+        let store = object(index, &storage::OBJECT);
+        let size = method!(store, 3, extern "system" fn(This, *mut usize) -> i32);
+        let path = method!(store, 4, extern "system" fn(This, usize, *mut u8, *mut usize) -> i32);
+        let (mut len, mut used) = (0, usize::MAX);
+        let mut out = [0xFF; 5];
+        assert_eq!(size(store, null_mut()), E_INVALIDARG);
+        assert_eq!((size(store, &mut len), len), (0, 4));
+        assert_eq!(path(store, len - 1, out.as_mut_ptr(), &mut used), FAIL);
+        assert_eq!(title::folder(len - 1, out.as_mut_ptr(), &mut used).0, FAIL);
+        assert_eq!(path(store, len, null_mut(), &mut used), E_NOT_SUFFICIENT_BUFFER);
+        assert_eq!((out, used), ([0xFF; 5], usize::MAX));
+        assert_eq!(path(store, len, out.as_mut_ptr(), &mut used), 0);
+        assert_eq!((&out, used), (b"Z:\\\0\xff", len));
+    }
+}
+
+#[test]
+fn the_room_is_what_the_folder_leaves() {
+    use storage::SpaceInfo;
+    let folder = &game().storage;
+    std::fs::create_dir_all(folder.join("in")).unwrap();
+    let file = files::tests::engine_path(c"Z:/in/one");
+    assert_eq!(file, folder.join("in/one"));
+    assert_eq!(files::tests::engine_path(c"z:/cache/.././in/one"), file);
+    assert_eq!(files::tests::engine_path(c"Z:/a/./b/../../in/one"), file);
+    std::fs::write(&file, [0; 300]).unwrap();
+    let mut now = SpaceInfo { available_free: 0, total_free: 0, used: 0, total: 0 };
+    assert_eq!(title::room(&mut now), S_OK);
+    assert_eq!(now, SpaceInfo { available_free: 700.min(storage::disk_free(folder)), total_free: 700, used: 300, total: 1000 });
+    let block = tasks::tests::block(null(), null_mut(), None);
+    for index in [13, 14] {
+        let store = object(index, &storage::OBJECT);
+        let room = method!(store, 5, extern "system" fn(This, *mut SpaceInfo) -> i32);
+        let ask = method!(store, 6, extern "system" fn(This, u64, *mut Block) -> i32);
+        let result = method!(store, 7, extern "system" fn(This, *mut Block) -> i32);
+        let mut info = now;
+        info.used = 0;
+        assert_eq!(room(store, null_mut()), E_INVALIDARG);
+        assert_eq!((room(store, &mut info), info), (0, now));
+        assert_eq!(ask(store, 0, null_mut()), E_INVALIDARG);
+        for (bytes, expected) in [(700, 0), (701, xasync::E_ABORT), (u64::MAX, xasync::E_ABORT), (0, 0)] {
+            assert_eq!(ask(store, bytes, block), 0);
+            assert_eq!(tasks::status(block, true).0, expected);
+            assert_eq!(result(store, block), expected);
+        }
+    }
+    // SAFETY: no callback or pending call remains.
+    unsafe { drop(Box::from_raw(block)) };
+    std::fs::write(file, [0; 1001]).unwrap();
+    assert_eq!(title::room(&mut now), S_OK);
+    assert_eq!((now.used, now.total_free, now.available_free), (1001, 0, 0));
 }

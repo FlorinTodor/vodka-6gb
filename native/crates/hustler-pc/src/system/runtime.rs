@@ -8,7 +8,7 @@ use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::{ERROR_PROC_NOT_FOUND, FreeLibrary, HMODULE, SetLastError};
 use windows_sys::Win32::System::LibraryLoader as host;
 
-use super::services;
+use super::{identity, services};
 use super::services::abi::{Guid, NOT_SUPPORTED, S_OK};
 
 const DLL: &str = "xgameruntime.dll";
@@ -61,8 +61,8 @@ fn export(name: &[u8]) -> Option<*const c_void> {
     Some(address.cast())
 }
 
-/// A stable identity for this module only. Windows owns all other handles and their reference counts.
-fn module() -> HMODULE {
+/// A stable identity for this module only. No Windows loader call may receive it.
+pub(super) fn module() -> HMODULE {
     static RUNTIME: u32 = 0;
     (&raw const RUNTIME).cast_mut().cast()
 }
@@ -72,28 +72,38 @@ pub(super) fn ours(path: &str) -> bool {
     name.eq_ignore_ascii_case(DLL) || name.eq_ignore_ascii_case("xgameruntime")
 }
 
-fn narrow(name: *const u8) -> bool {
-    // SAFETY: a non-null library name is a NUL-terminated string.
-    !name.is_null() && ours(&unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy())
+fn local(path: &str) -> Option<HMODULE> {
+    if ours(path) { Some(module()) } else { identity::named(path) }
 }
 
-fn wide(name: *const u16) -> bool {
+fn narrow(name: *const u8) -> Option<HMODULE> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null library name is a NUL-terminated string.
+    local(&unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy())
+}
+
+fn wide(name: *const u16) -> Option<HMODULE> {
+    if name.is_null() {
+        return None;
+    }
     let path = PCWSTR(name);
     // SAFETY: a non-null library name is a NUL-terminated wide string.
-    !name.is_null() && ours(&String::from_utf16_lossy(unsafe { path.as_wide() }))
+    local(&String::from_utf16_lossy(unsafe { path.as_wide() }))
 }
 
 extern "system" fn get_a(name: *const u8) -> HMODULE {
-    if narrow(name) {
-        return module();
+    if let Some(handle) = narrow(name) {
+        return handle;
     }
     // SAFETY: forward the original argument, including a null name for the main program.
     unsafe { host::GetModuleHandleA(name) }
 }
 
 extern "system" fn get_w(name: *const u16) -> HMODULE {
-    if wide(name) {
-        return module();
+    if let Some(handle) = wide(name) {
+        return handle;
     }
     // SAFETY: same as get_a.
     unsafe { host::GetModuleHandleW(name) }
@@ -108,16 +118,16 @@ extern "system" fn load_w(name: *const u16) -> HMODULE {
 }
 
 extern "system" fn load_ex_a(name: *const u8, file: *mut c_void, flags: u32) -> HMODULE {
-    if narrow(name) {
-        return module();
+    if let Some(handle) = narrow(name) {
+        return handle;
     }
     // SAFETY: all arguments are the caller's, under the same contract.
     unsafe { host::LoadLibraryExA(name, file, flags) }
 }
 
 extern "system" fn load_ex_w(name: *const u16, file: *mut c_void, flags: u32) -> HMODULE {
-    if wide(name) {
-        return module();
+    if let Some(handle) = wide(name) {
+        return handle;
     }
     // SAFETY: same as load_ex_a.
     unsafe { host::LoadLibraryExW(name, file, flags) }
@@ -130,11 +140,17 @@ fn named_override(symbol: &CStr, belongs_to: impl Fn(&CStr) -> bool) -> Option<u
     if let Some(address) = super::files::api::named(symbol, &belongs_to) {
         return Some(address);
     }
-    let address = loader(symbol.to_str().ok()?)?;
-    (belongs_to(c"kernel32.dll") || belongs_to(c"kernelbase.dll")).then_some(address)
+    let (family, address) = entry(symbol.to_str().ok()?)?;
+    let matches = if family == CRT {
+        belongs_to(c"ucrtbase.dll")
+    } else {
+        belongs_to(c"kernel32.dll") || belongs_to(c"kernelbase.dll")
+    };
+    matches.then_some(address)
 }
 
 extern "system" fn procedure(handle: HMODULE, name: *const u8) -> *const c_void {
+    let handle = if handle.is_null() { super::base() as HMODULE } else { handle };
     if handle != module() {
         // A title can obtain its loader by name too. Do not interpret ordinals as strings.
         if !handle.is_null() && name as usize >= 0x1_0000 {
@@ -163,15 +179,26 @@ extern "system" fn procedure(handle: HMODULE, name: *const u8) -> *const c_void 
 }
 
 extern "system" fn free(handle: HMODULE) -> i32 {
-    if handle == module() {
+    if handle == module() || identity::mapped(handle) {
         return 1;
     }
     // SAFETY: the caller's reference to a host library.
     unsafe { FreeLibrary(handle) }
 }
 
-fn loader(name: &str) -> Option<usize> {
+const LOADER: &str = "api-ms-win-core-libraryloader-";
+const CRT: &str = "api-ms-win-crt-runtime-";
+
+fn entry(name: &str) -> Option<(&'static str, usize)> {
     let address = match name {
+        "GetModuleFileNameA" => identity::file_a as *const (),
+        "GetModuleFileNameW" => identity::file_w as *const (),
+        "DisableThreadLibraryCalls" => identity::disable_calls as *const (),
+        "GetUserDefaultLocaleName" => return Some(("api-ms-win-core-localization-", identity::language as *const () as usize)),
+        "OutputDebugStringA" => return Some(("api-ms-win-core-debug-", identity::said as *const () as usize)),
+        "OutputDebugStringW" => return Some(("api-ms-win-core-debug-", identity::said_w as *const () as usize)),
+        "__p___argc" => return Some((CRT, identity::argc as *const () as usize)),
+        "__p___argv" => return Some((CRT, identity::argv as *const () as usize)),
         "GetModuleHandleA" => get_a as *const (),
         "GetModuleHandleW" => get_w as *const (),
         "LoadLibraryA" => load_a as *const (),
@@ -182,22 +209,37 @@ fn loader(name: &str) -> Option<usize> {
         "FreeLibrary" => free as *const (),
         _ => return None,
     };
-    Some(address as usize)
+    Some((LOADER, address as usize))
+}
+
+pub(super) fn imported(dll: &str, name: &str) -> Option<usize> {
+    let (family, address) = entry(name)?;
+    let host = if family == CRT {
+        dll.eq_ignore_ascii_case("ucrtbase.dll")
+    } else {
+        dll.eq_ignore_ascii_case("kernel32.dll") || dll.eq_ignore_ascii_case("kernelbase.dll")
+    };
+    (host || dll.get(..family.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(family))).then_some(address)
 }
 
 /// Unlike the fixed direct calls, these imports are optional. Only replace slots the program requests.
 pub(super) fn places(info: &ImageInfo) -> Result<Vec<(u32, usize)>, String> {
     let mut places = Vec::new();
+    let mut fixed = super::ending::imports();
+    fixed.extend(super::title::imports());
     for library in &info.imports {
         let dll = library.dll.to_ascii_lowercase();
         let runtime = ours(&dll);
-        if !runtime && dll != "kernel32.dll" && dll != "kernelbase.dll" && !dll.starts_with("api-ms-win-core-libraryloader-") {
-            continue;
-        }
         for entry in &library.entries {
             let address = match &entry.symbol {
                 ImportSymbol::Name { name, .. } if runtime => export(name.as_bytes()).map(|at| at as usize),
-                ImportSymbol::Name { name, .. } => loader(name),
+                ImportSymbol::Name { name, .. } => {
+                    if let Some(i) = fixed.iter().position(|(library, symbol, _)| dll.eq_ignore_ascii_case(library) && name == symbol) {
+                        fixed.swap_remove(i);
+                        continue;
+                    }
+                    imported(&dll, name)
+                }
                 ImportSymbol::Ordinal(_) => None,
             };
             if let Some(address) = address {
@@ -282,6 +324,44 @@ mod tests {
             assert!(procedure(module(), name).is_null());
             assert_eq!(unsafe { GetLastError() }, ERROR_PROC_NOT_FOUND);
         }
+    }
+
+    #[test]
+    fn title_lookups_select_the_right_libraries() {
+        let kernel = |dll: &CStr| dll == c"kernel32.dll";
+        let crt = |dll: &CStr| dll == c"ucrtbase.dll";
+        for symbol in [c"GetModuleFileNameA", c"GetModuleFileNameW", c"GetUserDefaultLocaleName", c"OutputDebugStringA", c"OutputDebugStringW"] {
+            assert!(named_override(symbol, kernel).is_some(), "{symbol:?}");
+            assert!(named_override(symbol, crt).is_none());
+        }
+        for symbol in [c"__p___argc", c"__p___argv"] {
+            assert!(named_override(symbol, crt).is_some(), "{symbol:?}");
+            assert!(named_override(symbol, kernel).is_none());
+        }
+        assert!(named_override(c"getmodulefilenamea", kernel).is_none());
+    }
+
+    #[test]
+    fn title_imports_match_lookups_without_replacing_the_fixed_slots_twice() {
+        let info = ImageInfo {
+            imports: vec![
+                library("api-ms-win-core-debug-l1-1-0.dll", 16, &["OutputDebugStringA", "OutputDebugStringA", "OutputDebugStringW"]),
+                library("api-ms-win-core-localization-l1-2-0.dll", 48, &["GetUserDefaultLocaleName"]),
+                library("KERNELBASE.DLL", 56, &["GetUserDefaultLocaleName", "OutputDebugStringW", "__p___argv"]),
+                library("api-ms-win-crt-runtime-l1-1-0.dll", 80, &["__p___argc", "__p___argv", "OutputDebugStringW"]),
+                library("api-ms-win-core-libraryloader-l1-1-0.dll", 104, &["GetModuleFileNameA", "GetModuleFileNameW", "DisableThreadLibraryCalls"]),
+                library("OTHER.dll", 136, &["GetModuleFileNameA", "OutputDebugStringA", "__p___argc"]),
+            ],
+            ..ImageInfo::default()
+        };
+        let kernel = |symbol| named_override(symbol, |dll| dll == c"kernel32.dll").unwrap();
+        let crt = |symbol| named_override(symbol, |dll| dll == c"ucrtbase.dll").unwrap();
+        assert_eq!(places(&info).unwrap(), [
+            (24, kernel(c"OutputDebugStringA")), (32, kernel(c"OutputDebugStringW")),
+            (56, kernel(c"GetUserDefaultLocaleName")), (64, kernel(c"OutputDebugStringW")),
+            (80, crt(c"__p___argc")), (88, crt(c"__p___argv")),
+            (104, kernel(c"GetModuleFileNameA")), (112, kernel(c"GetModuleFileNameW")), (120, kernel(c"DisableThreadLibraryCalls")),
+        ]);
     }
 
     #[test]

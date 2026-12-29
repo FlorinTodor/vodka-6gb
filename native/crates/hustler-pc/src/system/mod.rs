@@ -6,6 +6,7 @@ mod ending;
 mod files;
 mod heap_check;
 mod heap_watch;
+mod identity;
 mod imports;
 mod layouts;
 mod media;

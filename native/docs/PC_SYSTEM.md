@@ -22,6 +22,11 @@ that this Windows has: 437 of 587, asked of Windows when the program is made. Th
 any code of the game's runs. That matters: Windows calls the program's thread callbacks for every new thread, ours included, and they call
 plain functions of the C library.
 
+The game can ask for its original executable and the film library by name. Its module paths point to the originals.
+The C argument list starts with the original executable. Any intro switch or restart arguments keep their positions.
+These answers apply to the game's calls. Windows and the launcher still use the prepared program.
+Narrow and wide debug messages go to the crash history and the local log with a title prefix on each line.
+
 Three things that are easy to get wrong:
 
 - Windows passes over a library whose first address slot is empty. Our own row's slot therefore holds the name's address in the file.

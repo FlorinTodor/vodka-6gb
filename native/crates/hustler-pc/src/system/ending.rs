@@ -4,7 +4,7 @@
 //! The player closes the window, the game ends itself or begins anew, or something in it breaks. In each case what it wants kept has to be on
 //! disk and what the gamepads do has to stop; then the process goes at once, with all of its threads as they are: nothing of theirs is
 //! taken down, for they run until the last moment.
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessId, Ter
 use super::imports::Ours;
 use super::restart;
 use super::tasks::lock;
-use super::{saves, text};
+use super::{identity::said, saves};
 
 /// How long the engine may take to put itself aside, and how long the saves may. (They wait for others: [`super::patience`].)
 const ASIDE: Duration = Duration::from_secs(1);
@@ -206,13 +206,6 @@ fn from() -> String {
 extern "system" fn filter(theirs: usize) -> usize {
     static THEIRS: AtomicUsize = AtomicUsize::new(0);
     THEIRS.swap(theirs, AcqRel)
-}
-
-/// What the game tells a debugger is kept for the report of a crash.
-extern "system" fn said(line: *const c_char) {
-    if let Some(line) = text(line) {
-        larp_loader::note_title_output(&line);
-    }
 }
 
 // ---- Anew --------------------------------------------------------------------------------------------------------------------------------

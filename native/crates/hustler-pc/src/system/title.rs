@@ -3,7 +3,6 @@
 //! What the game asks about itself, the machine and what comes with it ("The game and its machine" in docs/PC_SYSTEM.md): a PC with all of the game on
 //! its disk and no network.
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
 
 use windows::core::HRESULT;
 
@@ -126,40 +125,7 @@ pub(super) extern "system" fn kind() -> u32 {
     if game().model.ends_with('S') { SMALL } else { LARGE }
 }
 
-/// The language the player's Windows speaks, by which the game picks its own; or the one asked for with `LARP_GAME_LANGUAGE` ("fr-FR").
-pub(super) extern "system" fn language(out: *mut u16, room: i32) -> i32 {
-    static WISH: OnceLock<Option<String>> = OnceLock::new();
-    let wish = WISH.get_or_init(|| std::env::var("LARP_GAME_LANGUAGE").ok().and_then(|wish| language_of(&wish)));
-    match wish {
-        Some(wish) => put_wide(wish, out, room),
-        // SAFETY: the engine's room for it.
-        None => unsafe { windows_sys::Win32::Globalization::GetUserDefaultLocaleName(out, room) },
-    }
-}
-
-/// A language by its name; nothing: the system's.
-fn language_of(wish: &str) -> Option<String> {
-    let wish = wish.trim();
-    let none = ["", "auto", "default", "system"].iter().any(|none| wish.eq_ignore_ascii_case(none));
-    let plain = wish.len() <= 32 && wish.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !none && !plain {
-        tracing::warn!("LARP_GAME_LANGUAGE: {wish} is no language");
-    }
-    (!none && plain).then(|| wish.replace('_', "-"))
-}
-
-/// A text with its end into a room of so many words: how many it took, or 0 if it does not fit.
-fn put_wide(text: &str, out: *mut u16, room: i32) -> i32 {
-    let words: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    if out.is_null() || (room.max(0) as usize) < words.len() {
-        // SAFETY: the thread's own word.
-        unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER) };
-        return 0;
-    }
-    // SAFETY: the engine's room, which holds this.
-    unsafe { out.copy_from_nonoverlapping(words.as_ptr(), words.len()) };
-    words.len() as i32
-}
+pub(super) use super::identity::language;
 
 pub(super) fn imports() -> Vec<Ours> {
     vec![("api-ms-win-core-localization-l1-2-0.dll", "GetUserDefaultLocaleName", language as *const () as usize)]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Preserve final saves on worker refusal, following rodziggy's 80d95ec5.
 // VODKA Continued, 2026-12-27. Return native restart requests to the supervising helper.
 //! The end of the game (docs/PC_SYSTEM.md, "The end").
 //!
@@ -6,7 +7,7 @@
 //! taken down, for they run until the last moment.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -46,6 +47,22 @@ const STOOD_STILL: [usize; 3] = [0x221_5C35, 0x221_5DA9, 0x23C_F683];
 /// Ours has its say when the game ends without being asked.
 pub(super) fn install() {
     larp_loader::before_a_crash_ends_it(crashed);
+    // SAFETY: a static callback with the Windows console handler signature.
+    if unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(console), 1) } == 0 {
+        tracing::warn!("could not register the console save handler");
+    }
+}
+
+unsafe extern "system" fn console(signal: u32) -> i32 {
+    console_event(signal, saves::settle)
+}
+
+fn console_event(signal: u32, flush: impl FnOnce(Duration) -> bool) -> i32 {
+    // Ctrl+C, Ctrl+Break and Close. Another handler can keep the process running.
+    if signal <= 2 && !flush(Duration::from_secs(3)) {
+        tracing::warn!("saves: pending changes at console close");
+    }
+    0
 }
 
 /// The process is about to end, for the code at `at` crashed. What was handed in to be saved still goes to disk, and nothing goes on shaking.
@@ -121,9 +138,8 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
         return;
     }
     tracing::info!("the game ends: {why}");
-    // (Not on the thread that asks: the engine may wait for that one while it puts itself aside.)
-    let end = move || {
-        let routines = lock(&ROUTINES).clone();
+    let routines = lock(&ROUTINES).clone();
+    let suspend = move || {
         let (done, ready) = mpsc::channel();
         let told = move || {
             for (_, routine, context) in routines {
@@ -131,23 +147,52 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
             }
             let _ = done.send(());
         };
-        if std::thread::Builder::new().name("pc-aside".into()).spawn(told).is_ok() && ready.recv_timeout(ASIDE).is_err() {
+        if std::thread::Builder::new().name("pc-aside".into()).spawn(told).is_err() {
+            tracing::warn!("no thread for the suspend routines");
+        } else if ready.recv_timeout(ASIDE).is_err() {
             tracing::info!("the engine did not put itself aside in time");
         }
-        last_things();
-        then();
-        gone(0);
     };
-    if std::thread::Builder::new().name("pc-end".into()).spawn(end).is_err() {
-        gone(1);
+    end_on_worker(
+        |end| std::thread::Builder::new().name("pc-end".into()).spawn(end).is_ok(),
+        suspend,
+        move || {
+            last_things();
+            then();
+            gone(0);
+        },
+    );
+}
+
+fn end_on_worker(
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+    suspend: impl FnOnce() + Send + 'static,
+    finish: impl FnOnce() + Send + 'static,
+) {
+    // The engine may need the requesting thread during suspend. If no worker is available,
+    // skip the callbacks but retain the drain and any restart, as in Normal's end_title.
+    let finish = Arc::new(Mutex::new(Some(finish)));
+    let worker = finish.clone();
+    if !spawn(Box::new(move || {
+        suspend();
+        let run = lock(&worker).take();
+        if let Some(run) = run {
+            run();
+        }
+    })) {
+        tracing::warn!("no shutdown worker, finishing on the requesting thread");
+        let run = lock(&finish).take();
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
 fn last_things() {
-    crate::windowplace::flush();
-    if !saves::settle(SAVES) {
+    if !saves::shutdown(SAVES) {
         tracing::warn!("saves: not everything handed in is on disk yet, and the game ends");
     }
+    crate::windowplace::flush();
     if let Some(stop) = STOPS.get() {
         stop();
     }
@@ -264,6 +309,45 @@ pub fn after_the_one_before() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_end_worker_still_drains_and_continues_once() {
+        for accepted in [false, true] {
+            let (sender, events) = mpsc::channel();
+            let engine = sender.clone();
+            end_on_worker(
+                |end| {
+                    if accepted {
+                        end();
+                    }
+                    accepted
+                },
+                move || engine.send("suspend").unwrap(),
+                move || {
+                    sender.send("drain").unwrap();
+                    sender.send("restart").unwrap();
+                },
+            );
+            let events: Vec<_> = events.iter().collect();
+            if accepted {
+                assert_eq!(events, ["suspend", "drain", "restart"]);
+            } else {
+                assert_eq!(events, ["drain", "restart"]);
+            }
+        }
+    }
+
+    #[test]
+    fn console_close_flushes_without_consuming_the_signal() {
+        for signal in [0, 1, 2, 3, 5, 6] {
+            let mut called = None;
+            assert_eq!(console_event(signal, |time| {
+                called = Some(time);
+                false
+            }), 0);
+            assert_eq!(called, (signal <= 2).then_some(Duration::from_secs(3)));
+        }
+    }
 
     /// What crashed may never let go of a lock.
     #[test]

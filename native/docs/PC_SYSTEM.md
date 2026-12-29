@@ -403,7 +403,9 @@ first match. An asynchronous read keeps its result when the caller needs to retr
 - A file that leads elsewhere is no save's. One that OneDrive looks after is marked as well, but it is itself.
 - Everybody who touches the saves waits for those who asked before, updates under way included.
 - 256 MiB in all, 16 MiB in one update.
-- When the game ends, updates handed in have eight seconds to get to disk. (It takes some hundredths of a second.)
+- Shutdown gives accepted save operations a single eight-second deadline and refuses new disk operations.
+  This includes reads, listings and quota queries because they can convert older saves and retire their original files.
+  A console close, break or interrupt waits up to three seconds for accepted changes and leaves the queue open if play continues.
 
 ### The game and its machine
 
@@ -527,9 +529,9 @@ is in front.
 
 ## The end
 
-`system/ending.rs`. However the game ends, three things happen in this order: the engine is told that it is put aside (it has a routine for that,
-which gets a second), saves on their way go to disk (eight seconds at the most), gamepads stop shaking. Then the process goes at once, with all threads as they
-are. Nothing is taken down, for everything runs until the last moment. A game that begins anew starts the same program with the new arguments.
+On window close or restart, `system/ending.rs` gives the engine's suspend routines a second to run. If Windows refuses
+a worker, shutdown skips those routines and still drains accepted saves, flushes the window position and stops gamepad
+output. It then runs any restart request with the new arguments and ends the old process. A direct exit also drains saves.
 
 If the card stops answering, what is known of it is written down and the game ends (`render/crash.rs`). The game's own reporter of crashes would send
 them away; it is kept and never called.

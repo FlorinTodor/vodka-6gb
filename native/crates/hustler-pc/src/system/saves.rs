@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Match Normal's save admission and shutdown deadline (ad61e457).
 // VODKA Continued, 2026-12-29. Serve both game save interfaces through the Native slot store.
 // VODKA Continued, 2026-12-29. Admit direct operations before accessing saves.
 //! The game's saves on disk ("Saves" in docs/PC_SYSTEM.md): slots of named parts, each change a new folder that is there whole or not at all.
@@ -9,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, c_char, c_void};
 use std::io::{Error, ErrorKind, Read as _, Result as Io, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
@@ -48,50 +49,75 @@ const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 // ---- In turn -----------------------------------------------------------------------------------------------------------------------------
 
 /// Whoever touches the saves does so in the order it was asked for: a slot read after an update was handed in is read as updated.
+#[derive(Default)]
 struct Line {
-    /// Numbers given out, and the one whose turn it is.
-    turns: Mutex<(u64, u64)>,
+    turns: Mutex<Turns>,
     moved: Condvar,
 }
-static LINE: Line = Line { turns: Mutex::new((0, 0)), moved: Condvar::new() };
 
-struct Ticket(u64);
-struct Turn;
-
-fn ticket() -> Ticket {
-    let mut turns = lock(&LINE.turns);
-    turns.0 += 1;
-    Ticket(turns.0 - 1)
+#[derive(Default)]
+struct Turns {
+    issued: u64,
+    finished: u64,
+    deadline: Option<Instant>,
 }
 
-fn turn() -> Turn {
-    ticket().come()
-}
+static LINE: LazyLock<Line> = LazyLock::new(Line::default);
 
-impl Ticket {
-    fn come(self) -> Turn {
-        let _turns = LINE.moved.wait_while(lock(&LINE.turns), |turns| turns.1 != self.0).unwrap_or_else(|e| e.into_inner());
-        Turn
+struct Ticket<'a>(&'a Line, u64);
+struct Turn<'a>(&'a Line);
+
+impl Line {
+    // Even listing, quota queries and reads can convert a legacy slot and retire its originals.
+    // Keep the conversion under its caller's ticket, including an update already accepted before close.
+    fn ticket(&self) -> Result<Ticket<'_>, HRESULT> {
+        let mut turns = lock(&self.turns);
+        if turns.deadline.is_some() {
+            return Err(HRESULT(tasks::xasync::E_ABORT));
+        }
+        turns.issued += 1;
+        Ok(Ticket(self, turns.issued - 1))
+    }
+
+    fn enter(&self) -> Result<Turn<'_>, HRESULT> {
+        Ok(self.ticket()?.come())
+    }
+
+    /// As in Normal's xgamesave/order.rs, console signals only flush. Repeated shutdowns share one deadline.
+    fn drain(&self, at_most: Duration, closing: bool) -> bool {
+        let mut turns = lock(&self.turns);
+        let through = turns.issued;
+        let timeout = if closing {
+            let deadline = *turns.deadline.get_or_insert_with(|| Instant::now() + at_most);
+            deadline.saturating_duration_since(Instant::now())
+        } else {
+            at_most
+        };
+        let (turns, _) = self.moved.wait_timeout_while(turns, timeout, |t| t.finished < through).unwrap_or_else(|e| e.into_inner());
+        turns.finished >= through
     }
 }
 
-impl Drop for Turn {
+impl<'a> Ticket<'a> {
+    fn come(self) -> Turn<'a> {
+        let _ready = self.0.moved.wait_while(lock(&self.0.turns), |turns| turns.finished != self.1).unwrap_or_else(|e| e.into_inner());
+        Turn(self.0)
+    }
+}
+
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        lock(&LINE.turns).1 += 1;
-        LINE.moved.notify_all();
+        lock(&self.0.turns).finished += 1;
+        self.0.moved.notify_all();
     }
 }
 
-/// Before the process ends: what was handed in goes to disk, for as long as that may take. Says whether all of it did.
 pub fn settle(at_most: Duration) -> bool {
-    let turns = lock(&LINE.turns);
-    let last = turns.0;
-    let until = Instant::now() + at_most;
-    let (turns, _) = LINE
-        .moved
-        .wait_timeout_while(turns, until - Instant::now(), |turns| turns.1 < last)
-        .unwrap_or_else(|e| e.into_inner());
-    turns.1 >= last
+    LINE.drain(at_most, false)
+}
+
+pub(super) fn shutdown(at_most: Duration) -> bool {
+    LINE.drain(at_most, true)
 }
 
 // ---- On disk -----------------------------------------------------------------------------------------------------------------------------
@@ -627,8 +653,8 @@ pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_c
         let configuration = text(configuration).filter(|name| !name.is_empty()).unwrap_or_else(|| "default".into());
         let root = game().saves.join(format!("{:016X}", user::ID)).join(safe(&configuration));
         let patience = Patience::of(PATIENCE);
+        let _turn = LINE.enter()?;
         patience.with(|| std::fs::create_dir_all(&root)).map_err(|e| failed(&configuration, &e))?;
-        let _turn = turn();
         for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
             if file.strip_suffix(".gone").is_some_and(is_slot_folder) {
@@ -666,7 +692,7 @@ pub(super) extern "system" fn room_async(store: *const Store, block: *mut Block)
     answer_with(block, || {
         // SAFETY: the game's handle.
         let store = unsafe { held(store) }?;
-        let _turn = turn();
+        let _turn = LINE.enter()?;
         Ok(Outcome::of(room_left(&store.root) as i64))
     })
 }
@@ -680,7 +706,7 @@ pub(super) extern "system" fn remove_async(store: *const Store, name: *const c_c
         // SAFETY: the game's handle.
         let store = unsafe { held(store) }?;
         let name = slot_name(name)?;
-        let _turn = turn();
+        let _turn = LINE.enter()?;
         let gone = remove(&store.root, &name);
         tracing::info!("saves: {name} removed: {gone:?}");
         gone.map(|()| Outcome::nothing())
@@ -702,7 +728,10 @@ fn tell_of(root: &Path, which: Option<&str>, context: *mut c_void, tell: OfSlot)
         (c_string(&saved.name), c_string(&saved.shown), saved.parts.len(), saved.bytes(), since)
     };
     let found: Vec<_> = {
-        let _turn = turn();
+        let _turn = match LINE.enter() {
+            Ok(turn) => turn,
+            Err(e) => return e,
+        };
         let patience = Patience::of(PATIENCE);
         let slots = match which {
             Some(name) => {
@@ -760,7 +789,10 @@ pub(super) extern "system" fn each_part(slot: *const Slot, begins: *const c_char
     let (Ok(slot), Some(tell)) = (unsafe { held(slot) }, tell) else { return E_INVALIDARG };
     let begins = text(begins).unwrap_or_default();
     let saved = {
-        let _turn = turn();
+        let _turn = match LINE.enter() {
+            Ok(turn) => turn,
+            Err(e) => return e,
+        };
         let folder = slot_folder(&slot.root, &slot.name);
         lookup(&slot.root, &folder, Some(&slot.name), &Patience::of(PATIENCE))
     };
@@ -837,7 +869,11 @@ unsafe fn lay_out(parts: &Parts, out: *mut u8, size: usize) -> Result<u32, HRESU
 unsafe fn read_now(slot: *const Slot, names: *const *const c_char, count: u32) -> Result<Parts, HRESULT> {
     // SAFETY: the game's handle, and by contract.
     let (slot, names) = unsafe { (held(slot)?, wanted(names, count)) };
-    let _turn = turn();
+    read_slot(&LINE, slot, names)
+}
+
+fn read_slot(line: &Line, slot: &Slot, names: Option<Vec<String>>) -> Result<Parts, HRESULT> {
+    let _turn = line.enter()?;
     read(&slot.root, &slot.name, names)
 }
 
@@ -925,16 +961,20 @@ pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mu
         Ok(call) => call,
         Err(e) => return e,
     };
-    dispatch_write(call, update, tasks::on_the_pool);
+    dispatch_write(&LINE, call, update, tasks::on_the_pool);
     S_OK
 }
 
-fn dispatch_write(call: Arc<tasks::Call>, update: Arc<Update>, submit: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+fn dispatch_write(line: &'static Line, call: Arc<tasks::Call>, update: Arc<Update>, submit: impl FnOnce(Box<dyn FnOnce() + Send>)) {
     // Cancellation may already have handed the block back to the caller.
     if !call.take() {
         return;
     }
-    let (asked, ticket) = (Instant::now(), ticket());
+    let asked = Instant::now();
+    let ticket = match line.ticket() {
+        Ok(ticket) => ticket,
+        Err(error) => return call.finish(Err(error)),
+    };
     submit(Box::new(move || {
         let done = {
             let _turn = ticket.come();
@@ -979,6 +1019,95 @@ mod tests {
         slots(root, &Patience::of(PATIENCE), &OUT_OF_REACH).unwrap()
     }
     #[test]
+    fn shutdown_counts_a_legacy_read_already_in_progress() {
+        let folder = Folder::new();
+        let old = folder.0.join("slot");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("part"), b"before").unwrap();
+        let line = Line::default();
+        let reading = line.enter().unwrap();
+        assert!(!line.drain(Duration::ZERO, true));
+        assert_eq!(all(&folder.0, "slot"), [("part".into(), b"before".to_vec())]);
+        assert!(!old.join("part").exists());
+        drop(reading);
+        assert!(line.drain(Duration::ZERO, true));
+    }
+
+    #[test]
+    fn shutdown_counts_no_late_legacy_read() {
+        let folder = Folder::new();
+        let old = folder.0.join("slot");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("part"), b"before").unwrap();
+        let line = Line::default();
+        assert!(line.drain(Duration::ZERO, true));
+        let slot = Slot { root: folder.0.clone(), name: "slot".into() };
+        let late = read_slot(&line, &slot, None);
+        assert!(old.join("part").is_file());
+        assert!(!slot_folder(&folder.0, "slot").exists());
+        assert_eq!(late, Err(HRESULT(tasks::xasync::E_ABORT)));
+    }
+
+    #[test]
+    fn shutdown_keeps_the_admitted_update_and_refuses_the_next_one() {
+        use std::ptr::{null, null_mut};
+        static ISOLATED: LazyLock<Line> = LazyLock::new(Line::default);
+        let folder = Folder::new();
+        let old = folder.0.join("slot");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("part"), b"legacy").unwrap();
+        let update = |bytes: &[u8]| Arc::new(Update {
+            root: folder.0.clone(), name: "slot".into(), shown: None, changes: vec![new("header", bytes)],
+        });
+        let first = block(null(), null_mut(), None);
+        let late = block(null(), null_mut(), None);
+        let mut held = None;
+        assert!(ISOLATED.drain(Duration::ZERO, false));
+        dispatch_write(&ISOLATED, tasks::begin(first).unwrap(), update(b"before"), |job| held = Some(job));
+        assert!(!ISOLATED.drain(Duration::ZERO, false));
+        assert!(!ISOLATED.drain(Duration::ZERO, true));
+        let deadline = lock(&ISOLATED.turns).deadline.unwrap();
+        assert!(!ISOLATED.drain(Duration::from_millis(10), true));
+        assert_eq!(lock(&ISOLATED.turns).deadline, Some(deadline));
+        dispatch_write(&ISOLATED, tasks::begin(late).unwrap(), update(b"after"), |_| panic!("late writer"));
+        assert_eq!(tasks::status(late, false).0, tasks::xasync::E_ABORT);
+        assert_eq!(tasks::status(first, false).0, tasks::xasync::E_PENDING);
+        assert_eq!(lock(&ISOLATED.turns).issued, 1);
+        held.unwrap()();
+        assert_eq!(tasks::status(first, true), S_OK);
+        assert!(ISOLATED.drain(Duration::ZERO, true));
+        assert_eq!(all(&folder.0, "slot"), [("header".into(), b"before".to_vec()), ("part".into(), b"legacy".to_vec())]);
+        assert!(!old.join("part").exists());
+        // SAFETY: both calls are finished, without callbacks.
+        unsafe {
+            drop(Box::from_raw(first));
+            drop(Box::from_raw(late));
+        }
+    }
+
+    #[test]
+    fn console_flush_leaves_the_line_open_and_shutdown_wakes_after_the_last_change() {
+        let line = Line::default();
+        let first = line.enter().unwrap();
+        assert!(!line.drain(Duration::ZERO, false));
+        let second = line.ticket().unwrap();
+        drop(first);
+        let writing = second.come();
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(|| line.drain(Duration::from_secs(5), true));
+            let until = Instant::now() + Duration::from_secs(2);
+            while lock(&line.turns).deadline.is_none() {
+                assert!(Instant::now() < until);
+                std::thread::yield_now();
+            }
+            assert!(!closing.is_finished());
+            assert!(matches!(line.ticket(), Err(e) if e.0 == tasks::xasync::E_ABORT));
+            drop(writing);
+            assert!(closing.join().unwrap());
+        });
+    }
+
+    #[test]
     fn refused_delete_and_write_leave_the_slot_intact() {
         use std::ptr::{null, null_mut};
         use tasks::xasync;
@@ -1022,7 +1151,7 @@ mod tests {
         assert_eq!(tasks::create_queue(0, 0, &mut queue), S_OK);
         let at = block(queue, null_mut(), Some(done));
         let mut write = None;
-        dispatch_write(tasks::begin(at).unwrap(), update, |job| write = Some(job));
+        dispatch_write(&LINE, tasks::begin(at).unwrap(), update, |job| write = Some(job));
         tasks::cancel(at);
         assert_eq!(tasks::status(at, false).0, tasks::xasync::E_PENDING);
         assert_eq!(tasks::end_queue(queue, false, null_mut(), None), S_OK);
@@ -1495,7 +1624,7 @@ mod tests {
             Ok(vec![42, 0])
         }), 0);
         let mut submitted = false;
-        dispatch_write(save, update, |_| submitted = true);
+        dispatch_write(&LINE, save, update, |_| submitted = true);
         let pending = tasks::status(at, false);
         release.send(()).unwrap();
         assert_eq!(tasks::status(at, true), S_OK);

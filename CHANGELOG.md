@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.4 - Native is the default, multiplayer, and path tracing as an experiment
 
+This version includes everything from the three betas below. New since Beta 3:
+
+- **The Renderer setting is back on the Graphics page.** In Beta 3 only the search found it. Reported in [#804](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/804) and [#855](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/855).
 - **Native does what Legacy does in many more places:** the settings of the launcher reach it whole (display, VSync, sharpening, texture cache, draw distance, crowds, intro videos, cinematic bars and more), it reads controllers through SDL if you choose that, keeps photo mode and phone photos, saves in the same way and protects older saves before it changes them, and ends without losing the last save. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)), with work by the authors its commits name.
 - **The benchmark measures the renderer you play with**, also Native, and names it in the history and in reports. By **Ibn_razzi** ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)).
 - **Stable and Beta in the launcher:** choose which releases it offers, and go back to an earlier one. An update now takes away files that only the old version had, and brings everything back if it cannot finish. Saves, mods and settings are not touched. If you run a finished version, you stay on Stable until you choose otherwise. By **Sinkleberg** ([#827](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/827)).
@@ -16,6 +19,8 @@
 - **Smaller changes** by **Sinkleberg**: [#832](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/832), [#834](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/834), [#835](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/835), [#836](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/836), [#837](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/837), [#838](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/838), [#839](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/839), [#840](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/840), [#841](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/841), [#842](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/842), [#845](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/845), [#847](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/847).
 
 Native's HDR, Ray Reconstruction, FSR, XeSS, reflections, Neural Rendering, mods, Frame Warp, sharpening, texture sharpness, Anti-Lag 2 and color settings are **Sinkleberg**'s work from [#435](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/435), [#437](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/437), [#438](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/438), [#440](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/440), [#441](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/441), [#442](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/442), [#445](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/445), [#446](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/446), [#452](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/452), [#454](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/454), [#455](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/455), [#456](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/456), [#457](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/457), [#458](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/458), brought together by **Ibn_razzi** in [#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340).
+
+**Known problems in Native:** on some NVIDIA cards the graphics card stops after 20 to 50 minutes and the game closes. The cause is not found yet. Water, some glass and shadows under cars can look wrong, and Neural Rendering can stop. If that happens to you, choose **Settings → Graphics → Renderer → Legacy**.
 
 ## 1.1.4 Beta 3 - Native is the default, and multiplayer with FasterMP
 

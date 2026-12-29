@@ -260,6 +260,18 @@ test('the Controller buttons page has the note before the first group and the sw
   assert.doesNotMatch(s.renderSection({ id: 'buttons' }, false), /\(pad:/)
 })
 
+test('the Graphics page shows every row of its first group but the presets, which sit above the list', () => {
+  const s = {
+    groups, hdrSliderFields: [], state: {}, definitions: { has: () => true }, tx: String, consoleField: {},
+    settingValue: () => 'default', unlockerRelevant: () => true, renderFieldByKey: key => `[${key}]`,
+    renderPresetRow: () => '[preset]', renderConsoleProfileControl: () => '', renderLaunchFieldRow: () => '[console]',
+  }
+  runHandlers(s, 'renderSection', 'group', 'fields')
+  const page = s.renderSection({ id: 'graphics' }, false)
+  assert.ok(page.startsWith('<div class="flat-rows">[console][renderer]</div>'), page.slice(0, 90))
+  assert.match(s.renderSection({ id: 'graphics' }, true), /\[preset\]\[console\]\[renderer\]/)
+})
+
 const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']
 
 test('Controller lists each live stick setting exactly once after DualSense', () => {

@@ -17,7 +17,7 @@
 >
 > If you opened the fake file: disconnect that PC from the internet, change your passwords from another device, log out everywhere and reinstall Windows.
 
-The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4 Beta 3**, a test version. The latest finished version is 1.1.3. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 218 that the community made for this fork.
+The original VODKA project has shut down. Vodka Continued goes on from its last version. This is **1.1.4**. It aims for lower and honest memory use, fewer freezes and a correct picture. It takes in all or part of 74 open pull requests for the original, and 243 that the community made for this fork.
 
 > [!IMPORTANT]
 > **Tested on one PC only**, with an RTX 4070 SUPER. Other graphics cards, Linux and most settings were checked by automated tests and by reading the code only. Back up your saves before you try it, and see [Good to know](#good-to-know).
@@ -46,11 +46,13 @@ Each figure is the median of three runs after a warm-up. The three averages for 
 
 Each line says where the change comes from. **This fork** marks our own work. A number names the pull request for the original VODKA, followed by its author. The original's pages are gone, so those links no longer open. "Adapted" means that we took only a part of it or changed it to fit.
 
-### New in 1.1.4 (Beta 1 to 3)
+### New in 1.1.4
 
+- **Stable and Beta in the launcher:** choose which releases it offers, and go back to an earlier one. By `@Sinkleberg`.
+- **The benchmark measures the renderer you play with**, also Native. By `@Ibn_razzi`.
 - **A Multiplayer page** for FasterMP, a mod by other authors: install it, choose your name and a server, and press **Play online**.
 - **Mouse cursor on the weapon wheel**, as on the map and the menus. Idea from PengVIn by `@joshdude`.
-- **Native is the new default renderer** in this beta, and **Normal** is now called **Legacy**. New installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work in Native now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; Legacy had 37 with Reflex on. Native needs about 0.4 GB more video memory, so Legacy can be better with 8 GB.
+- **Native is the new default renderer**, and **Normal** is now called **Legacy**. New installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. HDR, Ray Reconstruction, FSR, XeSS, Neural Rendering, mods, ultrawide and the full F10 menu work in Native now. In our 4K city flight it reached 39 FPS with NVIDIA Reflex off; Legacy had 37 with Reflex on. Native needs about 0.4 GB more video memory, so Legacy can be better with 8 GB. On some NVIDIA cards Native still stops after 20 to 50 minutes, and water or glass can look wrong. **Settings → Graphics → Renderer** takes you back to Legacy.
 - **Path tracing**, experimental and off by default: **Settings → Graphics → Experimental**. NVIDIA RTX only, heavy, and only in the Legacy renderer. By `@noasden`.
 - **The game starts again** if the launcher still remembers the shader folder of a deleted installation.
 - **New players start on Series X** with the Quality preset. The other presets now say what they remove.

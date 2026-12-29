@@ -176,7 +176,7 @@ export function renderSection(section: Section, filtering: boolean): string {
     }
     case 'graphics':
       // Presets sit above the list. Search still finds them as a row.
-      if (!filtering) return fields(['console']) +
+      if (!filtering) return fields(groups.graphics![0][1].filter(key => key !== 'preset')) +
         groups.graphics!.slice(1).map(([label, keys]) => group(label, fields(keys))).join('')
     // falls through
     default:

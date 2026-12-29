@@ -115,7 +115,7 @@ fn read_package(archive_file: File, contents: Contents<'_>) -> Result<Package> {
             );
         }
     }
-    let Contents::Release(rollback) = contents else {
+    let Contents::Release(version) = contents else {
         return Ok(Package {
             entries,
             launcher: None,

@@ -301,11 +301,14 @@ each ten seconds. Of a tour through the city (seven minutes):
 ## The services
 
 The game reaches the console's services through 161 small functions of its own. Each asked a helper for an object by two identifiers and
-called one of its methods. Eighty-odd are replaced at their first instruction by ours (`system/services.rs` has the table: where, how each
-begins, what stands in its place). So no object of the console's exists any more, and no library is looked for.
+called one of its methods. Eighty-odd are replaced at their first instruction by ours. The table in `system/services.rs` lists each
+location, the instructions checked there and the replacement. No console library is loaded.
 
-The helper itself is replaced by one that finds nothing. A function that is not in the table then answers "not implemented" (or no, or nothing),
-which the game handles everywhere, and the log says once who asked:
+The replacement helper checks both the provider and the interface identifier. For the known accessibility pair it returns
+the same offline speech object as Normal. It lists no voices. Text and SSML each produce a valid 44-byte WAVE header with
+no audio samples, so narration is silent. Closed captions, high contrast and speech recognition remain unimplemented here.
+
+The helper rejects other pairs and logs each pair of calling locations once.
 
     the game asks for a service there is none of: +55dce7c, asked at +5a75f9e
 

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Advertise the shared accessibility and silent speech service.
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 //! What the game asks about itself, the machine and what comes with it ("The game and its machine" in docs/PC_SYSTEM.md): a PC with all of the game on
 //! its disk and no network.
@@ -17,6 +18,7 @@ use super::{game, put, put_text, registration, text};
 
 /// Whether a part of the system is there at all, by the console's numbers.
 pub(super) extern "system" fn has(part: u32) -> bool {
+    const ACCESSIBILITY: u32 = 0;
     const TASKS: u32 = 2;
     const DISPLAY: u32 = 4;
     const GAME: u32 = 5;
@@ -24,11 +26,12 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const NETWORK: u32 = 10;
     const PACKAGE: u32 = 11;
     const STORAGE: u32 = 12;
+    const SPEECH: u32 = 13;
     const STORE: u32 = 14;
     const MACHINE: u32 = 15;
     const QUEUES: u32 = 16;
     const PLAYER: u32 = 18;
-    [TASKS, DISPLAY, GAME, SAVES, NETWORK, PACKAGE, STORAGE, STORE, MACHINE, QUEUES, PLAYER].contains(&part)
+    [ACCESSIBILITY, TASKS, DISPLAY, GAME, SAVES, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER].contains(&part)
 }
 
 pub(super) extern "system" fn id(out: *mut u32) -> HRESULT {

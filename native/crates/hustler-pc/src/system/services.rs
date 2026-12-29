@@ -1,7 +1,8 @@
+// VODKA Continued, 2026-12-29. Route the known accessibility interface to Normal's offline speech service.
 //! The game's own small functions for the system's services, replaced one by one ("The services" in docs/PC_SYSTEM.md).
 //!
 //! A hundred and sixty of them each asked a helper for an object of the console's and called one of its methods. Those the game needs are ours
-//! now; the helper finds nothing for the others, which they take as "not here". The library for the console's online service, which is part of
+//! now. The helper also supplies silent narration and declines unknown interfaces. The library for the console's online service, which is part of
 //! the game, is never begun.
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -13,6 +14,12 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
 use super::tasks::lock;
 use super::{Game, game, put, saves, tasks, title, user};
+
+#[path = "../../../../../crates/larp-hle/src/modules/xgame_abi.rs"]
+mod xgameruntime;
+#[path = "../../../../../crates/larp-hle/src/modules/speech.rs"]
+mod speech;
+use xgameruntime::Guid;
 
 /// The ways these functions begin: `mov rax, rsp`, one or two registers kept, room on the stack.
 const R30: &[u8] = &[0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x30];
@@ -47,7 +54,7 @@ services! {
     // The console's runtime as a whole: its begin and its end, the helper, and the online service's library.
     0x55E_2A70 K08 begun;
     0x55D_CF80 B20 ended;
-    0x55D_E048 K08 not_here;
+    0x55D_E048 K08 query_service;
     0x55E_A1B0 K10 not_online;
 
     0x55D_CAC0 R30 tasks::status;
@@ -152,8 +159,18 @@ extern "system" fn not_online(_: usize) -> HRESULT {
     E_NOTIMPL
 }
 
-/// In place of the helper. Who asks is said once: a service the game does need belongs in the table.
-extern "system" fn not_here(_provider: usize, _interface: usize, out: *mut usize) -> HRESULT {
+/// Only an exact provider and interface pair identifies the method layout.
+extern "system" fn query_service(provider: *const Guid, interface: *const Guid, out: *mut usize) -> HRESULT {
+    if !provider.is_null() && !interface.is_null() {
+        // SAFETY: QueryApiImpl takes two readable GUIDs. They can be embedded in packed data.
+        let pair = unsafe { (provider.read_unaligned(), interface.read_unaligned()) };
+        if let Some(&(_, _, object)) = speech::INTERFACES.iter().find(|(p, i, _)| (*p, *i) == pair) {
+            if out.is_null() {
+                return HRESULT(xgameruntime::NOT_SUPPORTED);
+            }
+            return put(out, std::ptr::from_ref(object) as usize);
+        }
+    }
     static SAID: Mutex<BTreeSet<[usize; 2]>> = Mutex::new(BTreeSet::new());
     let mut up = [std::ptr::null_mut(); 2];
     // SAFETY: room for as many as asked for.
@@ -210,10 +227,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_known_speech_interface_enables_silent_narration() {
+        use windows::core::GUID;
+        let provider = GUID::from_u128(0x3e241977_6237_41e9_8559_102c2d9983f1);
+        let iid = GUID::from_u128(0xd722b373_8c4d_4692_9e51_d6ad9b37aa7d);
+        let p = (&raw const provider).cast();
+        let i = (&raw const iid).cast();
+        let mut out = 0;
+        assert_eq!(query_service(p, i, &mut out), S_OK);
+        assert_eq!(out, &raw const speech::OBJECT as usize);
+        assert!(title::has(0) && title::has(13));
+        assert!(!title::has(1) && !title::has(17));
+        let null = std::ptr::null();
+        for (provider, interface) in [(null, i), (p, null), (p, p), (i, i), (i, p)] {
+            out = 1;
+            assert_eq!(query_service(provider, interface, &mut out), E_NOTIMPL);
+            assert_eq!(out, 0);
+        }
+        assert_eq!(query_service(p, i, std::ptr::null_mut()), HRESULT(xgameruntime::NOT_SUPPORTED));
+    }
+
+    #[test]
     fn nothing_is_there_for_the_rest() {
         let mut out = 5;
-        assert_eq!((not_here(0, 0, &mut out), out), (E_NOTIMPL, 0));
-        assert_eq!(not_here(0, 0, std::ptr::null_mut()), E_NOTIMPL);
+        let null = std::ptr::null();
+        assert_eq!((query_service(null, null, &mut out), out), (E_NOTIMPL, 0));
+        assert_eq!(query_service(null, null, std::ptr::null_mut()), E_NOTIMPL);
         assert_eq!(begun(0, 0), S_OK);
         assert!(not_online(0).is_err());
         ended();

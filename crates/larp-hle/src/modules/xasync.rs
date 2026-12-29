@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Share the offline runtime object layout and result codes with Native.
 //! XTaskQueue and XAsync: the runtime's callback queues and async-call
 //! blocks, served as the task-queue provider's object from `QueryApiImpl`.
 //!
@@ -30,9 +31,7 @@ pub const PROVIDER: Guid = Guid {
 pub const E_PENDING: HRESULT = 0x8000_000A_u32 as i32;
 pub const E_ABORT: HRESULT = 0x8000_4004_u32 as i32;
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
-pub const E_NOTIMPL: HRESULT = 0x8000_4001_u32 as i32;
-pub const E_INVALIDARG: HRESULT = 0x8007_0057_u32 as i32;
-pub const E_NOT_SUFFICIENT_BUFFER: HRESULT = 0x8007_007A_u32 as i32;
+pub use super::xgameruntime::{E_INVALIDARG, E_NOT_SUFFICIENT_BUFFER, E_NOTIMPL};
 pub const E_ILLEGAL_METHOD_CALL: HRESULT = 0x8000_000E_u32 as i32;
 
 const WORK: u32 = 0;

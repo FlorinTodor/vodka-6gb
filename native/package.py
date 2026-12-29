@@ -79,6 +79,7 @@ def source_revision():
                      "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
                      "crates/larp-hle/src/beer/title.rs", "crates/larp-hle/src/settings/menu",
                      "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
+                     "crates/larp-hle/src/modules/speech.rs", "crates/larp-hle/src/modules/xgame_abi.rs",
                      "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",
                      "crates/larp-gpu/src/overlay/fit.rs", "crates/larp-gpu/src/overlay/adapter.rs",
                      "crates/larp-gpu/src/rrraw", "crates/larp-gpu/src/dlss/sr.rs",

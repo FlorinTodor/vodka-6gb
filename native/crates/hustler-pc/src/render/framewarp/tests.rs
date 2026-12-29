@@ -2,6 +2,40 @@
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 use super::*;
 
+// Use tokens in place of GPU objects so retirement is covered without a device.
+fn occupied_slot() -> Slot<u8, u8, u8> {
+    Slot {
+        ngx: Some(1),
+        output: Some(2),
+        field: Some(3),
+        depth: Some(4),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn completed_slot_releases_only_the_previous_depth() {
+    let mut slot = occupied_slot();
+    // SAFETY: no GPU work or timing queries were submitted.
+    unsafe { slot.completed() };
+    assert_eq!(slot.depth, None);
+    assert_eq!(slot.ngx, Some(1));
+    assert_eq!(slot.output, Some(2));
+    assert_eq!(slot.field, Some(3));
+}
+
+#[test]
+fn idle_and_disabled_slots_release_warp_resources() {
+    for disabled in [false, true] {
+        let mut slot = occupied_slot();
+        slot.idle(disabled);
+        assert_eq!(slot.ngx, None);
+        assert_eq!(slot.output, None);
+        assert_eq!(slot.field, None);
+        assert_eq!(slot.depth, None);
+    }
+}
+
 #[test]
 fn live_warp_switch_discards_motion_and_respects_unavailable_ngx() {
     // The callbacks and the predictor belong to a process. Other tests may

@@ -90,10 +90,11 @@ pub(crate) fn record_chain<'a>(
     let water = water
         .map(|water| water::plan(water, targets, render, camera))
         .transpose()?;
-    let reflector = glass.as_ref().map(|_| glass::output(render)).transpose()?;
+    let reflector = (glass.is_some() && motion.is_some())
+        .then(|| glass::output(render))
+        .transpose()?;
     let glass = glass
-        .zip(reflector.as_ref())
-        .map(|(glass, output)| glass::plan_into(glass, targets, render, camera, output))
+        .map(|glass| glass::plan_into(glass, targets, render, camera, reflector.as_ref()))
         .transpose()?;
     let motion_out = motion
         .as_ref()
@@ -280,7 +281,7 @@ const SURFACE: &str = include_str!("surface.hlsl");
 mod tests {
     use super::*;
 
-    /// The reflector and the motion are asked for at every frame.
+    /// Active guide targets can be requested every frame.
     #[test]
     fn a_target_that_could_not_be_made_is_tried_once_a_size_until_they_start_over() {
         if !super::super::state::tests::alone("LARP_TEST_RR_RAW_TARGETS", &[]) {
@@ -377,7 +378,7 @@ mod tests {
             normals: &normals,
             hit: &hit,
         };
-        for rejected in ["water", "glass", "motion"] {
+        let record = |rejected: &str, with_glass: bool, with_motion: bool| {
             let water = water::Inputs {
                 surface: &surface,
                 surface_depth: &depth,
@@ -405,7 +406,7 @@ mod tests {
                 },
                 hit_binding: specular_motion::HitBinding::Keep,
             };
-            let outcome = record_chain(
+            record_chain(
                 &list,
                 Chain {
                     trace: &trace,
@@ -415,10 +416,13 @@ mod tests {
                     jitter: [0.0; 2],
                     serial: 30,
                     water: Some(water),
-                    glass: Some(glass),
-                    motion: Some(motion),
+                    glass: with_glass.then_some(glass),
+                    motion: with_motion.then_some(motion),
                 },
-            );
+            )
+        };
+        for (rejected, motion) in [("water", true), ("glass", false), ("glass", true), ("motion", true)] {
+            let outcome = record(rejected, true, motion);
             let expected = match rejected {
                 "water" => "raw reflection guide ray grid is neither full nor half size",
                 "glass" => "raw reflection glass layer format is invalid",
@@ -426,6 +430,17 @@ mod tests {
             };
             assert_eq!(outcome.err(), Some(expected));
             assert!(list.untouched(), "{rejected} preflight recorded GPU work");
+        }
+        for (glass, motion) in [(true, false), (false, true), (true, true)] {
+            let output = record("", glass, motion).unwrap();
+            assert_eq!(output.reflector.is_some(), glass && motion);
+            assert_eq!(output.motion.is_some(), motion);
+            if let Some(reflector) = output.reflector {
+                // SAFETY: the returned texture is alive for the query.
+                let desc = unsafe { reflector.GetDesc() };
+                assert_eq!(desc.Format, DXGI_FORMAT_R32_FLOAT);
+                assert_eq!([desc.Width as u32, desc.Height], render);
+            }
         }
         list.close();
     }
@@ -491,10 +506,9 @@ mod tests {
             normals: &normals,
             hit: &hit,
         };
-        let reflector = glass::output(render).unwrap();
         let water = water.map(|water| water::plan(water, targets, render, &camera).unwrap());
         let glass = glass
-            .map(|glass| glass::plan_into(glass, targets, render, &camera, &reflector).unwrap());
+            .map(|glass| glass::plan_into(glass, targets, render, &camera, None).unwrap());
         record_layers(&list, water, glass);
         let upload = std::mem::replace(&mut f.list, list.list.clone());
         let read = [

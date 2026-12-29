@@ -9,7 +9,10 @@ use crate::render::decode::{BufferView, Form};
 use crate::render::pack::rr_raw::KEEP;
 use crate::render::sheet;
 
-pub(in crate::render) const DESCRIPTORS: u32 = 8 + 9 + 9 + 4;
+const GLASS_AT: u32 = 8 + 9;
+// Keep the fifth glass UAV slot reserved so the mask table stays at its original offset.
+const MASK_AT: u32 = GLASS_AT + 4 + 5;
+pub(in crate::render) const DESCRIPTORS: u32 = MASK_AT + 4;
 
 pub(in crate::render) enum Source {
     Opaque {
@@ -210,7 +213,6 @@ pub(super) struct Lease {
     _clock: Resource,
     _bias: Option<Resource>,
     _mismatch: Resource,
-    _reflector: Option<Resource>,
     _masks: [Option<Arc<Tex>>; 2],
 }
 
@@ -312,11 +314,6 @@ impl State {
         let views = [mask_view(masks[0])?, mask_view(masks[1])?];
         let reactive = texture(r.device, request.size, DXGI_FORMAT_R8_UNORM, true)?;
         let hit = texture(r.device, request.size, DXGI_FORMAT_R16_FLOAT, true)?;
-        let reflector = inputs
-            .glass
-            .as_ref()
-            .map(|_| texture(r.device, request.size, DXGI_FORMAT_R32_FLOAT, true))
-            .transpose()?;
         let mismatch = sheet::buffer(r.device, 4, D3D12_HEAP_TYPE_DEFAULT)
             .map_err(|_| "No GPU stamp result.")?;
         let read = sheet::buffer(r.device, 4, D3D12_HEAP_TYPE_READBACK)
@@ -424,13 +421,14 @@ impl State {
             run(&passes.water, r.views, list, at, &args, request.size, 8);
             layouts::writable(list, &targets, false);
         }
-        if let (Some(glass), Some(reflector)) = (&inputs.glass, &reflector) {
-            let at = first + 17;
+        if let Some(glass) = &inputs.glass {
+            let at = first + GLASS_AT;
             glass.layer.bind(r.views, at);
             r.views.texture(at + 1, depth, Some(&depth_view), false);
             glass.hit.bind(r.views, at + 2);
             glass.owners.bind(r.views, at + 3);
-            let targets = [specular, normals, &hit, reflector, diffuse];
+            // Native has no raw specular motion pass. Diffuse occupies u3.
+            let targets = [specular, normals, &hit, diffuse];
             for (i, target) in targets.iter().enumerate() {
                 bind_output(at + 4 + i as u32, target);
             }
@@ -442,7 +440,7 @@ impl State {
             run(&passes.glass, r.views, list, at, &args, request.size, 8);
             layouts::writable(list, &targets, false);
         }
-        let at = first + 26;
+        let at = first + MASK_AT;
         r.views.texture(at, &base.resources[3], None, false);
         for (i, (texture, view)) in masks.iter().zip(&views).enumerate() {
             let slot = at + i as u32 + 1;
@@ -467,7 +465,6 @@ impl State {
             _clock: clock,
             _bias: bias,
             _mismatch: mismatch,
-            _reflector: reflector,
             _masks: masks.map(|t| t.cloned()),
         };
         let raw = Guide {
@@ -484,5 +481,44 @@ impl State {
             resources: base.resources.clone(),
             raw: Some(raw),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::Interface;
+
+    #[test]
+    fn glass_root_table_ends_before_the_reactive_mask() {
+        let code = include_bytes!(concat!(env!("OUT_DIR"), "/rr_raw_glass.dxil"));
+        let mut reader: Option<ID3D12VersionedRootSignatureDeserializer> = None;
+        // SAFETY: the embedded shader and reader outlive the description. Check the
+        // parameter type and counts before accessing the table and both ranges.
+        unsafe {
+            D3D12CreateVersionedRootSignatureDeserializer(
+                code.as_ptr().cast(),
+                code.len(),
+                &ID3D12VersionedRootSignatureDeserializer::IID,
+                (&raw mut reader).cast(),
+            ).unwrap();
+            let reader = reader.unwrap();
+            let root = reader.GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1).unwrap();
+            let desc = &(*root).Anonymous.Desc_1_1;
+            assert_eq!(desc.NumParameters, 2);
+            let table = &*desc.pParameters.add(1);
+            assert_eq!(table.ParameterType, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
+            let ranges = table.Anonymous.DescriptorTable;
+            assert_eq!(ranges.NumDescriptorRanges, 2);
+            let reads = &*ranges.pDescriptorRanges;
+            let writes = &*ranges.pDescriptorRanges.add(1);
+            assert_eq!(reads.RangeType, D3D12_DESCRIPTOR_RANGE_TYPE_SRV);
+            assert_eq!(writes.RangeType, D3D12_DESCRIPTOR_RANGE_TYPE_UAV);
+            assert_eq!((reads.NumDescriptors, writes.NumDescriptors), (4, 4));
+            let next = GLASS_AT + reads.NumDescriptors + writes.NumDescriptors;
+            assert_eq!(next, 25);
+            assert_eq!(next + 1, MASK_AT);
+            assert_eq!((GLASS_AT, MASK_AT, DESCRIPTORS), (17, 26, 30));
+        }
     }
 }

@@ -15,7 +15,7 @@ pub const START: &str = "hustler_start";
 
 /// Only our implementations may supply networking, gamepads and the offline game runtime.
 fn ours(library: &str) -> bool {
-    ["ws2_32.dll", "winhttp.dll", "gameinput.dll"].iter().any(|name| library.eq_ignore_ascii_case(name)) || super::runtime::ours(library)
+    super::network::Api::library(library).is_some() || library.eq_ignore_ascii_case("gameinput.dll") || super::runtime::ours(library)
 }
 
 /// Microsoft's Direct3D 12 runtime beside the program: the system's Direct3D asks the program's exports for its version and folder.
@@ -517,6 +517,14 @@ mod tests {
         // A program without the console's ways is left alone: this one is a library.
         assert!(make(&std::fs::read(r"C:\Windows\System32\version.dll").unwrap(), [0; 32], "", &windows_has).is_err());
         assert!(own().is_none(), "the test's own program is not one of ours");
+    }
+
+    #[test]
+    fn network_imports_are_left_for_the_offline_resolver() {
+        for dll in ["ws2_32.dll", "WinHTTP.dll", "winhttp", r"sub\WS2_32.dll"] {
+            assert!(ours(dll));
+        }
+        assert!(!ours("notwinhttp.dll"));
     }
 
     #[test]

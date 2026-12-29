@@ -31,8 +31,8 @@ Three things that are easy to get wrong:
 
 - Windows passes over a library whose first address slot is empty. Our own row's slot therefore holds the name's address in the file.
 - The name of a library has to lie in a section of the file like any other text; ours are written into `.pcdata`.
-- Libraries whose names Windows knows but that mean something else on the console (`ws2_32`, `winhttp`, `gameinput`) are never asked of Windows:
-  the game stays off the network.
+- The prepared program leaves network, gamepad and game runtime imports to Native. Network calls use the local-only
+  policy below.
 
 Windows starts it; our library sets everything up on the program's first thread and jumps to the game's own beginning. The process *is* the
 game's program, so its thread-local storage, its exception tables and its handle are the real ones: 53,246 rewritten reads of the thread's
@@ -566,8 +566,13 @@ nothing. The process asks for waits as short as a millisecond, for its own pixel
 
 ## The network
 
-`system/network.rs`. None. What the game would send are reports about crashes and about how it is played. Sockets, connections and requests answer with an
-error; names are answered only as far as this computer knows them by itself.
+Native shares Normal's loopback rules for Winsock and WinHTTP. The game can connect to this computer on
+`127.0.0.0/8` or `::1`. A bind to all interfaces becomes a loopback bind. Localhost and numeric addresses
+are valid lookup inputs. External destinations and remote name lookups fail. WinHTTP ignores proxy settings
+and cannot follow redirects. The online service still reports offline.
+
+`system/network.rs` applies these rules to imports by number and by name, lookups at runtime and the film library.
+The shared handlers are in `crates/larp-hle/src/modules/net/loopback.rs`.
 
 ## Layouts of textures
 

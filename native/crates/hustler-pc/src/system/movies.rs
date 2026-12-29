@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Apply the title's loopback rules to film imports.
 //! The game's films (docs/PC_SYSTEM.md, "Films"): a library that came with the game plays them.
 //!
 //! It is the processor's code alone, and it asks Windows for nearly all it needs. It is mapped beside the program, from a copy that begins nothing
@@ -25,6 +26,9 @@ struct Asked<'a>(&'a [Ours]);
 impl ImportResolver for Asked<'_> {
     fn resolve(&self, library: &str, symbol: &ImportSymbol) -> Resolution {
         let name = symbol.to_string();
+        if let Some(api) = super::network::Api::library(library) {
+            return api.lookup(&name).map_or(Resolution::Missing, |address| Resolution::Found { address, provenance: Provenance::Hle });
+        }
         let ours = self.0.iter().find(|ours| ours.0.eq_ignore_ascii_case(library) && ours.1 == name);
         let local = ours.map(|at| at.2)
             .or_else(|| super::files::api::imported(library, &name))
@@ -56,6 +60,32 @@ pub(super) fn places(info: &ImageInfo, folder: &Path, copies: &Path, ours: &[Our
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movie_imports_resolve_optional_winsock_numbers_like_names() {
+        for (ordinal, name) in [
+            (5, "getpeername"), (8, "htonl"), (12, "inet_ntoa"), (14, "ntohl"),
+            (15, "ntohs"), (112, "WSASetLastError"), (116, "WSACleanup"),
+        ] {
+            let library = "ws2_32.dll";
+            let number = ImportSymbol::Ordinal(ordinal);
+            let named = ImportSymbol::Name { hint: 0, name: name.to_owned() };
+            let expected = of_windows(library, &named).unwrap();
+            assert_eq!(of_windows(library, &number), Some(expected), "{name}");
+            for symbol in [number, named] {
+                let found = Asked(&[]).resolve(library, &symbol);
+                assert!(matches!(found, Resolution::Found { address, provenance: Provenance::Hle } if address == expected), "{symbol}");
+            }
+        }
+    }
+
+    #[test]
+    fn movie_imports_resolve_only_local_network_calls() {
+        let connect = Asked(&[]).resolve("ws2_32.dll", &ImportSymbol::Ordinal(4));
+        assert!(matches!(connect, Resolution::Found { provenance: Provenance::Hle, .. }));
+        let unknown = Asked(&[]).resolve("winhttp.dll", &ImportSymbol::Ordinal(9999));
+        assert!(matches!(unknown, Resolution::Missing));
+    }
 
     #[test]
     fn movie_imports_resolve_create_file_locally() {

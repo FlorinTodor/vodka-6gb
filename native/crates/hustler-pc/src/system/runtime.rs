@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep local network policy on optional imports and runtime lookups.
 // VODKA Continued, 2026-12-29. Adapt Normal's xgameruntime and kernel exports for Native imports.
 //! The linked runtime startup is replaced in services.rs. A named lookup must reach the same offline objects.
 use std::ffi::{CStr, c_char, c_void};
@@ -152,6 +153,9 @@ fn named_override(symbol: &CStr, belongs_to: impl Fn(&CStr) -> bool) -> Option<u
 extern "system" fn procedure(handle: HMODULE, name: *const u8) -> *const c_void {
     let handle = if handle.is_null() { super::base() as HMODULE } else { handle };
     if handle != module() {
+        if let Some(address) = super::network::procedure(handle, name) {
+            return address;
+        }
         // A title can obtain its loader by name too. Do not interpret ordinals as strings.
         if !handle.is_null() && name as usize >= 0x1_0000 {
             // SAFETY: a name above the ordinal range is NUL-terminated.
@@ -227,8 +231,22 @@ pub(super) fn places(info: &ImageInfo) -> Result<Vec<(u32, usize)>, String> {
     let mut places = Vec::new();
     let mut fixed = super::ending::imports();
     fixed.extend(super::title::imports());
+    let mut network = None;
     for library in &info.imports {
         let dll = library.dll.to_ascii_lowercase();
+        if let Some(api) = super::network::Api::library(&dll) {
+            let required = network.get_or_insert_with(super::network::imports);
+            for entry in &library.entries {
+                let name = entry.symbol.to_string();
+                if let Some(i) = required.iter().position(|(library, symbol, _)| dll.eq_ignore_ascii_case(library) && name == *symbol) {
+                    required.swap_remove(i);
+                    continue;
+                }
+                let address = api.lookup(&name).ok_or_else(|| format!("unsupported offline import {dll}!{name}"))?;
+                places.push((entry.iat_slot_rva, address));
+            }
+            continue;
+        }
         let runtime = ours(&dll);
         for entry in &library.entries {
             let address = match &entry.symbol {
@@ -264,6 +282,36 @@ mod tests {
             iat_slot_rva: slot + 8 * index as u32,
         }).collect();
         ImportModule { dll: dll.into(), entries }
+    }
+
+    #[test]
+    fn socket_names_and_ordinal_imports_agree_on_local_only_handlers() {
+        let mut sockets = library("WS2_32.dll", 8, &["connect", "WSAConnect", "WSASendTo", "bind", "sendto"]);
+        for (slot, number) in [(48, 4), (56, 4), (64, 2), (72, 20), (80, 51)] {
+            sockets.entries.push(ImportEntry { symbol: ImportSymbol::Ordinal(number), iat_slot_rva: slot });
+        }
+        let info = ImageInfo {
+            imports: vec![
+                sockets,
+                library("WinHTTP.dll", 88, &["WinHttpOpen", "WinHttpConnect", "WinHttpConnect", "WinHttpGetProxyForUrl"]),
+                library("other.dll", 120, &["WSAConnect", "WinHttpConnect"]),
+                library("WINHTTP.DLL", 136, &["WinHttpConnect"]),
+                library(r"sub\ws2_32.dll", 144, &["connect"]),
+            ],
+            ..ImageInfo::default()
+        };
+        let slots = places(&info).unwrap();
+        let fixed = super::super::network::imports();
+        let at = |name: &str| fixed.iter().find(|(_, symbol, _)| *symbol == name).unwrap().2;
+        let local = |slot| slots.iter().find(|(n, _)| *n == slot).unwrap().1;
+        assert_eq!(slots.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [8, 16, 24, 32, 40, 56, 80, 104, 112, 136, 144]);
+        assert_eq!((local(8), local(32), local(40)), (at("#4"), at("#2"), at("#20")));
+        assert_eq!(local(56), local(8));
+        assert_eq!(local(104), at("WinHttpConnect"));
+        assert_eq!(local(136), local(104));
+        assert_eq!(local(144), local(8));
+        assert_ne!(at("#4"), at("#23"));
+        assert_ne!(at("WinHttpOpen"), at("WinHttpConnect"));
     }
 
     #[test]

@@ -17,8 +17,12 @@ Texture2D<uint> owners_in : register(t3);
 RWTexture2D<float4> specular_out : register(u0);
 RWTexture2D<float4> normals_out : register(u1);
 RWTexture2D<float> hit_out : register(u2);
+#ifdef GLASS_REFLECTOR
 RWTexture2D<float> reflector_out : register(u3);
 RWTexture2D<float4> albedo_out : register(u4);
+#else
+RWTexture2D<float4> albedo_out : register(u3);
+#endif
 
 bool glass_surface(uint2 word) {
     return (word.x & 0xffffffu) != 0u && asfloat(word.y) > 0.0;
@@ -38,7 +42,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint2 layer = layer_in[id.xy];
     float glass_depth = asfloat(layer.y);
     float scene_depth = depth_in[id.xy];
+#ifdef GLASS_REFLECTOR
     reflector_out[id.xy] = scene_depth;
+#endif
     if (!glass_surface(layer) || glass_depth < scene_depth * 0.999) return;
 
     float3 n = unpack_normal(layer.x, false);
@@ -74,7 +80,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     specular_out[id.xy] = float4(spec, 1.0);
     normals_out[id.xy] = float4(n, roughness);
     hit_out[id.xy] = guide_distance(distance);
+#ifdef GLASS_REFLECTOR
     reflector_out[id.xy] = glass_depth;
+#endif
     float fresnel = saturate(max(spec.r, max(spec.g, spec.b)));
     float keep = saturate(1.0 - saturate(fresnel * 2.5 + 0.35 * (1.0 - roughness)));
     float4 a = albedo_out[id.xy];

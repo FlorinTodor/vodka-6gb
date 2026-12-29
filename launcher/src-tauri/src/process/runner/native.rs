@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Pass active desktop picture choices to separate Play.
 // VODKA Continued, 2026-12-29. Pass skuza-oss's draw and density choices (225e47f8) to separate Play.
 // VODKA Continued, 2026-12-29. Pass the controller camera choice without sharing a bindings file.
 // VODKA Continued, 2026-12-28. Recognize missing AMD and Intel runtimes without forwarding stderr.
@@ -32,7 +33,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, PICTURE, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -308,6 +309,13 @@ fn profile_defaults(data: &Path) -> Defaults {
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
         world: WORLD.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        picture: PICTURE.map(|(key, unit)| {
+            // Normal's switch enables 16x. Native offers several levels.
+            match (key, choice(key, false, f64::from(unit))) {
+                ("anisotropic_filtering", Some(1)) => 16,
+                (_, value) => value.unwrap_or(UNSET),
+            }
+        }),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
         rain_fix: choice("rain_fix", false, 1.0).map(|n| n != 0),
         raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
@@ -1025,6 +1033,35 @@ mod tests {
             assert_eq!(profile_defaults(dir).warp, expected, "{ini}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
         }
+    }
+
+    #[test]
+    fn separate_play_carries_explicit_picture_choices_without_writing_the_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let unset = [UNSET; PICTURE.len()];
+        assert_eq!(profile_defaults(dir).picture, unset);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ini = concat!(
+            "\u{feff}[picture]\ndisplay_mode=windowed\ngamma=30\nframe_pacing=off\n",
+            "texture_detail=2 levels down\ntexture_sharpness=soft\nanisotropic_filtering=on\n",
+            "full_reflections=off\ncolor_filter=75% ; saved\nmotion_blur=on\nmotion_blur_scale=0.75\n",
+            "motion_blur_limit=24\nscaling_mode=29/30\ntaa=0\nsync_interval=4\n",
+        );
+        std::fs::write(&path, ini).unwrap();
+        assert_eq!(profile_defaults(dir).picture, [0, 30, 0, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, 4]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        let mut reset = ini.to_owned();
+        for (key, _) in PICTURE {
+            reset.push_str(&format!("{key}=default\n{key}=-1\n"));
+        }
+        std::fs::write(&path, reset).unwrap();
+        assert_eq!(profile_defaults(dir).picture, unset);
+        std::fs::write(&path, "anisotropic_filtering=off\ncolor_filter=0%\ncolor_filter=-25%\nmotion_blur_scale=1.5\n").unwrap();
+        let picture = profile_defaults(dir).picture;
+        assert_eq!((picture[5], picture[7], picture[9]), (0, 0, 6));
     }
 
     #[test]

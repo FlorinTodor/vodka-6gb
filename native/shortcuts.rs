@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Append active desktop picture choices for separate Play.
 // VODKA Continued, 2026-12-29. Append skuza-oss's draw and density percentages (225e47f8).
 // VODKA Continued, 2026-12-28. Pass the active profile's Rain Fix override separately from its launch fallback.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
@@ -161,7 +162,25 @@ const WITH_GENERATION: usize = WITH_LATENCY + GENERATION.len();
 const WITH_RAW: usize = WITH_GENERATION + 1;
 const WITH_RAIN: usize = WITH_RAW + 1;
 pub(crate) const WORLD: [(&str, u8); 3] = [("draw_scale", 100), ("crowd_density", 100), ("traffic_density", 100)];
-const SIZE: usize = WITH_RAIN + WORLD.len();
+const WITH_WORLD: usize = WITH_RAIN + WORLD.len();
+// Native choice values, with blur strength in quarters and filter reduction in whole percent.
+pub(crate) const PICTURE: [(&str, u8); 14] = [
+    ("display_mode", 1),
+    ("gamma", 1),
+    ("frame_pacing", 1),
+    ("texture_detail", 1),
+    ("texture_sharpness", 1),
+    ("anisotropic_filtering", 1),
+    ("full_reflections", 1),
+    ("color_filter", 1),
+    ("motion_blur", 1),
+    ("motion_blur_scale", 4),
+    ("motion_blur_limit", 1),
+    ("scaling_mode", 1),
+    ("taa", 1),
+    ("sync_interval", 1),
+];
+const SIZE: usize = WITH_WORLD + PICTURE.len();
 
 pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
     // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
@@ -229,6 +248,7 @@ pub(crate) struct Defaults {
     pub(crate) raw_reflections: Option<bool>,
     pub(crate) rain_fix: Option<bool>,
     pub(crate) world: [u8; WORLD.len()],
+    pub(crate) picture: [u8; PICTURE.len()],
 }
 
 impl Default for Defaults {
@@ -259,6 +279,7 @@ impl Default for Defaults {
             raw_reflections: None,
             rain_fix: None,
             world: [UNSET; WORLD.len()],
+            picture: [UNSET; PICTURE.len()],
         }
     }
 }
@@ -337,6 +358,7 @@ impl Channel {
             raw_reflections,
             rain_fix,
             world,
+            picture,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -395,7 +417,7 @@ impl Channel {
                 }
                 bytes[WITH_GENERATION].store(raw_reflections.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
                 bytes[WITH_RAW].store(rain_fix.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
-                for (byte, value) in bytes[WITH_RAIN..].iter().zip(world) {
+                for (byte, value) in bytes[WITH_RAIN..].iter().zip(world.into_iter().chain(picture)) {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 for (slot, value) in bytes.iter().zip(keys) {
@@ -518,9 +540,15 @@ impl Channel {
     }
 
     pub(crate) fn world(&self) -> [u8; WORLD.len()] {
-        self.with_bytes::<SIZE, _>(|bytes| {
+        self.with_bytes::<WITH_WORLD, _>(|bytes| {
             std::array::from_fn(|i| bytes[WITH_RAIN + i].load(Ordering::Acquire).wrapping_sub(1))
         }).unwrap_or([UNSET; WORLD.len()])
+    }
+
+    pub(crate) fn picture(&self) -> [u8; PICTURE.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_WORLD + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; PICTURE.len()])
     }
 
     pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
@@ -679,6 +707,7 @@ mod tests {
         let game = Channel::connect(&id, None).unwrap();
         assert_eq!(game.rain_fix(), Some(false));
         assert_eq!(game.world(), [UNSET; WORLD.len()]);
+        assert_eq!(game.picture(), [UNSET; PICTURE.len()]);
     }
 
     #[test]
@@ -730,6 +759,7 @@ mod tests {
             raw_reflections: Some(true),
             rain_fix: Some(false),
             world: [125, 0, 150],
+            picture: [0, 30, 1, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, UNSET],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -762,6 +792,7 @@ mod tests {
             assert_eq!(game.raw_reflections(), defaults.raw_reflections);
             assert_eq!(game.rain_fix(), defaults.rain_fix);
             assert_eq!(game.world(), defaults.world);
+            assert_eq!(game.picture(), defaults.picture);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -783,6 +814,7 @@ mod tests {
         assert_eq!(game.shadow_smoothing(), None);
         assert_eq!(game.rain_fix(), None);
         assert_eq!(game.world(), [UNSET; WORLD.len()]);
+        assert_eq!(game.picture(), [UNSET; PICTURE.len()]);
         assert_eq!(game.effects(), [UNSET; EFFECTS.len()]);
         assert_eq!(game.neural(), [UNSET; NEURAL.len()]);
         assert_eq!(game.image_quality(), [UNSET; IMAGE_QUALITY.len()]);

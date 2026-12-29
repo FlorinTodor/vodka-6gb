@@ -3,6 +3,7 @@
 // VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-29. Inherit desktop picture settings on separate Play and F10 reset.
 // VODKA Continued, 2026-12-29. Keep skuza-oss's draw and density choices (225e47f8) as launch defaults.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
@@ -82,7 +83,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, PICTURE, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -109,7 +110,7 @@ impl Opt {
     }
 
     fn usual(&self) -> String {
-        if self.def.key == crate::scale::KEY {
+        if self.def.key == crate::scale::KEY && self.profile.is_none() {
             return crate::scale::DEFAULT.into();
         }
         self.profile.map(|i| self.def.choices[i].text.to_owned())
@@ -630,6 +631,7 @@ pub fn load(path: PathBuf) {
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
         scaled_defaults(&mut opts, WORLD, keys.world());
+        scaled_defaults(&mut opts, PICTURE, keys.picture());
         scaled_defaults(&mut opts, WARP, keys.warp());
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
         neural_defaults(&mut opts, keys.neural());
@@ -1716,6 +1718,55 @@ mod tests {
             assert_eq!(opt(&mut opts(&reset), def.key).value(), None, "{}", def.key);
         }
         assert_eq!(count, 19);
+    }
+
+    #[test]
+    fn desktop_picture_defaults_match_normal_and_yield_to_native_choices() {
+        let mut all = opts("");
+        for (index, (key, unit)) in PICTURE.into_iter().enumerate() {
+            let normal = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let def = setting(key);
+            for c in normal.choices {
+                let pick = choice(def, c.text).flatten().unwrap();
+                let mut values = [UNSET; PICTURE.len()];
+                let factor = if key == "anisotropic_filtering" { 16 } else { unit };
+                values[index] = (c.value * f64::from(factor)) as u8;
+                scaled_defaults(&mut all, PICTURE, values);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick), "{key} = {}", c.text);
+                assert_eq!(o.usual(), def.choices[pick].text);
+                let saved = (pick + 1) % def.choices.len();
+                o.pick = Some(saved);
+                o.env = Some(0.0);
+                assert_eq!(o.value(), Some(0.0));
+                o.env = None;
+                assert_eq!(o.value(), Some(def.choices[saved].value));
+                o.pick = None;
+                assert_eq!(o.value(), Some(def.choices[pick].value));
+            }
+        }
+        for invalid in [254, UNSET] {
+            scaled_defaults(&mut all, PICTURE, [invalid; PICTURE.len()]);
+            assert!(PICTURE.iter().all(|&(key, _)| opt(&mut all, key).profile.is_none()));
+            assert_eq!(opt(&mut all, "scaling_mode").usual(), crate::scale::DEFAULT);
+        }
+    }
+
+    #[test]
+    fn desktop_picture_defaults_preserve_custom_filter_and_sync_interval() {
+        let mut all = opts("frame_rate=sync\nsync_interval=3\ncolor_filter=37.5%\nanisotropic_filtering=4x\n");
+        scaled_defaults(&mut all, PICTURE, [0, 30, 0, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, 4]);
+        assert_eq!(interval_rate(&all, Some(120)), Some(40));
+        assert_eq!(opt(&mut all, "color_filter").value(), Some(37.5));
+        assert_eq!(opt(&mut all, "anisotropic_filtering").value(), Some(4.0));
+        opt(&mut all, "sync_interval").pick = None;
+        opt(&mut all, "color_filter").custom = None;
+        opt(&mut all, "anisotropic_filtering").pick = None;
+        assert_eq!(interval_rate(&all, Some(120)), Some(30));
+        assert_eq!(opt(&mut all, "color_filter").value(), Some(75.0));
+        assert_eq!(opt(&mut all, "anisotropic_filtering").value(), Some(16.0));
+        assert_eq!(opt(&mut all, "motion_blur_scale").block_value(None, None, false), Some(0.75));
+        assert_eq!(opt(&mut all, "taa").block_value(None, None, true), Some(1.0));
     }
 
     #[test]

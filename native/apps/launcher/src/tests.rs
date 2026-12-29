@@ -1059,6 +1059,8 @@ fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
     if env::var_os(CHILD).is_none() {
         let output = Command::new(env::current_exe().unwrap())
             .args(["--exact", "tests::game_options_survive_separate_play_restarts_and_stay_out_of_validation"])
+            .env("LARP_DATA_DIR", env::temp_dir())
+            .env("VODKA_NATIVE_SHARED_SETTINGS", "stale")
             .env(CHILD, "1").envs(settings).output().unwrap();
         assert!(output.status.success(), "{output:?}");
         return;
@@ -1068,6 +1070,8 @@ fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
         let session = dir.session("play", args).unwrap();
         for check in [false, true, false] {
             let cmd = session.runtime(&dir.0, check);
+            let (_, shared) = cmd.get_envs().find(|(k, _)| *k == "VODKA_NATIVE_SHARED_SETTINGS").unwrap();
+            assert_eq!(shared, (session.hosted && !check).then(|| OsStr::new("1")));
             for (key, value) in settings {
                 let effective = cmd.get_envs().find(|(k, _)| *k == key).map_or(Some(OsStr::new(value)), |(_, v)| v);
                 assert_eq!(effective, (!check && !args.is_empty()).then(|| OsStr::new(value)), "{key}");

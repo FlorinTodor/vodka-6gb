@@ -550,7 +550,7 @@ fn build_for_adapter(
     gpu_details::apply_full(&mut child, launch, user_details.as_deref());
     playstation_input(&mut child, launch);
     if !crate::platform::WRAPPED && kind == Kind::Shaders {
-        if let Some(bias) = launch.mip_bias {
+        if let Some(bias) = config::game_options::mip_bias(launch.mip_bias) {
             child.env("LARP_MIP_BIAS", bias.to_string());
         }
         return Ok(child);

@@ -166,6 +166,22 @@ fn steadier_sound_supplies_defaults_only_on_play() {
 }
 
 #[test]
+fn play_and_balanced_clamp_desktop_mip_bias_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    config.launch.prepare_mode = "balanced".into();
+    for (bias, expected) in [(-17.0, "-16"), (17.0, "16"), (-0.35, "-0.35")] {
+        config.launch.mip_bias = Some(bias);
+        for kind in [Kind::Play, Kind::Shaders] {
+            let child = action(&config, root, kind, false);
+            let (_, value) = child.get_envs().find(|(key, _)| *key == "LARP_MIP_BIAS").unwrap();
+            assert_eq!(value.and_then(|v| v.to_str()), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn configured_play_and_balanced_have_distinct_environment_contracts() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

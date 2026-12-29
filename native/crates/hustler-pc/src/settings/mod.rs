@@ -392,6 +392,11 @@ fn native_key(key: &str) -> &str {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
+    let shared = std::env::var_os("VODKA_NATIVE_SHARED_SETTINGS").is_some_and(|v| v == "1");
+    options_for(path, file, shared)
+}
+
+fn options_for(path: &Path, file: &file::File, shared: bool) -> Vec<Opt> {
     let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, started: None, custom: None, profile: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
@@ -424,7 +429,13 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             }
             continue;
         }
-        match choice(o.def, e.value) {
+        // Normal stores sharpness as 0/1/2. Native's original switch uses 1 for Sharp.
+        let selected = if shared && o.def.target == Target::TextureSharpness {
+            o.def.choice_index(e.value).map(Some).or_else(|| choice(o.def, e.value))
+        } else {
+            choice(o.def, e.value)
+        };
+        match selected {
             // (The size of the picture is given at the start of the program.)
             Some(pick) if o.def.at_launch() => {
                 if pick.is_some() {
@@ -483,7 +494,7 @@ fn check_shortcut(opts: &[Opt], o: &Opt, pick: Option<usize>) -> Result<(), Stri
 
 /// What `file` sets of the earlier program's options that there is nothing for here yet, as it has them.
 fn not_yet(file: &file::File) -> Vec<String> {
-    let set = file.entries().filter(|e| before::says(e.key, e.value) == before::Says::NotYet);
+    let set = file.entries().filter(|e| !controller::known(e.key) && before::says(e.key, e.value) == before::Says::NotYet);
     set.map(|e| format!("{} = {}", e.key, e.value)).collect()
 }
 
@@ -1660,6 +1671,17 @@ mod tests {
 
     use super::*;
     use std::os::windows::fs::OpenOptionsExt as _;
+
+    #[test]
+    fn active_controller_bindings_are_not_reported_as_unsupported() {
+        let mut text = String::new();
+        for key in desktop::shortcuts::BUTTON_KEYS.into_iter().flatten() {
+            text.push_str(&format!("{key} = 4\n"));
+        }
+        assert!(not_yet(&file::File::parse(&text)).is_empty());
+        text.push_str("f10_menu_style = dock_right\n");
+        assert_eq!(not_yet(&file::File::parse(&text)), ["f10_menu_style = dock_right"]);
+    }
 
     #[test]
     fn dualsense_profile_preserves_every_level_and_lets_native_override_it() {
@@ -3022,6 +3044,26 @@ mod tests {
         let value = |key| options.iter().find(|o| o.def.key == key).unwrap().value();
         assert_eq!(value("ray_reconstruction"), Some(1.0));
         assert_eq!(value("ray_reconstruction_preset"), Some(6.0));
+    }
+
+    #[test]
+    fn shared_sharpness_uses_normal_numbers_without_changing_native_aliases() {
+        let key = "texture_sharpness";
+        let pick = |text: &str, shared| {
+            let file = file::File::parse(text);
+            let mut all = options_for(Path::new("settings.ini"), &file, shared);
+            let o = opt(&mut all, key);
+            o.pick.map(|i| o.def.choices[i].text)
+        };
+        for (value, normal, native) in [
+            ("0", "sharp", Some("off")), ("1", "soft", Some("sharp")), ("2", "off", None),
+            ("sharp", "sharp", Some("sharp")), ("soft", "soft", Some("soft")), ("off", "off", Some("off")),
+        ] {
+            let text = format!("{key} = {value}\n{key} = bad\n");
+            assert_eq!(pick(&text, true), Some(normal), "{value}");
+            assert_eq!(pick(&text, false), native, "{value}");
+            assert_eq!(pick(&format!("{text}{key} = default\n"), true), None);
+        }
     }
 
     #[test]

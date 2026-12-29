@@ -101,6 +101,10 @@ impl Default for GameOptions {
     }
 }
 
+pub(crate) fn mip_bias(value: Option<f32>) -> Option<f32> {
+    value.filter(|n| n.is_finite()).map(|n| n.clamp(-16.0, 16.0))
+}
+
 impl GameOptions {
     pub(crate) fn apply(&self, child: &mut Command) {
         for key in ["LARP_OWNED", "LARP_XSTORE_LOCAL_DURABLE_IDS", "LARP_SUBRENDER_WORKERS", "LARP_GAME_LANGUAGE", "LARP_NO_TEARING",
@@ -126,7 +130,7 @@ impl GameOptions {
         if self.vsync {
             child.env("LARP_VSYNC", "1");
         }
-        if let Some(bias) = self.mip_bias.filter(|n| n.is_finite()) {
+        if let Some(bias) = mip_bias(self.mip_bias) {
             child.env("LARP_MIP_BIAS", bias.to_string());
         }
         if !self.resizable_bar {
@@ -145,6 +149,19 @@ impl GameOptions {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn desktop_mip_bias_keeps_finite_offsets_in_range() {
+        for (offset, expected) in [
+            (-17.0, Some("-16")), (17.0, Some("16")), (-0.35, Some("-0.35")),
+            (f32::NAN, None), (f32::INFINITY, None), (f32::NEG_INFINITY, None),
+        ] {
+            let mut cmd = Command::new("unused");
+            GameOptions { mip_bias: Some(offset), ..GameOptions::default() }.apply(&mut cmd);
+            let (_, value) = cmd.get_envs().find(|(key, _)| *key == "LARP_MIP_BIAS").unwrap();
+            assert_eq!(value, expected.map(OsStr::new));
+        }
+    }
 
     #[test]
     fn disabled_add_ons_clear_the_inherited_fallback() {

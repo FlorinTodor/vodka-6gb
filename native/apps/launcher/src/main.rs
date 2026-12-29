@@ -1313,6 +1313,8 @@ impl Session {
         for (name, value) in defaults {
             if !self.hosted || env::var_os(name).is_none_or(|v| v.is_empty()) {
                 cmd.env(name, value);
+            } else if name == "LARP_DATA_DIR" && !check && self.action != Action::Prepare {
+                cmd.env("VODKA_NATIVE_SHARED_SETTINGS", "1");
             }
         }
         if self.nvidia && !self.skip_nvidia {

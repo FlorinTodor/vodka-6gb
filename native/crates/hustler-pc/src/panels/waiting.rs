@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep preparation keys out of IME composition (rodziggy, 9c233531).
 // VODKA Continued, 2026-12-28. Adapt skuzadev's background worker limits and feedback (3b8f25be, 47fa12ac).
 // VODKA Continued, 2026-12-28. Show skuzadev's worker limit warning (47fa12ac) during Native preparation.
 // VODKA Continued, 2026-12-28. Adapt skuzadev's cache check and preparation stages (2c71b272, 47fa12ac).
@@ -360,6 +361,7 @@ fn make(first_paint: impl FnOnce(HWND) -> bool) -> Option<HWND> {
         if window.is_null() {
             return None;
         }
+        crate::system::window::disable_ime(window);
         let size = SIZE_OF.map(|n| (n * em(window)).round() as i32);
         let at = [(r.left + r.right - size[0]) / 2, (r.top + r.bottom - size[1]) / 2];
         SetWindowPos(window, null_mut(), at[0], at[1], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);

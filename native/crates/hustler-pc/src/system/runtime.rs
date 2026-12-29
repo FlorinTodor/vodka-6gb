@@ -187,7 +187,7 @@ extern "system" fn free(handle: HMODULE) -> i32 {
 }
 
 const LOADER: &str = "api-ms-win-core-libraryloader-";
-const CRT: &str = "api-ms-win-crt-runtime-";
+pub(super) const CRT: &str = "api-ms-win-crt-runtime-";
 
 fn entry(name: &str) -> Option<(&'static str, usize)> {
     let address = match name {
@@ -207,7 +207,7 @@ fn entry(name: &str) -> Option<(&'static str, usize)> {
         "LoadLibraryExW" => load_ex_w as *const (),
         "GetProcAddress" => procedure as *const (),
         "FreeLibrary" => free as *const (),
-        _ => return None,
+        _ => return super::ending::entry(name),
     };
     Some((LOADER, address as usize))
 }
@@ -339,6 +339,49 @@ mod tests {
             assert!(named_override(symbol, kernel).is_none());
         }
         assert!(named_override(c"getmodulefilenamea", kernel).is_none());
+    }
+
+    #[test]
+    fn shutdown_lookups_and_repeated_slots_use_the_fixed_handlers() {
+        for (library_name, name, address) in super::super::ending::imports() {
+            let crt = library_name.starts_with(CRT);
+            let symbol = std::ffi::CString::new(name).unwrap();
+            let from = |owner: &CStr| named_override(&symbol, |dll| dll == owner);
+            assert_eq!(from(c"ucrtbase.dll"), crt.then_some(address), "{name}");
+            for owner in [c"kernel32.dll", c"kernelbase.dll"] {
+                assert_eq!(from(owner), (!crt).then_some(address), "{name}");
+            }
+            assert!(from(c"other.dll").is_none());
+            let host = if crt { "UCRTBASE.dll" } else { "KERNELBASE.dll" };
+            let other = if crt { "kernel32.dll" } else { "ucrtbase.dll" };
+            let info = ImageInfo {
+                imports: vec![
+                    library(&library_name.to_ascii_uppercase(), 16, &[name, name]),
+                    library(host, 32, &[name]),
+                    library(other, 40, &[name]),
+                    library("other.dll", 48, &[name]),
+                ],
+                ..ImageInfo::default()
+            };
+            assert_eq!(places(&info).unwrap(), [(24, address), (32, address)], "{name}");
+        }
+    }
+
+    #[test]
+    fn invalid_parameter_is_local_and_tls_registration_stays_with_the_executable() {
+        let invalid = c"_invalid_parameter_noinfo_noreturn";
+        let crt = |dll: &CStr| dll == c"ucrtbase.dll";
+        let address = named_override(invalid, crt).unwrap();
+        let name = invalid.to_str().unwrap();
+        assert_ne!(address, 0);
+        assert_eq!(imported("api-ms-win-crt-runtime-l1-1-0.dll", name), Some(address));
+        assert_eq!(imported("UCRTBASE.dll", name), Some(address));
+        assert!(imported("kernel32.dll", name).is_none());
+        assert!(imported("api-ms-win-core-processthreads-l1-1-0.dll", "exit").is_none());
+        assert!(imported("api-ms-win-core-errorhandling-l1-1-0.dll", "TerminateProcess").is_none());
+        assert!(named_override(c"Exit", crt).is_none());
+        assert!(named_override(c"_register_thread_local_exe_atexit_callback", crt).is_none());
+        assert!(imported("ucrtbase.dll", "_register_thread_local_exe_atexit_callback").is_none());
     }
 
     #[test]

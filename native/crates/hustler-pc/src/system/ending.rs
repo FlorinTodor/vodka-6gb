@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Match Normal’s named lifecycle and invalid parameter calls (ce75e9b6).
 // VODKA Continued, 2026-12-29. Use Normal's Wine exit policy for orderly close and restart.
 // VODKA Continued, 2026-12-29. Preserve final saves on worker refusal, following rodziggy's 80d95ec5.
 // VODKA Continued, 2026-12-27. Return native restart requests to the supervising helper.
@@ -41,6 +42,25 @@ pub(super) fn imports() -> Vec<Ours> {
         ("api-ms-win-core-errorhandling-l1-1-0.dll", "SetUnhandledExceptionFilter", filter as *const () as usize),
         (DEBUG, "OutputDebugStringA", said as *const () as usize),
     ]
+}
+
+// A title can request these at runtime or through another version of the same API set.
+// The executable owns its CRT thread-local callback, unlike a title inside the Normal host.
+pub(super) fn entry(name: &str) -> Option<(&'static str, usize)> {
+    const NOTIFY: &str = "api-ms-win-core-psm-appnotify-";
+    use super::runtime::CRT;
+    let (family, address) = match name {
+        "RegisterAppStateChangeNotification" => (NOTIFY, when_put_aside as *const ()),
+        "RegisterAppConstrainedChangeNotification" => (NOTIFY, never as *const ()),
+        "UnregisterAppStateChangeNotification" | "UnregisterAppConstrainedChangeNotification" => (NOTIFY, no_longer as *const ()),
+        "exit" => (CRT, leave as *const ()),
+        "abort" | "terminate" => (CRT, given_up as *const ()),
+        "_invalid_parameter_noinfo_noreturn" => (CRT, invalid_parameter as *const ()),
+        "TerminateProcess" => ("api-ms-win-core-processthreads-", terminate as *const ()),
+        "SetUnhandledExceptionFilter" => ("api-ms-win-core-errorhandling-", filter as *const ()),
+        _ => return None,
+    };
+    Some((family, address as usize))
 }
 
 /// Where the engine writes to address nought on purpose, to end itself: when it has made no progress for half a minute ([`super::window`]).
@@ -238,8 +258,16 @@ extern "system" fn terminate(process: HANDLE, code: u32) -> i32 {
 
 /// The game or a library of it cannot go on.
 extern "system" fn given_up() -> ! {
+    fatal("the game gave up")
+}
+
+extern "system" fn invalid_parameter() -> ! {
+    fatal("the game passed an invalid parameter")
+}
+
+fn fatal(reason: &str) -> ! {
     const ABORTED: u32 = 3;
-    larp_loader::log_crash(&format!("the game gave up, at {}", from()));
+    larp_loader::log_crash(&format!("{reason}, at {}", from()));
     last_things();
     gone(ABORTED)
 }

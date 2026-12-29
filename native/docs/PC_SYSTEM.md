@@ -520,6 +520,9 @@ to disable reading and writing window state for a run. An explicit display still
 screen it is on, or an ordinary one with an edge; Alt+Enter changes that, and it follows to another screen, or to another size of its own, also if that
 changed while it was minimised. A wish to close it ends the game. Keys and the mouse go to the input side first.
 
+On the game and preparation windows, key presses no longer start an input method editor (IME) composition.
+Only those windows lose their text input context. Other applications and the desktop launcher keep theirs.
+
 Another thread of the engine's ends the game when the first one has not come by for half a minute. Windows holds that thread for as long as a menu of the
 window is open or somebody holds its title or an edge. So none of the ways to such a menu opens one, and while the window is moved a timer says for the
 thread that it goes on.
@@ -532,6 +535,10 @@ is in front.
 On window close or restart, `system/ending.rs` gives the engine's suspend routines a second to run. If Windows refuses
 a worker, shutdown skips those routines and still drains accepted saves, flushes the window position and stops gamepad
 output. It then runs any restart request with the new arguments and ends the old process. A direct exit also drains saves.
+
+The game can request suspend notifications, process termination, the exception filter and C runtime exit calls
+by name or through imports. They use the same handlers in both cases. An invalid parameter that ends the game
+goes into the local crash log before the final save drain. The executable keeps its own thread-local callbacks.
 
 On close or supervised restart under Wine, Native uses the same clean exit as Normal so the driver can save its shader cache.
 Native first stops new graphics providers from starting. An initialized Streamline session or a busy FSR or XeSS frame

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Adapt rodziggy's window IME handling from 9c233531.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sanjxz's DLSS-G extent checks (626106f7) and pause on missing inputs.
 // VODKA Continued, 2026-12-27. Route overlay and first-person keys from native settings.
@@ -406,6 +407,25 @@ fn switch(window: HWND, whole: bool) {
 
 // ---- What the engine calls ---------------------------------------------------------------------------------------------------------------
 
+/// The game and the preparation window take keys without text composition.
+/// Detach only the new window. Its thread still owns the default input context.
+pub(crate) fn disable_ime(window: HWND) {
+    #[link(name = "imm32")]
+    unsafe extern "system" {
+        fn ImmAssociateContext(window: HWND, context: *mut c_void) -> *mut c_void;
+    }
+    detach_context(window, |window, context| {
+        // SAFETY: the calling thread just created this window. The null context detaches it.
+        unsafe { ImmAssociateContext(window, context) };
+    });
+}
+
+fn detach_context(window: HWND, associate: impl FnOnce(HWND, *mut c_void)) {
+    if !window.is_null() {
+        associate(window, std::ptr::null_mut());
+    }
+}
+
 /// The engine asks for a window as large as its pictures.
 extern "system" fn create(
     more: u32,
@@ -429,6 +449,7 @@ extern "system" fn create(
     let none = std::ptr::null_mut();
     // SAFETY: the engine's class and name; a window of the thread that asks for it.
     let window = unsafe { CreateWindowExA(more, class, name, style, at.left, at.top, w, h, none, none, instance, std::ptr::null()) };
+    disable_ime(window);
     if !window.is_null() {
         WHOLE.store(whole, Release);
         *lock(&SCREEN) = its_screen(window);
@@ -811,10 +832,21 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_windows_detach_only_their_own_input_context() {
+        detach_context(std::ptr::null_mut(), |_, _| panic!("creation failed"));
+        let mut token = 0u32;
+        let window = (&raw mut token).cast();
+        let mut called = None;
+        detach_context(window, |target, context| called = Some((target, context)));
+        assert_eq!(called, Some((window, std::ptr::null_mut())));
+    }
+
+    #[test]
     fn messages_are_told_apart() {
         const ALT: isize = 1 << 29;
         let of = |message, wparam: u32, lparam| wish(message, wparam as usize, lparam);
         assert_eq!(of(WM_CLOSE, 0, 0), Some(Wish::End));
+        assert_eq!(of(WM_DESTROY, 0, 0), Some(Wish::End));
         // (Windows uses the lowest four bits itself.)
         assert_eq!(of(WM_SYSCOMMAND, SC_CLOSE | 3, 0), Some(Wish::End));
         assert_eq!(of(WM_SYSCOMMAND, SC_KEYMENU, 0), Some(Wish::Nothing));

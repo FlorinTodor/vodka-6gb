@@ -78,6 +78,7 @@ def source_revision():
                      "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
                      "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
                      "crates/larp-hle/src/beer/title.rs", "crates/larp-hle/src/settings/menu",
+                     "crates/larp-hle/src/mapmark.rs",
                      "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
                      "crates/larp-hle/src/modules/speech.rs", "crates/larp-hle/src/modules/xgame_abi.rs",
                      "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",

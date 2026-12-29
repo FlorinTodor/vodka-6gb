@@ -246,7 +246,7 @@ fn set_up() -> Result<Option<usize>, String> {
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
         render::framewarp::install();
-        hustler_input::install(base, host)?;
+        hustler_input::install(title::BUILD, base, host)?;
     }
     let libraries = system::libraries();
     let programs: Vec<_> = std::iter::once((title::PROGRAM, &image)).chain(libraries.iter().map(|(name, library)| (&**name, library))).collect();

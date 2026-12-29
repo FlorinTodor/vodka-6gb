@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Share skuzadev's map marker correction (27988e9d).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -31,6 +32,8 @@ mod frame;
 mod haptics;
 mod joined;
 mod keys;
+#[path = "../../../../crates/larp-hle/src/mapmark.rs"]
+mod mapmark;
 mod menumouse;
 pub mod mnk;
 mod mouselook;
@@ -165,7 +168,7 @@ fn progress() -> (u64, bool) {
 ///
 /// # Safety
 /// `base` is where the program of this build is mapped, and nothing of it runs yet.
-pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
+pub unsafe fn install(build: &str, base: usize, host: Host) -> Result<(), String> {
     let image = host.image.clone();
     if image.base() != base {
         return Err(format!("the program is mapped at {:#x}, not at {base:#x}", image.base()));
@@ -183,6 +186,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         playstation::install_hook(base, image.info().size_of_image as usize);
         haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
+        mapmark::install_for(build, base);
         vehicle::install(base);
         native_actions::install(base);
     }

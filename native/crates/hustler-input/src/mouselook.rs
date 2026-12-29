@@ -32,6 +32,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use larp_loader::callhook::{self, Regs};
 
+pub(super) use crate::BUILD;
 use crate::{WarpCallbacks, pad::PadState, warp_callbacks};
 
 const PREFERRED: usize = 0x1_4000_0000;
@@ -1331,6 +1332,10 @@ pub fn map_active() -> bool {
             recent,
         )
     }
+}
+
+pub(crate) fn live_map_camera() -> usize {
+    if map_active() { LIVE_MAP_CAM.load(Ordering::Acquire) } else { 0 }
 }
 
 fn forget_map() {

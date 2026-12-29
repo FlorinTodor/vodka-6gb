@@ -591,6 +591,14 @@ The engine plays on the output Windows names, if that has spatial sound (`endpoi
 are tried, each also in plain stereo. The engine looks again only when Windows reports another output, so somebody here tells it to, every two seconds
 while there is no sound at all, and when the right output can be had again.
 
+## Local media
+
+Native supplies Normal's Media Foundation source resolver for imported and named calls. It translates file URLs through
+the same virtual drives as the engine. Relative names start in the title folder. A parent directory cannot go above
+a virtual drive's root. The resolver rejects network schemes, remote file authorities, UNC shares and mapped
+network drives before forwarding a URL. Rejected URLs stay out of the Native log.
+Byte streams, completion and cancellation use the host resolver. Bink playback uses its own path.
+
 ## What nobody has
 
 `system/absent.rs`. A few functions the program names and never needs, or only for tools and reports: the console's library for requests over the

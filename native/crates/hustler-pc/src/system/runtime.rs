@@ -123,18 +123,24 @@ extern "system" fn load_ex_w(name: *const u16, file: *mut c_void, flags: u32) ->
     unsafe { host::LoadLibraryExW(name, file, flags) }
 }
 
+fn named_override(symbol: &CStr, belongs_to: impl Fn(&CStr) -> bool) -> Option<usize> {
+    if symbol == c"MFCreateSourceResolver" {
+        return belongs_to(c"mfplat.dll").then(super::media::factory);
+    }
+    let address = loader(symbol.to_str().ok()?)?;
+    (belongs_to(c"kernel32.dll") || belongs_to(c"kernelbase.dll")).then_some(address)
+}
+
 extern "system" fn procedure(handle: HMODULE, name: *const u8) -> *const c_void {
     if handle != module() {
         // A title can obtain its loader by name too. Do not interpret ordinals as strings.
         if !handle.is_null() && name as usize >= 0x1_0000 {
             // SAFETY: a name above the ordinal range is NUL-terminated.
             let symbol = unsafe { CStr::from_ptr(name.cast()) };
-            if let Some(address) = symbol.to_str().ok().and_then(loader)
-                && [c"kernel32.dll", c"kernelbase.dll"].iter().any(|dll| {
-                    // SAFETY: inspect loaded system modules by their static names, without taking references.
-                    unsafe { host::GetModuleHandleA(dll.as_ptr().cast()) == handle }
-                })
-            {
+            if let Some(address) = named_override(symbol, |dll| {
+                // SAFETY: inspect loaded system modules by their static names, without taking references.
+                unsafe { host::GetModuleHandleA(dll.as_ptr().cast()) == handle }
+            }) {
                 return address as *const c_void;
             }
         }
@@ -273,6 +279,15 @@ mod tests {
             assert!(procedure(module(), name).is_null());
             assert_eq!(unsafe { GetLastError() }, ERROR_PROC_NOT_FOUND);
         }
+    }
+
+    #[test]
+    fn media_lookups_match_only_the_source_resolver_in_mfplat() {
+        let mfplat = |dll: &CStr| dll == c"mfplat.dll";
+        assert_eq!(named_override(c"MFCreateSourceResolver", mfplat), Some(super::super::media::factory()));
+        assert_eq!(named_override(c"MFStartup", mfplat), None);
+        assert_eq!(named_override(c"MFCreateSourceResolver", |_| false), None);
+        assert_eq!(named_override(c"GetProcAddress", mfplat), None);
     }
 
     #[test]

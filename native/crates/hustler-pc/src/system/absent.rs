@@ -18,8 +18,6 @@ const FUNCTIONS: [(&str, &str); 4] = [
     ("XboxBvhBuilder.dll", "?CopyRaytracingAccelerationStructure@"),
     ("XboxBvhBuilder.dll", "?RehydrateRaytracingAccelerationStructureBatched2X@"),
 ];
-/// (It would open files and addresses by their names, past the engine's own files, and from anywhere.)
-const MEDIA: (&str, &str) = ("MFPlat.DLL", "MFCreateSourceResolver");
 
 /// The slots of AMD's upscaler, answered by the selected PC backend.
 pub(super) fn upscaler(info: &ImageInfo) -> Vec<(u32, usize)> {
@@ -40,10 +38,11 @@ pub(super) fn places(info: &ImageInfo) -> Result<Vec<(u32, usize)>, String> {
     for library in LIBRARIES {
         take(library, &|name| crate::render::dlss::instead(name).is_none());
     }
-    for (library, begins) in FUNCTIONS.into_iter().chain([MEDIA]) {
+    for (library, begins) in FUNCTIONS {
         take(library, &|name| name.starts_with(begins));
     }
     let mut places: Vec<_> = slots.into_iter().zip(instead(names)?).collect();
+    places.extend(super::media::places(info));
     for (slot, symbol) in imports::of_library(info, "xmem.dll") {
         if let Some(address) = super::xmem::optional(&symbol.to_string()) {
             places.push((slot, address));
@@ -101,6 +100,19 @@ mod tests {
             imports: vec![ImportModule { dll: "XMem.DLL".into(), entries }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_media_import_uses_the_typed_local_resolver() {
+        let mut info = memory_imports(&["MFCreateSourceResolver", "MFCreateSourceResolverOther", "MFStartup"]);
+        info.imports[0].dll = "MFPlat.DLL".into();
+        let slots = places(&info).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].0, 0);
+        assert_eq!(slots[0].1, super::super::media::factory());
+        // SAFETY: the exact source resolver import takes an output pointer. Null must fail before any host access.
+        let create: extern "system" fn(*mut *mut super::super::media::Resolver) -> i32 = unsafe { std::mem::transmute(slots[0].1) };
+        assert_eq!(create(std::ptr::null_mut()), 0x8000_4003_u32 as i32);
     }
 
     #[test]

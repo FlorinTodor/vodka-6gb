@@ -50,10 +50,14 @@ impl Drive {
 
     /// Whether `path` is this folder or in it, by its real path. A drive's root does not count: it would hold every path of its letter.
     fn holds(&self, path: &str) -> bool {
+        Self::under(&self.folder, path)
+    }
+
+    fn under(root: &[u16], path: &str) -> bool {
         let small = |c: char| if c == '/' { '\\' } else { c }.to_lowercase();
-        let folder = char::decode_utf16(self.folder.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+        let folder = char::decode_utf16(root.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
         let mut path = path.chars().flat_map(small);
-        self.folder.len() > 2 && folder.flat_map(small).all(|c| path.next() == Some(c)) && matches!(path.next(), None | Some('\\'))
+        root.len() > 2 && folder.flat_map(small).all(|c| path.next() == Some(c)) && matches!(path.next(), None | Some('\\'))
     }
 }
 
@@ -115,13 +119,36 @@ fn storage_path(root: &[u16], tail: &str) -> Vec<u16> {
     path
 }
 
-fn drives() -> &'static [Drive] {
+pub(super) fn drives() -> &'static [Drive] {
     #[cfg(test)]
     DRIVES.get_or_init(|| {
         let game = super::game();
         [Drive::new(b'g', &game.folder), Drive::new(b't', &game.temporary), Drive::storage(&game.storage, 0)]
     });
     DRIVES.get().map_or(&[], |drives| drives)
+}
+
+/// Media paths use the engine's mounts without its fixed buffer limit.
+/// Relative names always start at the game root, even if the host drive is G: too.
+pub(super) fn media_path(drives: &[Drive], name: &str) -> Vec<u16> {
+    let Some((letter, tail)) = name.split_once(':') else {
+        return drives.iter().find(|drive| drive.letter == b'g').map_or_else(Vec::new, |game| storage_path(&game.folder, name));
+    };
+    // The URL parser has already removed a verbatim drive prefix. Compare like names, but retain the full host path for output.
+    let verbatim = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    let roots = drives.iter().map(|drive| (drive, drive.folder.strip_prefix(&verbatim).unwrap_or(&drive.folder)));
+    if let Some((root, folder)) = roots.filter(|(_, folder)| Drive::under(folder, name)).max_by_key(|(_, folder)| folder.len()) {
+        // Use component boundaries. The case-insensitive prefix can differ in UTF-8 length from the mount.
+        let separators = folder.iter().filter(|&&c| c == u16::from(b'\\') || c == u16::from(b'/')).count();
+        let rest = name.match_indices('\\').nth(separators).map_or("", |(at, _)| &name[at + 1..]);
+        return storage_path(&root.folder, rest);
+    }
+    if let [letter] = letter.as_bytes()
+        && let Some(drive) = drives.iter().find(|drive| drive.letter == letter.to_ascii_lowercase())
+    {
+        return storage_path(&drive.folder, tail);
+    }
+    name.encode_utf16().collect()
 }
 
 /// The storage service can publish only the root already installed in the engine's path translator.

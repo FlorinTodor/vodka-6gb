@@ -8,6 +8,7 @@ mod heap_check;
 mod heap_watch;
 mod imports;
 mod layouts;
+mod media;
 mod memory;
 mod movies;
 mod network;

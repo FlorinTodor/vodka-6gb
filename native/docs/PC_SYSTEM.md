@@ -593,6 +593,15 @@ the default.
 
 The process asks for waits as short as a millisecond, for its own pixels, for full speed behind other windows, and that the screen stays on.
 
+### Wait diagnostics
+
+Set `LARP_CARD_TIMES=1` to include the game's Windows `Sleep` calls in the Native frame log. Remove the
+setting or use `0` to disable it. Both Play paths report every 300 frames. Only a direct runtime launch
+can change the interval with `LARP_PC_RENDER_EVERY`. The report lists up to twelve sites by elapsed time,
+with the longest requested delay and per-frame call counts, sleep time
+and short gaps between polls. Offsets are relative to the game image. Calls outside it share a single entry.
+The game keeps every wait, including zero-duration yields. This report covers CPU waits.
+
 ## The network
 
 Native shares Normal's loopback rules for Winsock and WinHTTP. The game can connect to this computer on

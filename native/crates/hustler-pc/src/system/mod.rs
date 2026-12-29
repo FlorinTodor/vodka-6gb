@@ -30,6 +30,7 @@ mod threads;
 pub(crate) use threads::affinity::decoder_thread;
 mod title;
 mod user;
+pub(crate) mod waits;
 pub(crate) mod window;
 mod xmem;
 
@@ -149,6 +150,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     }
     let own = program::own().ok_or("this is not the game's own PC program")?;
     BASE.store(base, Relaxed);
+    waits::install(base, own.info.size_of_image as usize);
     let asked = streamed::Asked { target: game.stream_budget.or_else(|| small_card(crate::render::card_memory())), awaited: reads::into };
     let store = game.unpacked.as_ref().and_then(|(folder, bytes)| {
         let store = store::Store::open(folder, *bytes);

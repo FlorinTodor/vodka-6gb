@@ -211,6 +211,7 @@ fn entry(name: &str) -> Option<(&'static str, usize)> {
         "LoadLibraryExW" => load_ex_w as *const (),
         "GetProcAddress" => procedure as *const (),
         "FreeLibrary" => free as *const (),
+        "Sleep" => return super::waits::entry(),
         _ => return super::threads::entry(name).or_else(|| super::ending::entry(name)),
     };
     Some((LOADER, address as usize))
@@ -431,6 +432,39 @@ mod tests {
         assert!(named_override(c"Exit", crt).is_none());
         assert!(named_override(c"_register_thread_local_exe_atexit_callback", crt).is_none());
         assert!(imported("ucrtbase.dll", "_register_thread_local_exe_atexit_callback").is_none());
+    }
+
+    #[test]
+    fn game_sleep_timing_only_overrides_the_supported_imports_when_requested() {
+        const CHILD: &str = "VODKA_TEST_WAIT_TIMING";
+        let Ok(value) = std::env::var(CHILD) else {
+            for value in ["", "0", "1", "on"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "system::runtime::tests::game_sleep_timing_only_overrides_the_supported_imports_when_requested"])
+                    .env(CHILD, value)
+                    .env("LARP_CARD_TIMES", value)
+                    .output()
+                    .unwrap();
+                let log = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && log.contains("1 passed"), "{value}: {log}");
+            }
+            return;
+        };
+        let info = ImageInfo {
+            imports: vec![
+                library("api-ms-win-core-synch-l1-2-0.dll", 16, &["Sleep", "SleepEx"]),
+                library("KERNEL32.DLL", 40, &["Sleep"]),
+                library("kernelbase.dll", 48, &["Sleep"]),
+                library("OTHER.dll", 56, &["Sleep"]),
+            ],
+            ..ImageInfo::default()
+        };
+        let sleep = named_override(c"Sleep", |dll| dll == c"kernel32.dll");
+        assert_eq!(sleep.is_some(), !value.is_empty() && value != "0");
+        assert_eq!(named_override(c"Sleep", |dll| dll == c"kernelbase.dll"), sleep);
+        assert!(named_override(c"Sleep", |_| false).is_none());
+        let expected: Vec<_> = sleep.into_iter().flat_map(|at| [(16, at), (40, at), (48, at)]).collect();
+        assert_eq!(places(&info).unwrap(), expected);
     }
 
     #[test]

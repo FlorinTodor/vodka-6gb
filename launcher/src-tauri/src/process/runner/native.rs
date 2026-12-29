@@ -108,7 +108,7 @@ fn play_command(
         match key.as_str() {
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
             "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST"
-            | "LARP_CORES" | "LARP_AUDIO_CORES" => cmd.env(key, value),
+            | "LARP_CORES" | "LARP_AUDIO_CORES" | "LARP_CARD_TIMES" => cmd.env(key, value),
             "LARP_SDL" | "LARP_SDL_PATH" => cmd.env(key, value),
             "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_PRIORITY" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
             | "LARP_SPATIAL_FRAMES" | "LARP_SPATIAL_LATENCY_MS" | "LARP_SPATIAL_LOG"
@@ -1415,7 +1415,7 @@ mod tests {
         saved.paths.data_dir = dir.path().join("data");
         std::fs::create_dir(&saved.paths.game_dir).unwrap();
         std::fs::create_dir(&saved.paths.data_dir).unwrap();
-        saved.launch.custom_env = "larp_denormals = keep; LARP_TITLE_PRIORITY_MAX=off; larp_priority_boost=title; larp_cores=title; larp_audio_cores=primary; LARP_TITLE_OTHER=1".into();
+        saved.launch.custom_env = "larp_denormals = keep; LARP_TITLE_PRIORITY_MAX=off; larp_priority_boost=title; larp_cores=title; larp_audio_cores=primary; larp_card_times=1; LARP_TITLE_OTHER=1".into();
         let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
         let value = |key: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v?.to_str());
         assert_eq!(value("LARP_DENORMALS"), Some("keep"));
@@ -1423,6 +1423,7 @@ mod tests {
         assert_eq!(value("LARP_PRIORITY_BOOST"), Some("title"));
         assert_eq!(value("LARP_CORES"), Some("title"));
         assert_eq!(value("LARP_AUDIO_CORES"), Some("primary"));
+        assert_eq!(value("LARP_CARD_TIMES"), Some("1"));
         assert_eq!(value("LARP_TITLE_OTHER"), None);
     }
 

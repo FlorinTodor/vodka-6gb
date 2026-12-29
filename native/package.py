@@ -102,6 +102,7 @@ def source_revision():
                      "crates/larp-hle/src/modules/display.rs", "crates/larp-gpu/src/capture/photo/shared.rs",
                      "crates/larp-gpu/src/primitive/half.rs",
                      "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
+                     "crates/larp-gpu/src/framewaits/sleeps.rs",
                      "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
                      "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",
                      "crates/larp-gpu/src/overlay/fit.rs", "crates/larp-gpu/src/overlay/adapter.rs",

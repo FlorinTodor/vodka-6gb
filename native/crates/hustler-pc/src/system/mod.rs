@@ -160,6 +160,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     let mut places = imports::places(&own.info, &[ours(base), game.answers.clone()].concat())?;
     places.extend(absent::places(&own.info)?);
     places.extend(runtime::places(&own.info)?);
+    places.extend(files::api::places(&own.info));
     places.extend(absent::upscaler(&own.info));
     places.extend(movies::places(&own.info, &game.folder, &game.copies, &[memory::imports(base), threads::imports()].concat())?);
     // SAFETY: the build all of these are for, by its hash.

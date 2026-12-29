@@ -127,6 +127,9 @@ fn named_override(symbol: &CStr, belongs_to: impl Fn(&CStr) -> bool) -> Option<u
     if symbol == c"MFCreateSourceResolver" {
         return belongs_to(c"mfplat.dll").then(super::media::factory);
     }
+    if let Some(address) = super::files::api::named(symbol, &belongs_to) {
+        return Some(address);
+    }
     let address = loader(symbol.to_str().ok()?)?;
     (belongs_to(c"kernel32.dll") || belongs_to(c"kernelbase.dll")).then_some(address)
 }
@@ -279,6 +282,19 @@ mod tests {
             assert!(procedure(module(), name).is_null());
             assert_eq!(unsafe { GetLastError() }, ERROR_PROC_NOT_FOUND);
         }
+    }
+
+    #[test]
+    fn file_lookups_use_only_their_own_module_family() {
+        let kernel = |dll: &CStr| dll == c"kernel32.dll";
+        let crt = |dll: &CStr| dll == c"ucrtbase.dll";
+        let cpp = |dll: &CStr| dll == c"msvcp140.dll";
+        assert!(named_override(c"CreateFileW", kernel).is_some());
+        assert!(named_override(c"CreateFileW", crt).is_none());
+        assert!(named_override(c"_wopen", crt).is_some());
+        assert!(named_override(c"_wopen", kernel).is_none());
+        assert!(named_override(c"?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z", cpp).is_some());
+        assert!(named_override(c"?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z", kernel).is_none());
     }
 
     #[test]

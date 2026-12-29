@@ -23,6 +23,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
     GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReOpenFile, ReadFile,
 };
+#[path = "file_api.rs"]
+pub(super) mod api;
+
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Threading::SetEvent;
 
@@ -530,7 +533,7 @@ unsafe fn path_of(path: *const c_char) -> Option<String> {
     // SAFETY: the caller provides a terminated path. Stop at Normal's scan limit.
     let len = (0..PATH_CAP).find(|&i| unsafe { *path.add(i) } == 0)?;
     let name = unsafe { std::slice::from_raw_parts(path.cast::<u8>(), len) };
-    Some(spelled(&String::from_utf8_lossy(name)))
+    std::str::from_utf8(name).ok().map(spelled)
 }
 
 /// The engine wants a path as Windows has it, into its room of [`ROOM`] words.
@@ -591,7 +594,7 @@ unsafe fn wide(text: *const u16) -> String {
     }
     // SAFETY: the caller provides a terminated path. Stop at Normal's scan limit.
     let Some(len) = (0..PATH_CAP).find(|&i| unsafe { *text.add(i) } == 0) else { return String::new() };
-    unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, len)) }
+    unsafe { String::from_utf16(std::slice::from_raw_parts(text, len)) }.unwrap_or_default()
 }
 
 extern "C" fn about(name: *const u16, out: *mut std::ffi::c_void) -> i32 {

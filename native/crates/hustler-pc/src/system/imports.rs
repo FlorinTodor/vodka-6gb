@@ -79,6 +79,7 @@ mod tests {
             .into_iter()
             .chain(super::super::absent::places(&info).unwrap())
             .chain(super::super::runtime::places(&info).unwrap())
+            .chain(super::super::files::api::places(&info))
             .map(|(slot, _)| slot)
             .collect();
         let all = slots.len();
@@ -113,6 +114,7 @@ mod tests {
         let mut filled: Vec<u32> = places(&info, &super::super::ours(0)).unwrap().into_iter().map(|(slot, _)| slot).collect();
         filled.extend(super::super::absent::places(&info).unwrap().into_iter().map(|(slot, _)| slot));
         filled.extend(super::super::runtime::places(&info).unwrap().into_iter().map(|(slot, _)| slot));
+        filled.extend(super::super::files::api::places(&info).into_iter().map(|(slot, _)| slot));
         filled.extend(OTHERS.iter().flat_map(|library| of_library(&info, library)).map(|(slot, _)| slot));
         let nowhere: Vec<String> = (info.imports.iter())
             .flat_map(|module| module.entries.iter().map(move |entry| (&module.dll, entry)))

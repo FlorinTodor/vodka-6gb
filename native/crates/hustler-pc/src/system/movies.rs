@@ -26,7 +26,8 @@ impl ImportResolver for Asked<'_> {
     fn resolve(&self, library: &str, symbol: &ImportSymbol) -> Resolution {
         let name = symbol.to_string();
         let ours = self.0.iter().find(|ours| ours.0.eq_ignore_ascii_case(library) && ours.1 == name);
-        let found = ours.map(|ours| (ours.2, Provenance::Hle)).or_else(|| Some((of_windows(library, symbol)?, Provenance::Host)));
+        let local = ours.map(|ours| ours.2).or_else(|| super::files::api::imported(library, &name));
+        let found = local.map(|at| (at, Provenance::Hle)).or_else(|| Some((of_windows(library, symbol)?, Provenance::Host)));
         found.map_or(Resolution::Missing, |(address, provenance)| Resolution::Found { address, provenance })
     }
 }
@@ -53,6 +54,13 @@ pub(super) fn places(info: &ImageInfo, folder: &Path, copies: &Path, ours: &[Our
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movie_imports_resolve_create_file_locally() {
+        let symbol = ImportSymbol::Name { hint: 0, name: "CreateFile2".into() };
+        let result = Asked(&[]).resolve("api-ms-win-core-file-l1-2-0.dll", &symbol);
+        assert!(matches!(result, Resolution::Found { provenance: Provenance::Hle, .. }));
+    }
 
     /// (Mapped only: none of its code runs.)
     #[test]

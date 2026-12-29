@@ -84,6 +84,7 @@ def source_revision():
                      "crates/larp-hle/src/modules/xgameui.rs",
                      "crates/larp-hle/src/modules/media/resolver.rs",
                      "crates/larp-hle/src/modules/files/mount.rs",
+                     "crates/larp-hle/src/modules/files/calls.rs",
                      "crates/larp-hle/src/modules/xgame/objects.rs", "crates/larp-hle/src/modules/xsystem/objects.rs",
                      "crates/larp-hle/src/modules/xnetworking.rs",
                      "crates/larp-hle/src/modules/xuser.rs",

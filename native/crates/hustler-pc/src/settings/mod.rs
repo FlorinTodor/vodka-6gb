@@ -3,6 +3,7 @@
 // VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-29. Keep skuza-oss's draw and density choices (225e47f8) as launch defaults.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -81,7 +82,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -640,6 +641,7 @@ pub fn load(path: PathBuf) {
         hdr_defaults(&mut opts, keys.hdr());
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
+        scaled_defaults(&mut opts, WORLD, keys.world());
         scaled_defaults(&mut opts, WARP, keys.warp());
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
         neural_defaults(&mut opts, keys.neural());
@@ -1689,6 +1691,68 @@ mod tests {
             assert_eq!(opt(&mut opts(&reset), def.key).value(), None, "{}", def.key);
         }
         assert_eq!(count, 19);
+    }
+
+    #[test]
+    fn draw_and_density_preserve_zero_and_recover_the_profile_after_reset() {
+        let mut all = opts("");
+        let mut count = 0;
+        for (index, (key, unit)) in WORLD.into_iter().enumerate() {
+            let def = setting(key);
+            for (pick, choice) in def.choices.iter().enumerate() {
+                let mut defaults = [UNSET; WORLD.len()];
+                defaults[index] = (choice.value * f64::from(unit)).round() as u8;
+                scaled_defaults(&mut all, WORLD, defaults);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick), "{key}");
+                assert_eq!(o.usual(), choice.text);
+                assert_eq!(o.value(), Some(choice.value));
+                let saved = (pick + 1) % def.choices.len();
+                o.pick = Some(saved);
+                o.env = Some(1.0);
+                assert_eq!(o.value(), Some(1.0));
+                o.env = None;
+                assert_eq!(o.value(), Some(def.choices[saved].value));
+                o.pick = None;
+                assert_eq!(o.value(), Some(choice.value));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 33);
+        for byte in [55, 151, 254, UNSET] {
+            scaled_defaults(&mut all, WORLD, [byte; WORLD.len()]);
+            assert!(WORLD.iter().all(|&(key, _)| opt(&mut all, key).profile.is_none()));
+        }
+    }
+
+    #[test]
+    fn draw_and_density_defaults_reach_the_settings_block_and_startup_report() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let mut s = State {
+            last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None,
+            opts: opts("traffic_density = 50%\n"), output: None, changed: Vec::new(),
+        };
+        scaled_defaults(&mut s.opts, WORLD, [50, 0, 150]);
+        let mut report = crate::session::Settings::default();
+        desktop_report(&mut report, &s.opts);
+        assert_eq!(report.desktop, ["draw_scale=50%", "crowd_density=0%"]);
+        assert_eq!(opt(&mut s.opts, "traffic_density").value(), Some(0.5));
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let block = Block(bytes.as_mut_ptr());
+        let lod = setting("lod_scale").target;
+        // SAFETY: a private settings block and synthetic display rate.
+        unsafe {
+            block.takes(lod, 1.0);
+            apply_for_display(&mut s, block, &hdr_refresh::Refresh::new(), false, Some(120));
+            assert_eq!(block.has(lod), Some(0.5));
+            let saved = setting("draw_scale").choice_index("125%").unwrap();
+            for (choice, expected) in [(Some(saved), 1.25), (None, 0.5)] {
+                opt(&mut s.opts, "draw_scale").pick = choice;
+                s.changed.push("draw_scale");
+                change_for_display(&mut s, block, false, Some(120));
+                assert_eq!(block.has(lod), Some(expected));
+            }
+        }
     }
 
     #[test]

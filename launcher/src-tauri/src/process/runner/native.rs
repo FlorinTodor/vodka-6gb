@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Pass skuza-oss's draw and density choices (225e47f8) to separate Play.
 // VODKA Continued, 2026-12-29. Pass the controller camera choice without sharing a bindings file.
 // VODKA Continued, 2026-12-28. Recognize missing AMD and Intel runtimes without forwarding stderr.
 // VODKA Continued, 2026-12-28. Forward S3RAPH-1M's optional stereo controls on separate play.
@@ -31,7 +32,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -295,6 +296,7 @@ fn profile_defaults(data: &Path) -> Defaults {
         hdr: HDR.map(integer),
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
+        world: WORLD.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
         rain_fix: choice("rain_fix", false, 1.0).map(|n| n != 0),
         raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
@@ -1012,6 +1014,41 @@ mod tests {
             assert_eq!(profile_defaults(dir).warp, expected, "{ini}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
         }
+    }
+
+    #[test]
+    fn separate_play_carries_draw_and_density_from_the_active_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let empty = profile_defaults(dir);
+        let text = "[picture]\ndraw_scale = 125%\ncrowd_density = 0%\ntraffic_density = 85%\n";
+        std::fs::write(&path, text).unwrap();
+        assert_ne!(profile_defaults(dir), empty);
+        assert_eq!(profile_defaults(dir).world, [125, 0, 85]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let mut count = 0;
+        for (index, (key, unit)) in WORLD.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            for choice in def.choices {
+                let ini = format!("[picture]\n{key} = {}\n", choice.text);
+                std::fs::write(&path, &ini).unwrap();
+                let mut expected = [UNSET; WORLD.len()];
+                expected[index] = (choice.value * f64::from(unit)).round() as u8;
+                assert_eq!(profile_defaults(dir).world, expected, "{ini}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+                count += 1;
+            }
+            for invalid in ["invalid", "default", "55%", "155%"] {
+                std::fs::write(&path, format!("{key} = {invalid}\n")).unwrap();
+                assert_eq!(profile_defaults(dir).world, empty.world);
+            }
+        }
+        assert_eq!(count, 33);
+        std::fs::write(&path, "draw_scale = 20%\ncrowd_density = 0%\ncrowd_density = default\ntraffic_density = 1.5\n").unwrap();
+        assert_eq!(profile_defaults(dir).world, [20, UNSET, 150]);
     }
 
     #[test]

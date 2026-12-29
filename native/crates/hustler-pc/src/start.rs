@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Adapt skuzadev's cinematic bars option (a5c12d3a), found by DriveLab.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
@@ -17,6 +18,7 @@
 //! The order counts. What aims the engine's instructions elsewhere comes before what copies some of them; the settings before whom they concern;
 //! the card before the renderer; and last the system, which fills in what the program asks others for.
 pub(crate) mod desktop;
+mod letterbox;
 
 use std::path::PathBuf;
 
@@ -248,6 +250,7 @@ fn set_up() -> Result<Option<usize>, String> {
     let host = hustler_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, toggle_menu: panels::toggle };
     // SAFETY: the program of this build, by the hash of the file it was made from; nothing of it has run, and this is its first thread.
     unsafe {
+        letterbox::install(&is, base, image.info().size_of_image as usize)?;
         engine::threads::recording_threads(base);
         render::card()?;
         scale::install(base)?;

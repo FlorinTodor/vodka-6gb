@@ -208,6 +208,8 @@ pub(super) fn game_options(child: &mut Command, launch: &config::LaunchOptions) 
         vsync: launch.vsync,
         mip_bias: launch.mip_bias,
         resizable_bar: launch.resizable_bar,
+        async_compute: launch.async_compute,
+        no_letterbox: launch.no_letterbox,
     }
     .apply(child);
 }
@@ -559,12 +561,6 @@ fn build_for_adapter(
     child.env("LARP_LAZY_PIPELINES", if launch.lazy_pipelines { "1" } else { "0" });
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
-    }
-    if launch.no_letterbox {
-        child.env("LARP_NO_LETTERBOX", "1");
-    }
-    if !launch.async_compute {
-        child.env("LARP_ASYNC_COMPUTE", "0");
     }
     if kind == Kind::Play && launch.steadier_sound {
         audio_defaults(&mut child, |key| {

@@ -80,6 +80,8 @@ pub(crate) struct GameOptions {
     pub vsync: bool,
     pub mip_bias: Option<f32>,
     pub resizable_bar: bool,
+    pub async_compute: bool,
+    pub no_letterbox: bool,
 }
 
 impl Default for GameOptions {
@@ -93,6 +95,8 @@ impl Default for GameOptions {
             vsync: false,
             mip_bias: None,
             resizable_bar: true,
+            async_compute: true,
+            no_letterbox: false,
         }
     }
 }
@@ -100,7 +104,7 @@ impl Default for GameOptions {
 impl GameOptions {
     pub(crate) fn apply(&self, child: &mut Command) {
         for key in ["LARP_OWNED", "LARP_XSTORE_LOCAL_DURABLE_IDS", "LARP_SUBRENDER_WORKERS", "LARP_GAME_LANGUAGE", "LARP_NO_TEARING",
-            "LARP_VSYNC", "LARP_MIP_BIAS", "LARP_RESIZABLE_BAR"] {
+            "LARP_VSYNC", "LARP_MIP_BIAS", "LARP_RESIZABLE_BAR", "LARP_ASYNC_COMPUTE", "LARP_NO_LETTERBOX"] {
             child.env_remove(key);
         }
         let owned = [(self.ultimate_edition, ULTIMATE), (self.vice_city_pack, VICE_CITY)]
@@ -127,6 +131,12 @@ impl GameOptions {
         }
         if !self.resizable_bar {
             child.env("LARP_RESIZABLE_BAR", "off");
+        }
+        if !self.async_compute {
+            child.env("LARP_ASYNC_COMPUTE", "0");
+        }
+        if self.no_letterbox {
+            child.env("LARP_NO_LETTERBOX", "1");
         }
     }
 }

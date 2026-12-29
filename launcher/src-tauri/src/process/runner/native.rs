@@ -1327,6 +1327,8 @@ mod tests {
             saved.launch.vsync = active;
             saved.launch.mip_bias = active.then_some(-0.5);
             saved.launch.resizable_bar = !active;
+            saved.launch.no_letterbox = active;
+            saved.launch.async_compute = !active;
             saved.theme.preset = "paper".into();
             saved.theme.colors.insert("accent".into(), "#abcdef".into());
             saved.launch.lazy_pipelines = !active;
@@ -1342,6 +1344,7 @@ mod tests {
                 ("LARP_GAME_LANGUAGE", "es-MX"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "6"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
                 ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+                ("LARP_NO_LETTERBOX", "1"), ("LARP_ASYNC_COMPUTE", "0"),
             ] {
                 let actual = cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v);
                 assert_eq!(actual, Some(active.then(|| std::ffi::OsStr::new(value))), "{key}");

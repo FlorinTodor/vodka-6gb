@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-29. Adapt skuza-oss's async compute setting (fb9c548d, 6d08b4de).
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/fb9c548d3625c119561780e0c21ef8f8f5184d88
+// https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/6d08b4deb60ee48fc2fb248d65d1a0fea0d3e803
 // VODKA Continued, 2026-12-27. Native rendering and settings integration for PR #340. See native/NOTICE.md for credits.
 // VODKA Continued, 2026-12-26. Register waits with the fence lookup and guard late memory polling.
 // VODKA Continued, 2026-12-26. Reuse an outstanding fence notification across late-word timeouts.
@@ -217,8 +220,19 @@ pub(crate) struct Counts {
     waited: AtomicU64,
 }
 
+// Queue and list types must agree for the life of a Submission. Off still keeps
+// four separate dispatch queues and their own fences in Native.
+fn command_types(setting: Option<&str>) -> [D3D12_COMMAND_LIST_TYPE; 2] {
+    let dispatch = match setting.map(str::trim) {
+        Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => D3D12_COMMAND_LIST_TYPE_DIRECT,
+        _ => D3D12_COMMAND_LIST_TYPE_COMPUTE,
+    };
+    [D3D12_COMMAND_LIST_TYPE_DIRECT, dispatch]
+}
+
 /// See the module.
 pub(crate) struct Submission {
+    command_types: [D3D12_COMMAND_LIST_TYPE; 2],
     device: ID3D12Device1,
     /// Who puts memory behind addresses our lists use: the queues wait for it.
     mapper: Arc<Mapper>,
@@ -262,12 +276,14 @@ impl Submission {
             let done = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(err("a fence for our lists"))?;
             Ok(Card { queue, kind, done, going: Mutex::default(), landing: Mutex::default() })
         };
+        let command_types = command_types(std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref());
         let compute = || {
-            let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COMPUTE, ..Default::default() };
+            let desc = D3D12_COMMAND_QUEUE_DESC { Type: command_types[1], ..Default::default() };
             // SAFETY: a plain creation.
             card(unsafe { device.CreateCommandQueue(&desc) }.map_err(err("a queue for dispatches"))?, 1)
         };
         Ok(Submission {
+            command_types,
             cards: [card(graphics, 0)?, compute()?, compute()?, compute()?, compute()?],
             device: device.cast().map_err(err("a device that waits for several fences"))?,
             mapper,
@@ -606,7 +622,7 @@ impl Lists for Submission {
             (p.begun, p.since) = (true, Instant::now());
             return Ok(Open { list: p.list.clone(), number, name: 0, beside: compute, marks: Vec::new(), crumbs: Vec::new(), scene: None, upscaler: None, sharpen: None });
         }
-        let kind_of = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COMPUTE][kind];
+        let kind_of = self.command_types[kind];
         // SAFETY: plain creations.
         let (allocator, list) = unsafe {
             let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(kind_of).map_err(err("memory for a list"))?;

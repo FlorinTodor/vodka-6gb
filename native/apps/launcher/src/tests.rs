@@ -1051,6 +1051,7 @@ fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
         ("LARP_GAME_LANGUAGE", "fr-FR"), ("LARP_NO_TEARING", "1"),
         ("LARP_SUBRENDER_WORKERS", "8"), ("LARP_OWNED", "9PLVSSH8849X"),
         ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+        ("LARP_NO_LETTERBOX", "1"), ("LARP_ASYNC_COMPUTE", "0"),
         ("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
     ];
     if env::var_os(CHILD).is_none() {
@@ -1082,6 +1083,7 @@ fn game_options_follow_the_active_profile_only_during_play() {
         "ultimateEdition": true, "viceCityPack": true, "allowTearing": false,
         "subrenderWorkers": 7, "gameLanguage": "pt-BR",
         "vsync": true, "mipBias": -0.5, "resizableBar": false,
+        "noLetterbox": true, "asyncCompute": false,
     });
     for enabled in [true, false] {
         let selected = if enabled { active.clone() } else { serde_json::json!({}) };
@@ -1097,6 +1099,7 @@ fn game_options_follow_the_active_profile_only_during_play() {
                 ("LARP_GAME_LANGUAGE", "pt-BR"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "7"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
                 ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+                ("LARP_NO_LETTERBOX", "1"), ("LARP_ASYNC_COMPUTE", "0"),
                 ("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
             ] {
                 let actual = cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);

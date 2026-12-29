@@ -6,6 +6,11 @@ The native implementation comes from [Hustler by CoinTosser and contributors](ht
 
 Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. Retain each file's own terms, including the GPL-3.0 notices where present. Use the common GPL version 3 terms for the combined work. This software comes without warranty. The title and separately obtained Microsoft and NVIDIA files have their own terms. They are excluded from this source and package.
 
+## VODKA Continued changes on 2026-12-29
+
+* Native uses [skuza-oss’s async compute switch](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/fb9c548d3625c119561780e0c21ef8f8f5184d88) with [Normal’s default](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/6d08b4deb60ee48fc2fb248d65d1a0fea0d3e803). Native keeps separate dispatch queues and fences.
+* The cinematic bar option adapts [skuzadev’s guarded change](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/a5c12d3ab287b388d100e38276e28a1835031144) from Normal. [DriveLab](https://codefloe.com/eswrg1243124srg/DriveLab) identified the height calculation (`src/helpers/test_letterbox_code.py`, MIT).
+
 ## VODKA Continued changes on 2026-12-28
 
 * Native shares the raw reflection shader rules from Beer by Foxhound via larp-more-better v0.8.1 (GPL-3.0-or-later) and [tomk134’s port](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/3417f47782d37fdeb4f9b4f8cdd8d323ea3f3957). Each optional compute state retains [Ibn-batutta’s independent first bind](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/dbd42c796790d4d1c75c2835838881cce6b6c8bf).

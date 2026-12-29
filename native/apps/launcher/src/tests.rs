@@ -1349,6 +1349,7 @@ fn thread_overrides_reach_play_and_restarts_but_not_validation() {
             .env(CHILD, "1")
             .env("LARP_DENORMALS", "keep")
             .env("LARP_TITLE_PRIORITY_MAX", "off")
+            .env("LARP_PRIORITY_BOOST", "title")
             .output()
             .unwrap();
         let log = String::from_utf8_lossy(&output.stdout);
@@ -1362,7 +1363,7 @@ fn thread_overrides_reach_play_and_restarts_but_not_validation() {
         let json = serde_json::json!({"launch":{"customEnv":custom}});
         fs::write(&profile, json.to_string()).unwrap();
     };
-    save("larp_denormals = flush; LARP_TITLE_PRIORITY_MAX = -1; LARP_TITLE_OTHER=1");
+    save("larp_denormals = flush; LARP_TITLE_PRIORITY_MAX = -1; larp_priority_boost=allow; LARP_TITLE_OTHER=1");
     let prepare = dir.session("prepare", &[]).unwrap().runtime(&dir.0, false);
     for args in [
         &[][..],
@@ -1375,6 +1376,7 @@ fn thread_overrides_reach_play_and_restarts_but_not_validation() {
         for (name, inherited, saved) in [
             ("LARP_DENORMALS", "keep", "flush"),
             ("LARP_TITLE_PRIORITY_MAX", "off", "-1"),
+            ("LARP_PRIORITY_BOOST", "title", "allow"),
         ] {
             for cmd in [session.runtime(&dir.0, false), session.configured(&dir.0, false)] {
                 let expected = if args == config { saved } else { inherited };

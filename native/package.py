@@ -88,6 +88,7 @@ def source_revision():
                      "crates/larp-hle/src/modules/kernel/identity.rs",
                      "crates/larp-hle/src/modules/lifecycle/exit.rs",
                      "crates/larp-hle/src/modules/net/loopback.rs",
+                     "crates/larp-hle/src/modules/placement/boost.rs",
                      "crates/larp-hle/src/modules/xgame/objects.rs", "crates/larp-hle/src/modules/xsystem/objects.rs",
                      "crates/larp-hle/src/modules/xnetworking.rs",
                      "crates/larp-hle/src/modules/xuser.rs",

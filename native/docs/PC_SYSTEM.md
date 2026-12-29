@@ -572,6 +572,12 @@ Time Critical (15) or above pass through unchanged.
 Native normally treats subnormal inputs and results as zero on game threads. Set `LARP_DENORMALS=keep`
 to leave each thread's existing floating-point mode alone. Both settings take effect on the next launch.
 
+Windows normally gives a thread a temporary priority boost when it wakes. Native keeps those boosts by
+default, even when the game requests that they be disabled. `LARP_PRIORITY_BOOST=title` applies the game's
+requests to the main game thread and its workers, including workers created later. Other threads keep their
+own policy. `allow` or `0` passes the game's request through to Windows for the whole process. `off` keeps
+the default.
+
 The process asks for waits as short as a millisecond, for its own pixels, for full speed behind other windows, and that the screen stays on.
 
 ## The network

@@ -16,14 +16,27 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 
 use super::imports::Ours;
 
+#[path = "../../../../../crates/larp-hle/src/modules/placement/boost.rs"]
+mod boost;
+
 pub(super) fn imports() -> Vec<Ours> {
     const THREADS: &str = "api-ms-win-core-processthreads-l1-1-0.dll";
     vec![
         (THREADS, "CreateThread", create as *const () as usize),
         (THREADS, "SetThreadPriority", priority as *const () as usize),
-        ("api-ms-win-core-processthreads-l1-1-2.dll", "SetProcessPriorityBoost", boost as *const () as usize),
+        ("api-ms-win-core-processthreads-l1-1-2.dll", "SetProcessPriorityBoost", process_boost as *const () as usize),
         ("api-ms-win-core-processtopology-l1-1-0.dll", "SetThreadGroupAffinity", place as *const () as usize),
     ]
+}
+
+pub(super) fn entry(name: &str) -> Option<(&'static str, usize)> {
+    let address = match name {
+        "CreateThread" => create as *const (),
+        "SetThreadPriority" => priority as *const (),
+        "SetProcessPriorityBoost" => process_boost as *const (),
+        _ => return None,
+    };
+    Some(("api-ms-win-core-processthreads-", address as usize))
 }
 
 /// What the process asks of Windows for as long as the game runs. On its first thread, before there is a window.
@@ -42,6 +55,10 @@ pub(super) fn process() {
         timeBeginPeriod(1);
         // The screen stays on. (Somebody with a gamepad touches neither keys nor mouse.)
         SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    }
+    if boost::title_only() {
+        // SAFETY: the main game thread registers itself before game code starts.
+        boost::track_title_thread(unsafe { GetCurrentThread() });
     }
     near_nothing_is_nothing();
 }
@@ -75,7 +92,9 @@ unsafe extern "system" fn begins(at: *mut c_void) -> u32 {
     let Begins { routine, own } = *unsafe { Box::from_raw(at.cast::<Begins>()) };
     near_nothing_is_nothing();
     // SAFETY: the engine's routine, with what it wants to have there.
-    routine.map_or(0, |routine| unsafe { routine(own) })
+    let result = routine.map_or(0, |routine| unsafe { routine(own) });
+    boost::finished();
+    result
 }
 
 unsafe extern "system" fn create(
@@ -87,11 +106,18 @@ unsafe extern "system" fn create(
     number: *mut u32,
 ) -> HANDLE {
     let at = Box::into_raw(Box::new(Begins { routine, own }));
-    // SAFETY: as the engine asked, with ours in front.
+    let track = boost::title_only();
+    let start_flags = if track { flags | CREATE_SUSPENDED } else { flags };
+    // SAFETY: register a newly created thread before the game can run or close its handle.
     unsafe {
-        let thread = CreateThread(security, stack, Some(begins), at.cast(), flags, number);
+        let thread = CreateThread(security, stack, Some(begins), at.cast(), start_flags, number);
         if thread.is_null() {
             drop(Box::from_raw(at));
+        } else if track {
+            boost::track_title_thread(thread);
+            if flags & CREATE_SUSPENDED == 0 {
+                ResumeThread(thread);
+            }
         }
         thread
     }
@@ -131,9 +157,11 @@ extern "system" fn priority(thread: HANDLE, wish: i32) -> i32 {
     unsafe { SetThreadPriority(thread, at_most(wish, limit)) }
 }
 
-/// (Windows lifts a thread that was just woken a little. The console's games do without.)
-extern "system" fn boost(_process: HANDLE, _off: i32) -> i32 {
-    1
+extern "system" fn process_boost(process: HANDLE, off: i32) -> i32 {
+    boost::request(off, || {
+        // SAFETY: forward the original handle and flag when the game controls process policy.
+        unsafe { SetProcessPriorityBoost(process, off) }
+    })
 }
 
 /// The thread stays where Windows puts it.
@@ -205,6 +233,50 @@ mod tests {
             all.map(|wish| at_most(wish, cap)),
             [-15, -2, -1, -1, -1, -1, -1, 15, 16]
         );
+    }
+
+    #[test]
+    fn title_tracking_precedes_the_game_routine_and_preserves_suspension() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        const CHILD: &str = "VODKA_TEST_WAKE_THREADS";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "system::threads::tests::title_tracking_precedes_the_game_routine_and_preserves_suspension"])
+                .env(CHILD, "1")
+                .env("LARP_PRIORITY_BOOST", "title")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        unsafe extern "system" fn routine(_: *mut c_void) -> u32 {
+            boost::snapshot().1 as u32
+        }
+        // SAFETY: the child owns both worker handles. No request changes the host's boost policy.
+        unsafe {
+            boost::track_title_thread(GetCurrentThread());
+            for flags in [CREATE_SUSPENDED, 0] {
+                let worker = create(null(), 0, Some(routine), null_mut(), flags, null_mut());
+                assert!(!worker.is_null());
+                if flags == CREATE_SUSPENDED {
+                    assert_eq!(boost::snapshot(), (None, 2));
+                    assert_eq!(WaitForSingleObject(worker, 0), WAIT_TIMEOUT);
+                    assert_eq!(ResumeThread(worker), 1);
+                }
+                assert_eq!(WaitForSingleObject(worker, 5000), WAIT_OBJECT_0);
+                let mut seen = 0;
+                assert_ne!(GetExitCodeThread(worker, &mut seen), 0);
+                CloseHandle(worker);
+                assert_eq!(seen, 2);
+                assert_eq!(boost::snapshot(), (None, 1));
+            }
+        }
+        boost::finished();
+        assert_eq!(boost::snapshot(), (None, 0));
     }
 
     #[test]

@@ -211,7 +211,7 @@ fn entry(name: &str) -> Option<(&'static str, usize)> {
         "LoadLibraryExW" => load_ex_w as *const (),
         "GetProcAddress" => procedure as *const (),
         "FreeLibrary" => free as *const (),
-        _ => return super::ending::entry(name),
+        _ => return super::threads::entry(name).or_else(|| super::ending::entry(name)),
     };
     Some((LOADER, address as usize))
 }
@@ -231,6 +231,7 @@ pub(super) fn places(info: &ImageInfo) -> Result<Vec<(u32, usize)>, String> {
     let mut places = Vec::new();
     let mut fixed = super::ending::imports();
     fixed.extend(super::title::imports());
+    fixed.extend(super::threads::imports());
     let mut network = None;
     for library in &info.imports {
         let dll = library.dll.to_ascii_lowercase();
@@ -430,6 +431,26 @@ mod tests {
         assert!(named_override(c"Exit", crt).is_none());
         assert!(named_override(c"_register_thread_local_exe_atexit_callback", crt).is_none());
         assert!(imported("ucrtbase.dll", "_register_thread_local_exe_atexit_callback").is_none());
+    }
+
+    #[test]
+    fn named_thread_imports_follow_the_game_policy_without_duplicate_slots() {
+        let fixed = super::super::threads::imports();
+        for (dll, name, address) in fixed.into_iter().filter(|(_, name, _)| *name != "SetThreadGroupAffinity") {
+            let info = ImageInfo {
+                imports: vec![
+                    library(dll, 16, &[name, name]),
+                    library("KERNELBASE.DLL", 40, &[name]),
+                    library("OTHER.dll", 48, &[name]),
+                ],
+                ..ImageInfo::default()
+            };
+            assert_eq!(places(&info).unwrap(), [(24, address), (40, address)], "{name}");
+            let symbol = std::ffi::CString::new(name).unwrap();
+            assert_eq!(named_override(&symbol, |lib| lib == c"kernel32.dll"), Some(address));
+            assert_eq!(named_override(&symbol, |lib| lib == c"kernelbase.dll"), Some(address));
+            assert_eq!(named_override(&symbol, |_| false), None);
+        }
     }
 
     #[test]

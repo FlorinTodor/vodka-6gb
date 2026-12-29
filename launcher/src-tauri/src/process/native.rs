@@ -119,6 +119,8 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Clear a parent cap before copying explicit overrides from this profile.
+    child.env_remove("LARP_STREAM_BUDGET_MB");
     for (key, value) in normal.get_envs() {
         match value {
             Some(value) => child.env(key, value),
@@ -309,6 +311,30 @@ mod tests {
             let budget = args.find(|a| *a == "--card-budget").and_then(|_| args.next());
             assert_eq!(budget, (kind == Kind::Play).then_some(std::ffi::OsStr::new("6144")));
             assert!(child.get_envs().any(|(k,v)| k == "LARP_STREAM_BUDGET_MB" && v == Some(std::ffi::OsStr::new("4096"))));
+        }
+    }
+
+    #[test]
+    fn hosted_streaming_budget_uses_the_profile_instead_of_the_parent_environment() {
+        const KEY: &str = "LARP_STREAM_BUDGET_MB";
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        for kind in [Kind::Play, Kind::Shaders] {
+            for (custom, budget, expected) in [
+                ("", None, None),
+                ("", Some(512), Some("512")),
+                ("larp_stream_budget_mb=2048", None, Some("2048")),
+                ("larp_stream_budget_mb=2048", Some(4096), Some("4096")),
+            ] {
+                config.launch.stream_budget = budget;
+                config.launch.custom_env = custom.into();
+                let mut normal = Command::new("normal");
+                normal.envs(config::custom_env(custom).unwrap());
+                let child = command_for(Path::new(EXE), &normal, &config, temp.path(), kind, false);
+                let entry = child.get_envs().find(|(name, _)| name.eq_ignore_ascii_case(KEY));
+                // An absent entry would still inherit a cap from the desktop process.
+                assert_eq!(entry.map(|(_, v)| v), Some(expected.map(std::ffi::OsStr::new)));
+            }
         }
     }
 

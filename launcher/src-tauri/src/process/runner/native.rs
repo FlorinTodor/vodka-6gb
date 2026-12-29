@@ -111,7 +111,7 @@ fn play_command(
     let runner = crate::mods::runner(config);
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
-            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
+            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" | gpu_details::SWITCH => cmd.env(key, value),
             "LARP_SL_REFLEX_LIMIT" | "LARP_SL_REFLEX_SLEEP" | "LARP_SL_REFLEX_MARKERS_OPT"
             | "LARP_REFLEX_CPU_SLEEP" | "LARP_REFLEX_WITH_XEFG" | "LARP_ALLOW_TAA_OFF" => cmd.env(key, value),
             "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST"
@@ -168,7 +168,7 @@ fn play_command(
             cmd.arg(arg).arg(value.to_string());
         }
     }
-    if launch.gpu_crash_diagnostics {
+    if launch.gpu_crash_diagnostics && gpu_details::requested(&cmd).is_none() {
         cmd.args(["--dred", "full"]);
     }
     if !launch.skip_intro {
@@ -405,6 +405,24 @@ fn failure_output(mut stderr: impl Read) -> Vec<u8> {
     prefix
 }
 
+fn native_details_after_run(
+    base: &Path, launch: &config::LaunchOptions, requested: Option<&std::ffi::OsStr>,
+    stopped: bool, result: &Result<ExitStatus>,
+) {
+    if stopped {
+        return;
+    }
+    // Only the final supervised game's device failure reaches us as a DXGI exit.
+    // Setup, logging and supervision failures are neither GPU failures nor clean runs.
+    let Ok(exit) = result else { return };
+    let crash = match exit.code().map(|value| value as u32) {
+        Some(0) => None,
+        Some(0x887A_0005 | 0x887A_0006 | 0x887A_0007) => Some("gpu"),
+        _ => return,
+    };
+    gpu_details::after_run(base, launch, requested, crash);
+}
+
 impl Runner {
     pub fn native_menu_key(&self) -> Option<String> {
         let active = self.active.lock().unwrap();
@@ -444,7 +462,15 @@ impl Runner {
         &self, poll: impl FnOnce() -> std::io::Result<Option<ExitStatus>>,
     ) -> (Result<Option<ExitStatus>>, bool) {
         let active = self.active.lock().unwrap();
-        (poll().map_err(anyhow::Error::from), active.cancelled)
+        let result = poll().map_err(anyhow::Error::from);
+        // The waiting game signals this same launch event if the first-run prompt was closed.
+        let closed = matches!(&result, Ok(Some(exit)) if exit.success())
+            && active.native_stop.as_ref().is_some_and(|event| {
+                use windows::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+                // SAFETY: the active operation owns the event under this lock.
+                unsafe { WaitForSingleObject(HANDLE(event.as_raw_handle()), 0) == WAIT_OBJECT_0 }
+            });
+        (result, active.cancelled || closed)
     }
 
     fn launch_native(
@@ -485,6 +511,10 @@ impl Runner {
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
+        let requested = gpu_details::requested(&cmd);
+        if gpu_details::apply(&mut cmd, Kind::Play, &saved.launch, base, requested.as_deref()) {
+            self.history.lock().unwrap().adjusted(attempt, "LARP_D3D12_DRED=hw (after a graphics failure)");
+        }
         desktop_packages(&mut cmd, &saved.launch, &hardware.arch);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
@@ -558,6 +588,7 @@ impl Runner {
             }
             drop(installation);
             let outcome = native_outcome(&mut status, stopped, &result);
+            native_details_after_run(&base, &saved.launch, requested.as_deref(), stopped, &result);
             let message = if status.failed && result.is_ok() {
                 play_failure(&errors.join().unwrap_or_default(), pid, since, crate::native_log_folder().as_deref())
             } else {
@@ -666,6 +697,27 @@ mod tests {
         let outcome = native_outcome(&mut status, stopped, &poll.map(Option::unwrap));
         assert!(matches!(outcome, crate::diagnostics::Outcome::Failed(_)));
         assert!(!status.cancelled && status.failed);
+    }
+
+    #[test]
+    fn separate_gpu_diagnostics_ignore_a_closed_preparation_window() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (_, event) = stop_event().unwrap();
+        signal(&event).unwrap();
+        runner.active.lock().unwrap().native_stop = Some(event);
+        let launch = config::LaunchOptions::default();
+        assert!(gpu_details::after_run(dir.path(), &launch, None, Some("gpu")));
+        let (poll, stopped) = runner.native_poll(|| Ok(Some(ExitStatus::from_raw(0))));
+        assert!(stopped);
+        native_details_after_run(dir.path(), &launch, None, stopped, &poll.map(Option::unwrap));
+        for _ in 0..3 {
+            assert!(gpu_details::apply(&mut Command::new("helper"), Kind::Play, &launch, dir.path(), None));
+            gpu_details::after_run(dir.path(), &launch, None, None);
+        }
+        assert!(!runner.native_poll(|| Ok(Some(ExitStatus::from_raw(23)))).1);
     }
 
     #[test]
@@ -1739,6 +1791,47 @@ mod tests {
     }
 
     #[test]
+    fn separate_gpu_diagnostics_count_only_completed_runs_and_respect_overrides() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut saved = Config::default();
+        saved.paths.game_dir = base.join("game");
+        saved.paths.data_dir = base.join("data");
+        let finished = |code| Ok(ExitStatus::from_raw(code));
+        let light = || {
+            let mut cmd = Command::new("helper");
+            gpu_details::apply(&mut cmd, Kind::Play, &saved.launch, base, None)
+        };
+        assert!(!light());
+        for unrelated in [1, 23, 0xC000_0005, 0x887A_0004, 0x887A_0008] {
+            native_details_after_run(base, &saved.launch, None, false, &finished(unrelated));
+            assert!(!light());
+        }
+        for code in [0x887A_0005, 0x887A_0006, 0x887A_0007] {
+            native_details_after_run(base, &saved.launch, None, true, &finished(code));
+            assert!(!light());
+            native_details_after_run(base, &saved.launch, None, false, &finished(code));
+            assert!(light());
+            native_details_after_run(base, &saved.launch, None, true, &finished(0));
+            native_details_after_run(base, &saved.launch, None, false, &Err(anyhow::anyhow!("wait")));
+            native_details_after_run(base, &saved.launch, None, false, &finished(1));
+            for _ in 0..3 {
+                assert!(light());
+                native_details_after_run(base, &saved.launch, None, false, &finished(0));
+            }
+            assert!(!light());
+        }
+        saved.launch.gpu_crash_diagnostics = true;
+        for value in ["0", "off", "hw", "full"] {
+            saved.launch.custom_env = format!("larp_d3d12_dred={value}");
+            let cmd = play_command(Path::new("helper"), &saved, "id", base, None).unwrap();
+            assert_eq!(gpu_details::requested(&cmd).as_deref(), Some(std::ffi::OsStr::new(value)));
+            assert!(!cmd.get_args().any(|a| a == "--dred"));
+        }
+    }
+
+    #[test]
     fn desktop_play_freezes_only_supported_options() {
         let mut config = Config::default();
         let dir = tempfile::tempdir().unwrap();
@@ -1773,8 +1866,9 @@ mod tests {
         config.launch.stream_budget = Some(2048);
         config.launch.dstorage_cache_gb = Some(0);
         config.launch.gpu_crash_diagnostics = true;
+        let args = args(&config);
         assert_eq!(
-            &args(&config)[4..],
+            &args[4..12],
             [
                 "--resolution",
                 "1920x1080",
@@ -1783,11 +1877,14 @@ mod tests {
                 "--stream-budget",
                 "2048",
                 "--dstorage-cache-gb",
-                "0",
-                "--dred",
-                "full"
+                "0"
             ]
         );
+        if std::env::var_os(gpu_details::SWITCH).is_some() {
+            assert!(args[12..].is_empty());
+        } else {
+            assert_eq!(&args[12..], ["--dred", "full"]);
+        }
     }
 
     #[test]

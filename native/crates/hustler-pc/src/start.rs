@@ -221,12 +221,20 @@ fn set_up() -> Result<Option<usize>, String> {
     if desktop::stopped() {
         return Ok(None);
     }
-    // A Stop in the interactive collector must also cancel its waiting parent.
-    if !render::only_collects() && (render::before_all(&places)? == render::Then::Ends || desktop::stopped()) {
-        tracing::info!("the player closed the game before it was prepared");
-        return Ok(None);
-    }
     if !render::only_collects() {
+        // A Stop in the interactive collector must also cancel its waiting parent.
+        let result = render::before_all(&places)?;
+        if result == render::Then::Ends || desktop::stopped() {
+            if result == render::Then::Ends {
+                desktop::cancel_preparation();
+            }
+            tracing::info!("the player closed the game before it was prepared");
+            return Ok(None);
+        }
+        if let render::Then::DeviceLost(code) = result {
+            tracing::error!("pipeline collection ended with a graphics failure ({code:#x})");
+            system::gone(code);
+        }
         render::check_drawn(&places, None)?;
         render::before_the_card(&places);
     }

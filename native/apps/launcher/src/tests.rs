@@ -626,7 +626,7 @@ fn crash_details_are_explicit_and_only_for_play() {
             .and_then(|(_, v)| v.map(OsStr::to_owned))
     };
     for action in ["plan", "play"] {
-        for (mode, value) in [("faults", "faults"), ("full", "1")] {
+        for (mode, value) in [("faults", "faults"), ("hw", "hw"), ("full", "1")] {
             let session = dir.session(action, &["--dred", mode]).unwrap();
             assert_eq!(
                 dred(&session.runtime(&dir.0, false)).as_deref(),
@@ -1197,6 +1197,52 @@ fn display_choice_reaches_play_and_restarts_but_not_validation() {
 }
 
 #[test]
+fn automatic_gpu_details_reach_desktop_play_and_restarts_only() {
+    const KEY: &str = "LARP_D3D12_DRED";
+    const CHILD: &str = "VODKA_TEST_DESKTOP_DRED";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::automatic_gpu_details_reach_desktop_play_and_restarts_only"])
+            .env(CHILD, "1").env(KEY, "hw").output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let dir = Folder::new("desktop-dred");
+    for args in [&["--hosted"][..], &["--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let selected = dir.session("play", args).unwrap();
+        for cmd in [selected.runtime(&dir.0, false), selected.configured(&dir.0, false)] {
+            assert_eq!(preset_request(&cmd, KEY), Some(OsStr::new("hw")));
+        }
+        for cmd in [selected.runtime(&dir.0, true), selected.tool("shadermaker.exe")] {
+            assert!(cmd.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(KEY) && v.is_none()));
+        }
+    }
+    assert!(dir.session("play", &[]).unwrap().dred.is_none());
+}
+
+#[test]
+fn explicit_gpu_record_overrides_the_manual_profile_on_play_and_restart() {
+    let dir = Folder::new("gpu-mode");
+    let path = dir.0.join("launcher-config.json");
+    let config = ["--launcher-config", path.to_str().unwrap()];
+    for (value, expected) in [("Hw", Some("hw")), ("OFF", None), ("0", None), ("faults", Some("faults"))] {
+        let saved = serde_json::json!({"launch": {
+            "gpuCrashDiagnostics": true, "customEnv": format!("larp_d3d12_dred={value}")
+        }});
+        fs::write(&path, saved.to_string()).unwrap();
+        let selected = dir.session("play", &config).unwrap();
+        assert_eq!(selected.dred, expected);
+        for cmd in [selected.runtime(&dir.0, false), selected.configured(&dir.0, false)] {
+            assert_eq!(preset_request(&cmd, "LARP_D3D12_DRED"), expected.map(OsStr::new));
+        }
+        assert!(preset_request(&selected.runtime(&dir.0, true), "LARP_D3D12_DRED").is_none());
+        let flags = [&config[..], &["--dred", "full"]].concat();
+        assert_eq!(dir.session("play", &flags).unwrap().dred, Some("1"));
+    }
+}
+
+#[test]
 fn active_desktop_profile_is_opt_in_and_explicit_values_win() {
     let dir = Folder::new("profile with spaces");
     let path = dir.0.join("launcher-config.json");
@@ -1338,6 +1384,7 @@ fn restart_child() {
     eprintln!("test game {action}");
     match action.as_str() {
         "unwritten" => std::process::exit(restart::EXIT as i32),
+        "gpu" => std::process::exit(0x887A_0005_u32 as i32),
         "fail" => std::process::exit(23),
         "ok" => (),
         _ => {
@@ -1376,6 +1423,7 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
         (&["unwritten"], false),
         (&["", "ok"], true),
         (&["first", "fail"], false),
+        (&["first", "gpu"], false),
         (&["first", r#"-mode "two words" 雪"#, "ok"], true),
         (&["first", "second", "fail"], false),
     ] {
@@ -1401,6 +1449,10 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
         assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
         let contents = fs::read_to_string(folder.0.join(name)).unwrap();
         assert_eq!(contents.matches("test game ").count(), actions.len());
+        assert_eq!(
+            result.as_ref().err().and_then(|e| gpu_exit(e.as_ref())),
+            (actions.last() == Some(&"gpu")).then_some(0x887A_0005_u32 as i32)
+        );
         if actions.last() == Some(&"fail") {
             assert!(
                 result
@@ -1784,7 +1836,7 @@ fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
     for (args, expected) in [
         (
             &["--hosted"][..],
-            Some(card_record(true, env::var("LARP_D3D12_DRED").ok().as_deref())),
+            card_record(true, env::var("LARP_D3D12_DRED").ok().as_deref()),
         ),
         (&["--hosted", "--dred", "faults"], Some("faults")),
         (&["--hosted", "--dred", "off"], None),
@@ -1827,12 +1879,16 @@ fn hosted_play_tracks_the_installation_and_keeps_diagnostics_explicit() {
 #[test]
 fn the_full_record_of_the_card_is_kept_only_when_the_launcher_asks() {
     for (hosted, asked, kept) in [
-        (true, Some("hw"), "hw"),
-        (true, Some("1"), "1"),
-        (true, Some("0"), "faults"),
-        (true, Some(" "), "faults"),
-        (true, None, "faults"),
-        (false, Some("1"), "faults"),
+        (true, Some("hw"), Some("hw")),
+        (true, Some("1"), Some("1")),
+        (true, Some("0"), None),
+        (true, Some(" "), None),
+        (true, Some("OFF"), None),
+        (true, None, Some("faults")),
+        (false, None, None),
+        (false, Some(" HW "), Some("hw")),
+        (false, Some("faults"), Some("faults")),
+        (false, Some("1"), Some("1")),
     ] {
         assert_eq!(card_record(hosted, asked), kept, "{hosted} {asked:?}");
     }

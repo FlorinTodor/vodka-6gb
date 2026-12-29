@@ -50,7 +50,7 @@ fn command_for_adapter(normal: &Command, config: &Config, root: &Path, kind: Kin
         {
             child.arg(format!("--controller-only={style}")).env("VODKA_NATIVE_CONTROLLER_CENTER", center);
         }
-        if config.launch.gpu_crash_diagnostics {
+        if config.launch.gpu_crash_diagnostics && gpu_details::requested(&child).is_none() {
             child.args(["--dred", "full"]);
         }
     }
@@ -299,6 +299,20 @@ mod tests {
     }
 
     #[test]
+    fn hosted_diagnostics_respect_an_explicit_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.gpu_crash_diagnostics = true;
+        for value in ["off", "0", "", "hw", "full"] {
+            let mut normal = Command::new("normal");
+            normal.env("Larp_D3D12_Dred", value);
+            let child = command_for_adapter(&normal, &config, temp.path(), Kind::Play, false).unwrap();
+            assert!(!child.get_args().any(|a| a == "--dred"));
+            assert_eq!(gpu_details::requested(&child).as_deref(), Some(std::ffi::OsStr::new(value)));
+        }
+    }
+
+    #[test]
     fn hosted_input_and_diagnostics_follow_play_only() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = config(temp.path());
@@ -308,6 +322,7 @@ mod tests {
         fs::write(&file, "Enabled=0\nPrompts=ps\nVehicleAutoCenter=never").unwrap();
         let mut normal = Command::new("normal");
         normal.env("Larp_Mnk_Bindings", &file);
+        normal.env_remove(gpu_details::SWITCH);
         for kind in [Kind::Play, Kind::Shaders] {
             let child = command_for_adapter(&normal, &config, temp.path(), kind, false).unwrap();
             assert_eq!(child.get_args().any(|a| a == "--controller-only=playstation"), kind == Kind::Play);

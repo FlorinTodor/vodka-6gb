@@ -274,12 +274,12 @@ fn watched() {
             let mut record: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             match D3D12GetDebugInterface(&mut record).map(|()| record) {
                 Ok(Some(r)) => {
-                    let full = crash::on();
-                    if full {
+                    let breadcrumbs = crash::breadcrumbs();
+                    if breadcrumbs {
                         r.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                     r.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                    tracing::info!("PC renderer: DRED requested for {}", if full { "page faults and breadcrumbs" } else { "page faults" });
+                    tracing::info!("PC renderer: DRED requested for {}", if breadcrumbs { "page faults and breadcrumbs" } else { "page faults" });
                 }
                 Ok(None) => tracing::warn!("PC renderer: DRED settings unavailable"),
                 Err(e) => tracing::warn!(error = %e, "PC renderer: there is no record of what the card does (LARP_D3D12_DRED)"),

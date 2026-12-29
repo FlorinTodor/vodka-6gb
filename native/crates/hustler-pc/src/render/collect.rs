@@ -57,6 +57,18 @@ pub enum Then {
     GoesOn,
     /// The player closed a window: that was it for now.
     Ends,
+    /// The interactive collector is itself a game run. Preserve its final device failure.
+    DeviceLost(u32),
+}
+
+fn collected(status: ExitStatus) -> Result<Then, String> {
+    if status.success() {
+        return Ok(Then::GoesOn);
+    }
+    match status.code().map(|code| code as u32) {
+        Some(code @ (0x887A_0005 | 0x887A_0006 | 0x887A_0007)) => Ok(Then::DeviceLost(code)),
+        _ => Err(format!("pipeline collection ended with {status}. Check the log and retry.")),
+    }
 }
 
 /// Whether the lists know all the engine creates.
@@ -84,11 +96,13 @@ pub fn before_all(places: &Places) -> Result<Then, String> {
     }
     let ended = collect(std::env::var_os(crate::system::restart::KEY).is_some(), std::env::args_os().skip(1));
     waiting::over();
-    match ended {
-        Err(why) => return Err(format!("pipeline collection failed: {why}")),
-        Ok(status) if !status.success() => return Err(format!("pipeline collection ended with {status}. Check the log and retry.")),
-        Ok(_) if !is_whole(&folder, &[]) => return Ok(Then::Ends),
-        Ok(_) => {}
+    let status = ended.map_err(|why| format!("pipeline collection failed: {why}"))?;
+    let result = collected(status)?;
+    if result != Then::GoesOn {
+        return Ok(result);
+    }
+    if !is_whole(&folder, &[]) {
+        return Ok(Then::Ends);
     }
     JUST.store(true, Relaxed);
     tracing::info!("PC renderer: the engine has said what it creates");
@@ -190,6 +204,37 @@ mod tests {
     fn wait_for_the_last_collector() {
         let status = collect(true, ["--exact".into(), "render::collect::tests::collector_requests_a_replacement".into()]).unwrap();
         assert_eq!(status.code(), Some(23));
+        assert!(collected(status).is_err());
+    }
+
+    #[test]
+    fn replace_with_a_lost_device() {
+        if only_collects() && let Ok(id) = std::env::var(crate::system::restart::KEY) {
+            crate::system::restart::send(&id, "--exact render::collect::tests::collector_loses_device").unwrap();
+            std::process::exit(crate::system::restart::EXIT as i32);
+        }
+    }
+
+    #[test]
+    fn collector_loses_device() {
+        if only_collects() && std::env::var_os(crate::system::restart::KEY).is_some() {
+            std::process::exit(0x887A_0005_u32 as i32);
+        }
+    }
+
+    #[test]
+    fn a_device_failure_reaches_the_launcher_after_collection_or_replacement() {
+        use std::os::windows::process::ExitStatusExt;
+        for name in ["collector_loses_device", "replace_with_a_lost_device"] {
+            let action = format!("render::collect::tests::{name}");
+            let status = collect(true, ["--exact".into(), action.into()]).unwrap();
+            assert_eq!(collected(status), Ok(Then::DeviceLost(0x887A_0005)));
+        }
+        for code in [0x887A_0005, 0x887A_0006, 0x887A_0007] {
+            assert_eq!(collected(ExitStatus::from_raw(code)), Ok(Then::DeviceLost(code)));
+        }
+        assert_eq!(collected(ExitStatus::from_raw(0)), Ok(Then::GoesOn));
+        assert!(collected(ExitStatus::from_raw(0xC000_0005)).is_err());
     }
 
     #[test]

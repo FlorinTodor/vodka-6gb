@@ -6,7 +6,10 @@
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    EVENT_MODIFY_STATE, INFINITE, OpenEventW, SYNCHRONIZATION_ACCESS_RIGHTS, SYNCHRONIZATION_SYNCHRONIZE,
+    SetEvent, WaitForSingleObject,
+};
 use windows::core::HSTRING;
 
 #[path = "../../../../shortcuts.rs"]
@@ -22,17 +25,36 @@ pub(crate) fn keys() -> Option<&'static shortcuts::Channel> {
 }
 
 fn open(id: &str) -> Option<OwnedHandle> {
+    open_with(id, SYNCHRONIZATION_SYNCHRONIZE)
+}
+
+fn open_with(id: &str, access: SYNCHRONIZATION_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let name = HSTRING::from(format!(r"Local\VodkaNativeStop-{id}"));
     // SAFETY: the name lives through OpenEventW. Ownership of the new handle passes to OwnedHandle.
-    match unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+    match unsafe { OpenEventW(access, false, &name) } {
         Ok(handle) => Some(unsafe { OwnedHandle::from_raw_handle(handle.0) }),
         Err(e) => {
             tracing::warn!("desktop Stop unavailable: {e}");
             None
         }
+    }
+}
+
+// Closing the first-run prompt is a cancellation even when the launcher never sent Stop.
+pub(super) fn cancel_preparation() {
+    if let Ok(id) = std::env::var("VODKA_NATIVE_DESKTOP_STOP") {
+        signal_close(&id);
+    }
+}
+
+fn signal_close(id: &str) {
+    let Some(handle) = open_with(id, EVENT_MODIFY_STATE) else { return };
+    // SAFETY: this launch's event stays open until the call returns.
+    if let Err(error) = unsafe { SetEvent(HANDLE(handle.as_raw_handle())) } {
+        tracing::warn!("cannot report cancelled preparation: {error}");
     }
 }
 
@@ -67,7 +89,7 @@ pub(super) fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    use windows::Win32::System::Threading::CreateEventW;
     use windows::core::GUID;
 
     #[test]
@@ -79,7 +101,8 @@ mod tests {
         let owner = unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &name).unwrap().0) };
         let collector = open(&id).unwrap();
         assert!(!wait(&collector, 0));
-        unsafe { SetEvent(HANDLE(owner.as_raw_handle())).unwrap() };
+        signal_close(&id);
+        assert!(wait(&owner, 0));
         assert!(wait(&collector, 0));
         assert!(wait(&open(&id).unwrap(), 0));
         drop(owner);

@@ -62,7 +62,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, game thread overrides, game language, theme, VSync, mip bias, Resizable BAR, async compute, cinematic bars, learned warmup, Reflex and TAA overrides, tearing, recording worker count, offline add-on choices, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|hw|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, game thread overrides, game language, theme, VSync, mip bias, Resizable BAR, async compute, cinematic bars, learned warmup, Reflex and TAA overrides, tearing, recording worker count, offline add-on choices, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), GPU diagnostic overrides, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -488,13 +488,15 @@ fn number(text: Option<&str>, error: &'static str) -> Result<u64> {
 const PREPARING: &str = "Preparing now.";
 const STARTING: &str = "Starting the game.";
 
-/// What the runtime keeps in case the card stops. The full record costs speed, so it is only for a player or a launcher that asks for it (after
-/// a run that ended that way). Otherwise it is the address the card could not read, which costs next to nothing.
-fn card_record(hosted: bool, asked: Option<&str>) -> &'static str {
-    match asked.map(str::trim) {
-        Some("hw") if hosted => "hw",
-        Some(asked) if hosted && !["", "0", "off"].contains(&asked) => "1",
-        _ => "faults",
+/// Hosted play requests fault addresses by default. Hardware history is lighter than named markers.
+/// Only explicit full diagnostics add the per-command markers.
+fn card_record(hosted: bool, asked: Option<&str>) -> Option<&'static str> {
+    match asked.map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+        None => hosted.then_some("faults"),
+        Some("" | "0" | "off") => None,
+        Some("faults") => Some("faults"),
+        Some("hw") => Some("hw"),
+        Some(_) => Some("1"),
     }
 }
 
@@ -566,6 +568,23 @@ fn play_log(root: &Path) -> io::Result<(String, File)> {
     }
 }
 
+#[derive(Debug)]
+struct GameExit(std::process::ExitStatus);
+
+impl std::fmt::Display for GameExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Native game exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for GameExit {}
+
+#[cfg(windows)]
+fn gpu_exit(error: &(dyn std::error::Error + 'static)) -> Option<i32> {
+    let code = error.downcast_ref::<GameExit>()?.0.code()?;
+    matches!(code as u32, 0x887A_0005 | 0x887A_0006 | 0x887A_0007).then_some(code)
+}
+
 // A matching runtime asks this helper to start the next game after the old
 // one exits. Keep one lock and log, but wait for every process in the chain.
 fn play(
@@ -609,7 +628,7 @@ fn play(
     }
     let status = status?;
     if !status.success() {
-        return Err(format!("Native game exited with {status}").into());
+        return Err(GameExit(status).into());
     }
     if let Some(error) = log_error {
         return Err(error.into());
@@ -864,6 +883,7 @@ impl Session {
                     dred = Some(match args.next() {
                         Some("off") => None,
                         Some("faults") => Some("faults"),
+                        Some("hw") => Some("hw"),
                         Some("full") => Some("1"),
                         _ => return Err(USAGE.into()),
                     });
@@ -1016,13 +1036,16 @@ impl Session {
         if dstorage_gb > u64::MAX >> 30 {
             return Err(CACHE_ERROR.into());
         }
-        let dred = dred.unwrap_or_else(|| {
-            if saved.gpu_crash_diagnostics {
-                Some("1")
-            } else {
-                hosted.then(|| card_record(hosted, env::var("LARP_D3D12_DRED").ok().as_deref()))
-            }
-        });
+        let dred = if action == Action::Prepare {
+            None
+        } else if let Some(mode) = dred {
+            mode
+        } else {
+            let inherited = (hosted || desktop_stop.is_some()).then(|| env::var_os("LARP_D3D12_DRED")).flatten();
+            let [requested] = profile_options(&saved, ["LARP_D3D12_DRED"], [inherited], "GPU diagnostics")?;
+            let value = requested.as_deref().map(OsStr::to_string_lossy);
+            card_record(hosted, value.as_deref().or(saved.gpu_crash_diagnostics.then_some("1")))
+        };
         let game = fs::canonicalize(game)?;
         Ok(Self {
             action,
@@ -1692,6 +1715,10 @@ fn main() -> ExitCode {
             eprintln!(
                 "{e}\nNative launch stopped. For the default renderer, select Normal under Settings > Graphics > Renderer in the desktop launcher."
             );
+            #[cfg(windows)]
+            if let Some(code) = gpu_exit(e.as_ref()) {
+                std::process::exit(code);
+            }
             ExitCode::FAILURE
         }
     }

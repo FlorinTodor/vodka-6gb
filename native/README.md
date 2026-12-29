@@ -100,7 +100,9 @@ Choose **Off** (the initial behavior) or one of the 16 pad buttons. A rear press
 
 ### Controller-only play
 
-In the desktop launcher, turn off **Keyboard and mouse**, save and start **Play native** again. Use a matching launcher, helper and freshly prepared runtime. When keyboard input is off, the launcher sends only the controller-only choice and the icon style. Xbox and PlayStation keep their icons. Auto follows the pad, as does a keyboard icon preference while the keyboard is off. Neither bindings file is rewritten by this option.
+In the desktop launcher, turn off **Keyboard and mouse**, save and start **Play native** again. Use a matching launcher, helper and freshly prepared runtime. With keyboard input off, both Play options keep the saved icon style and vehicle camera choice. Xbox and PlayStation keep their icons. Auto follows the pad, as does a keyboard icon preference while the keyboard is off. Set **Vehicle auto-center** to **Off** to keep the camera free. Auto and On use the game's normal centering on a controller. Neither bindings file is rewritten by this option.
+
+With keyboard input enabled, F8 cycles Auto, Off and On when the camera hook is active. F8 starts from the latest saved choice. If saving fails, the camera and F10 keep the previous setting.
 
 For direct native `plan` or `play`, use `--controller-only` to keep native controller icons, or specify `--controller-only=auto`, `--controller-only=xbox` or `--controller-only=playstation`. The CLI never follows a bindings path from `--launcher-config`.
 

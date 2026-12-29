@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Keep the desktop controller camera override for Play and restart.
 // VODKA Continued, 2026-12-28. Reject empty Native tools before creating player files.
 // VODKA Continued, 2026-12-28. Opt into a trusted VISE installation independently of standalone mods.
 // VODKA Continued, 2026-12-28. Read S3RAPH-1M's stereo mix options independently of the decode buffer.
@@ -1191,6 +1192,12 @@ impl Session {
             if let Some(icons) = self.controller_only {
                 cmd.env("VODKA_NATIVE_CONTROLLER_ONLY", "1")
                     .env("LARP_MNK", "0");
+                if (self.hosted || self.desktop_stop.is_some())
+                    && let Ok(center) = env::var("VODKA_NATIVE_CONTROLLER_CENTER")
+                    && matches!(center.as_str(), "off" | "auto" | "on")
+                {
+                    cmd.env("VODKA_NATIVE_CONTROLLER_CENTER", center);
+                }
                 if icons != "native" {
                     cmd.env("LARP_PROMPTS", icons);
                 }

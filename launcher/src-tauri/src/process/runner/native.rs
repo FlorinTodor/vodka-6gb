@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Pass the controller camera choice without sharing a bindings file.
 // VODKA Continued, 2026-12-28. Recognize missing AMD and Intel runtimes without forwarding stderr.
 // VODKA Continued, 2026-12-28. Forward S3RAPH-1M's optional stereo controls on separate play.
 // VODKA Continued, 2026-12-28. Carry skuzadev's Steadier sound choices on separate play (d0a59948, 5935fb30).
@@ -166,8 +167,8 @@ fn play_command(
     if let Some(expected) = shared {
         crate::bindings::check_shared(&bindings, expected)?;
         cmd.arg("--bindings").arg(&bindings);
-    } else if let Some(style) = crate::bindings::controller_prompts(&bindings)? {
-        cmd.arg(format!("--controller-only={style}"));
+    } else if let Some((style, center)) = crate::bindings::controller_choices(&bindings)? {
+        cmd.arg(format!("--controller-only={style}")).env("VODKA_NATIVE_CONTROLLER_CENTER", center);
     }
     Ok(cmd)
 }
@@ -1473,6 +1474,15 @@ mod tests {
         std::fs::write(&c.paths.bindings, custom).unwrap();
         assert_eq!(options(), ["--controller-only=xbox"]);
         assert_eq!(std::fs::read_to_string(&c.paths.bindings).unwrap(), custom);
+        for (value, mode) in [("never", "off"), ("pc", "auto"), ("yes", "on"), ("?", "off")] {
+            let saved = format!("Enabled=0\nVehicleAutoCenter=no\nnoise\nvehicle_auto_center={value}");
+            std::fs::write(&c.paths.bindings, &saved).unwrap();
+            assert_eq!(options(), ["--controller-only=auto"]);
+            let cmd = play_command(Path::new("helper"), &c, "id", base, None).unwrap();
+            let center = cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("VODKA_NATIVE_CONTROLLER_CENTER"));
+            assert_eq!(center.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(mode)));
+            assert_eq!(std::fs::read_to_string(&c.paths.bindings).unwrap(), saved);
+        }
         std::fs::write(&c.paths.bindings, "Enabled=0\nEnabled=yes").unwrap();
         assert!(options().is_empty());
         std::fs::write(&c.paths.bindings, "Enabled=false").unwrap();

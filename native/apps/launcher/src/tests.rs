@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Verify the controller camera choice is confined to desktop play.
 // VODKA Continued, 2026-12-28. Check Native tool availability with inert fixtures.
 // VODKA Continued, 2026-12-28. Check standalone VISE consent and supervised restarts with inert files.
 // VODKA Continued, 2026-12-28. Check inherited and saved stereo settings on launch and restart.
@@ -491,6 +492,26 @@ fn shared_bindings_are_explicit_and_only_for_standalone_play() {
     assert!(dir.session("play", &["--bindings", path]).is_err());
     fs::create_dir(&ini).unwrap();
     assert!(dir.session("play", &["--bindings", path]).is_err());
+}
+
+#[test]
+fn controller_camera_follows_desktop_play_and_restart_only() {
+    const KEY: &str = "VODKA_NATIVE_CONTROLLER_CENTER";
+    let folder = Folder::new("controller-camera");
+    let kept = env::var(KEY).ok().filter(|s| matches!(s.as_str(), "off" | "auto" | "on"));
+    let read = |cmd: Command| preset_request(&cmd, KEY).map(|s| s.to_string_lossy().into_owned());
+    for desktop in [&["--hosted"][..], &["--desktop-stop", "0123456789abcdef0123456789abcdef"]] {
+        let play = folder.session("play", desktop).unwrap();
+        assert_eq!(read(play.runtime(&folder.0, false)), None);
+        let args = [desktop, &["--controller-only=xbox"]].concat();
+        let play = folder.session("play", &args).unwrap();
+        assert_eq!(read(play.runtime(&folder.0, false)), kept);
+        assert_eq!(read(play.configured(&folder.0, false)), kept);
+        assert_eq!(read(play.runtime(&folder.0, true)), None);
+        assert_eq!(read(play.tool("shadermaker.exe")), None);
+    }
+    let direct = folder.session("play", &["--controller-only"]).unwrap();
+    assert_eq!(read(direct.runtime(&folder.0, false)), None);
 }
 
 #[test]

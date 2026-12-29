@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-29. Adapt hombx's controller auto-center preference (f6206398).
+// VODKA Continued, 2026-12-29. Adapt somacoder's saved F8 camera cycle (89790f56).
 // VODKA Continued, 2026-12-28. Match skuzadev's binding reset and prompt overrides (47fa12ac).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
@@ -634,9 +636,26 @@ pub(crate) fn aim_settings() -> Option<AimSettings> {
     load_bindings().map(|b| b.aim)
 }
 
-/// Vehicle driving and camera auto-center settings; `None` while mouse and keyboard is off.
+/// With no mouse motion, Auto and On both leave centering to the game.
 pub(crate) fn vehicle_settings() -> Option<VehicleSettings> {
-    load_bindings().map(|b| b.vehicle)
+    if let Some(b) = load_bindings() {
+        return Some(b.vehicle);
+    }
+    static OFF: OnceLock<bool> = OnceLock::new();
+    let off = *OFF.get_or_init(|| {
+        if controller_only()
+            && let Ok(value) = std::env::var("VODKA_NATIVE_CONTROLLER_CENTER")
+            && let Some(mode) = AutoCenterMode::parse(&value)
+        {
+            return mode == AutoCenterMode::Off;
+        }
+        controller_bindings().is_some_and(|b| b.vehicle.auto_center == AutoCenterMode::Off)
+    });
+    off.then_some(VehicleSettings {
+        keyboard_driving: false,
+        auto_center: AutoCenterMode::Off,
+        ..VehicleSettings::default()
+    })
 }
 
 /// Surgical native-action bridge settings; `None` while mouse and keyboard is off.
@@ -1712,6 +1731,29 @@ fn configured_path() -> (PathBuf, bool) {
     resolve_bindings_path(env_path, exe_dir.as_deref(), fallback_base().as_deref())
 }
 
+fn saved_controller_bindings(text: &str) -> Option<Bindings> {
+    // Ignore unrelated bad lines, but never guess whether keyboard input was disabled.
+    for line in text.trim_start_matches('\u{FEFF}').lines() {
+        let line = line.split('#').next()?.trim();
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        if key.trim().eq_ignore_ascii_case("Enabled") {
+            flag(value)?;
+        }
+    }
+    understood(text, false).ok().map(|(b, _)| b)
+}
+
+fn controller_bindings() -> Option<&'static Bindings> {
+    static SAVED: OnceLock<Option<Bindings>> = OnceLock::new();
+    SAVED.get_or_init(|| {
+        let (path, exists) = configured_path();
+        if !exists {
+            return None;
+        }
+        saved_controller_bindings(&text_of(&path).ok()?)
+    }).as_ref()
+}
+
 fn controller_prompts(b: &Bindings) -> PromptMode {
     match b.prompts {
         PromptMode::Keys => PromptMode::Auto,
@@ -2004,16 +2046,7 @@ pub fn prompt_mode() -> PromptMode {
         return b.prompts;
     }
     // Controller-only play still uses the saved icon preference. Never create a binding file here.
-    static PAD_PROMPTS: OnceLock<PromptMode> = OnceLock::new();
-    *PAD_PROMPTS.get_or_init(|| {
-        let (path, exists) = configured_path();
-        if !exists {
-            return PromptMode::Auto;
-        }
-        text_of(&path).ok()
-            .and_then(|text| understood(&text, false).ok())
-            .map_or(PromptMode::Auto, |(b, _)| controller_prompts(&b))
-    })
+    controller_bindings().map_or(PromptMode::Auto, controller_prompts)
 }
 
 pub fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
@@ -2294,11 +2327,25 @@ pub fn set_keyboard_driving(on: bool) -> Result<PathBuf, String> {
 }
 
 pub fn vehicle_auto_center_mode() -> AutoCenterMode {
-    load_bindings().map_or_else(AutoCenterMode::default, |b| b.vehicle.auto_center)
+    vehicle_settings().map_or_else(AutoCenterMode::default, |v| v.auto_center)
 }
 
 pub fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, String> {
-    mutate_key("VehicleAutoCenter", &["vehicle_auto_center"], mode.as_str())
+    edit_vehicle_auto_center(|_| mode)
+}
+
+fn edit_vehicle_auto_center(
+    update: impl FnOnce(AutoCenterMode) -> AutoCenterMode,
+) -> Result<PathBuf, String> {
+    save_edit(|text| {
+        let current = understood(text, true)?.0.vehicle.auto_center;
+        Ok(upsert_ini_key(
+            text,
+            "VehicleAutoCenter",
+            &["vehicle_auto_center"],
+            update(current).as_str(),
+        ))
+    })
 }
 
 pub fn native_actions_enabled() -> bool {
@@ -3683,8 +3730,16 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                     }
                     0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
-                        let next = crate::vehicle::cycle_auto_center();
-                        let _ = set_vehicle_auto_center_mode(next);
+                        match edit_vehicle_auto_center(AutoCenterMode::cycled) {
+                            Ok(_) => tracing::info!(
+                                mode = vehicle_auto_center_mode().as_str(),
+                                "vehicle controls: camera auto-center cycled (F8)"
+                            ),
+                            Err(error) => tracing::warn!(
+                                %error,
+                                "mouse and keyboard: could not save VehicleAutoCenter"
+                            ),
+                        }
                     }
                     0xDB | 0xDD if crate::mouselook::captured() => {
                         let factor = if wparam == 0xDB { 1.0 / 1.15 } else { 1.15 };
@@ -3715,7 +3770,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3906,10 +3961,15 @@ mod tests {
     }
 
     /// Has `test` run alone with a `bindings.ini` of its own that is not there yet: its path there, and nothing anywhere else.
-    fn alone_with_bindings(test: &str, watched: bool) -> Option<PathBuf> {
+    pub(crate) fn alone_with_bindings(test: &str, watched: bool) -> Option<PathBuf> {
         let (_, name) = test.rsplit_once("::").unwrap();
         let ini = std::env::temp_dir().join(format!("hustler-{name}-{}.ini", std::process::id()));
-        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![("LARP_MNK", &"1"), ("LARP_MNK_BINDINGS", &ini)];
+        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![
+            ("LARP_MNK", &"1"),
+            ("LARP_MNK_BINDINGS", &ini),
+            ("VODKA_NATIVE_CONTROLLER_ONLY", &"0"),
+            ("VODKA_NATIVE_SHARED_BINDINGS", &"0"),
+        ];
         if !watched {
             variables.push((UNWATCHED, &"1"));
         }
@@ -6535,6 +6595,51 @@ Horn = Qx
             GameplayControls::default(),
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn controller_camera_rejects_an_unreadable_enabled_switch() {
+        for bad in ["Enabled", "Enabled=maybe", "ENABLED= # unknown"] {
+            let text = format!("\u{FEFF}{bad}\nVehicleAutoCenter=off\n");
+            assert!(saved_controller_bindings(&text).is_none());
+        }
+    }
+
+    #[test]
+    fn controller_camera_uses_off_without_turning_on_keyboard_driving() {
+        let this = concat!(module_path!(), "::controller_camera_uses_off_without_turning_on_keyboard_driving");
+        let path = std::env::temp_dir().join(format!("pad-center-{}.ini", std::process::id()));
+        for (only, desktop) in [("0", ""), ("1", ""), ("1", "on"), ("1", "auto"), ("1", "off")] {
+            if !crate::alone(this, &[
+                ("VODKA_NATIVE_CONTROLLER_ONLY", &only),
+                ("VODKA_NATIVE_CONTROLLER_CENTER", &desktop),
+                ("LARP_MNK", &"1"),
+                ("LARP_MNK_BINDINGS", &path),
+            ]) {
+                continue;
+            }
+            let path = PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap());
+            assert!(path.starts_with(std::env::temp_dir()));
+            let desktop = std::env::var("VODKA_NATIVE_CONTROLLER_CENTER").unwrap();
+            let file = if desktop == "off" {
+                "Enabled=1\nVehicleAutoCenter=on\n"
+            } else {
+                "Enabled=0\nKeyboardDriving=1\nnoise\nPrompts=xbox\nvehicle_auto_center=never\n"
+            };
+            std::fs::write(&path, file).unwrap();
+            assert!(!enabled());
+            let cfg = vehicle_settings();
+            let expected = matches!(desktop.as_str(), "" | "off").then_some(AutoCenterMode::Off);
+            assert_eq!(cfg.map(|v| v.auto_center), expected);
+            assert!(cfg.is_none_or(|v| !v.keyboard_driving));
+            assert_eq!(vehicle_auto_center_mode(), expected.unwrap_or_default());
+            if desktop.is_empty() {
+                assert_eq!(prompt_mode(), PromptMode::Xbox);
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+            std::fs::remove_file(path).unwrap();
+            return;
+        }
     }
 
     #[test]

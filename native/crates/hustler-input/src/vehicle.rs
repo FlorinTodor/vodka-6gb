@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Adapt somacoder's saved F8 camera cycle (89790f56).
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Adapt dsh38 and skuzadev's drone inputs (9aee8837, ec6b44f7).
@@ -112,6 +113,14 @@ impl AutoCenterMode {
         }
     }
 
+    pub(crate) const fn cycled(self) -> Self {
+        match self {
+            Self::Auto => Self::Off,
+            Self::Off => Self::On,
+            Self::On => Self::Auto,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -160,7 +169,7 @@ pub fn note_mouse_motion() {
     }
 }
 
-/// Whether the vehicle camera auto-center call hook is installed (`F8` cycling available).
+/// Whether the vehicle camera auto-center call hook is installed.
 pub fn auto_center_hook_active() -> bool {
     AC_HOOKED.load(Ordering::Relaxed)
 }
@@ -183,32 +192,6 @@ fn should_bypass_auto_center() -> bool {
 /// Updates the live vehicle camera auto-center mode.
 pub fn set_auto_center_mode(mode: AutoCenterMode) {
     AUTO_CENTER_MODE.store(mode as u8, Ordering::Release);
-}
-
-/// Cycles vehicle camera auto-center mode live (`F8`: `auto -> off -> on -> auto`).
-pub fn cycle_auto_center() -> AutoCenterMode {
-    let mut cur = AUTO_CENTER_MODE.load(Ordering::Acquire);
-    let next = loop {
-        let next_mode = match AutoCenterMode::from_u8(cur) {
-            AutoCenterMode::Auto => AutoCenterMode::Off,
-            AutoCenterMode::Off => AutoCenterMode::On,
-            AutoCenterMode::On => AutoCenterMode::Auto,
-        };
-        match AUTO_CENTER_MODE.compare_exchange_weak(
-            cur,
-            next_mode as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => break next_mode,
-            Err(observed) => cur = observed,
-        }
-    };
-    tracing::info!(
-        mode = next.as_str(),
-        "vehicle controls: camera auto-center cycled (F8)"
-    );
-    next
 }
 
 thread_local! {
@@ -281,7 +264,7 @@ unsafe fn install_auto_center(base: usize, mode: AutoCenterMode) {
             AC_HOOKED.store(true, Ordering::Release);
             tracing::info!(
                 mode = mode.as_str(),
-                "vehicle controls: camera auto-center hook installed (F8 cycles auto/off/on)"
+                "vehicle controls: camera auto-center hook installed"
             );
         }
         Err(e) => {
@@ -1101,6 +1084,64 @@ mod tests {
     }
 
     #[test]
+    fn f8_keeps_the_camera_and_panel_unchanged_if_the_file_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let this = concat!(module_path!(), "::f8_keeps_the_camera_and_panel_unchanged_if_the_file_is_locked");
+        let Some(path) = crate::mnk::tests::alone_with_bindings(this, false) else { return };
+        let saved = std::fs::read(&path).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        press_f8(true);
+        assert!(crate::mnk::set_vehicle_auto_center_mode(AutoCenterMode::On).is_err());
+        drop(lock);
+        assert_auto_center(AutoCenterMode::Auto);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        for mode in [AutoCenterMode::Off, AutoCenterMode::On, AutoCenterMode::Auto] {
+            press_f8(true);
+            assert_auto_center(mode);
+            let line = format!("VehicleAutoCenter = {}", mode.as_str());
+            assert!(std::fs::read_to_string(&path).unwrap().lines().any(|s| s == line));
+        }
+        crate::mnk::set_vehicle_auto_center_mode(AutoCenterMode::Off).unwrap();
+        assert_auto_center(AutoCenterMode::Off);
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+        let _ = crate::mnk::window_message(std::ptr::null_mut(), WM_KEYDOWN, 0x77, 1 << 30);
+        assert_auto_center(AutoCenterMode::Off);
+        press_f8(true);
+        assert_auto_center(AutoCenterMode::On);
+    }
+
+    fn press_f8(hooked: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+        AC_HOOKED.store(hooked, Ordering::Release);
+        let _ = crate::mnk::window_message(std::ptr::null_mut(), WM_KEYDOWN, 0x77, 0);
+    }
+
+    fn assert_auto_center(expected: AutoCenterMode) {
+        assert_eq!(AutoCenterMode::from_u8(AUTO_CENTER_MODE.load(Ordering::Acquire)), expected);
+        assert_eq!(crate::mnk::vehicle_auto_center_mode(), expected);
+        assert_eq!(should_bypass_auto_center(), expected == AutoCenterMode::Off);
+    }
+
+    #[test]
+    fn f8_cycles_the_latest_valid_edit_before_the_watcher_runs() {
+        let this = concat!(module_path!(), "::f8_cycles_the_latest_valid_edit_before_the_watcher_runs");
+        let Some(path) = crate::mnk::tests::alone_with_bindings(this, false) else { return };
+        let edited = "MoveUp = S\nvehicle_auto_center = off\n";
+        std::fs::write(&path, edited).unwrap();
+        press_f8(false);
+        assert_auto_center(AutoCenterMode::Auto);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        press_f8(true);
+        assert_auto_center(AutoCenterMode::On);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "MoveUp = S\nVehicleAutoCenter = on\n");
+        let invalid = "MoveUp = S\nVehicleAutoCenter = invalid\n";
+        std::fs::write(&path, invalid).unwrap();
+        press_f8(true);
+        assert_auto_center(AutoCenterMode::On);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+
+    #[test]
     fn auto_center_mode_delays_for_1_5s_and_cycles() {
         assert!(!should_bypass_auto_center_at(AutoCenterMode::On, 100, 200));
         assert!(should_bypass_auto_center_at(AutoCenterMode::Off, 0, 10_000_000));
@@ -1115,10 +1156,9 @@ mod tests {
             1_000_000,
             2_500_000
         ));
-        AUTO_CENTER_MODE.store(AutoCenterMode::On as u8, Ordering::SeqCst);
-        assert_eq!(cycle_auto_center(), AutoCenterMode::Auto);
-        assert_eq!(cycle_auto_center(), AutoCenterMode::Off);
-        assert_eq!(cycle_auto_center(), AutoCenterMode::On);
+        assert_eq!(AutoCenterMode::On.cycled(), AutoCenterMode::Auto);
+        assert_eq!(AutoCenterMode::Auto.cycled(), AutoCenterMode::Off);
+        assert_eq!(AutoCenterMode::Off.cycled(), AutoCenterMode::On);
     }
 
     #[test]

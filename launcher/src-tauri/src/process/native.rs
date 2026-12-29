@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Pass controller camera preferences to hosted Play.
 // VODKA Continued, 2026-12-28. Check for empty programs before and after Native repair.
 // VODKA Continued, 2026-12-28. Honor the saved Skip intro videos choice on hosted play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
@@ -31,6 +32,10 @@ pub(super) fn preflight_runner(config: &Config, root: &Path, kind: Kind) -> Opti
 
 pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
+    command_for_adapter(normal, config, root, kind, nvidia)
+}
+
+fn command_for_adapter(normal: &Command, config: &Config, root: &Path, kind: Kind, nvidia: bool) -> Result<Command> {
     let mut child = command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia);
     if kind == Kind::Play {
         // The normal runner receives the VRAM cap in argv, outside the copied environment.
@@ -41,9 +46,9 @@ pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind
         if let Some(file) = normal.get_envs()
             .find(|(key, _)| key.eq_ignore_ascii_case("LARP_MNK_BINDINGS"))
             .and_then(|(_, value)| value)
-            && let Some(style) = crate::bindings::controller_prompts(Path::new(file))?
+            && let Some((style, center)) = crate::bindings::controller_choices(Path::new(file))?
         {
-            child.arg(format!("--controller-only={style}"));
+            child.arg(format!("--controller-only={style}")).env("VODKA_NATIVE_CONTROLLER_CENTER", center);
         }
         if config.launch.gpu_crash_diagnostics {
             child.args(["--dred", "full"]);
@@ -300,12 +305,14 @@ mod tests {
         config.launch.gpu_crash_diagnostics = true;
         config.launch.card_budget = Some(6144);
         let file = temp.path().join("bindings.ini");
-        fs::write(&file, "Enabled=0\nPrompts=ps").unwrap();
+        fs::write(&file, "Enabled=0\nPrompts=ps\nVehicleAutoCenter=never").unwrap();
         let mut normal = Command::new("normal");
         normal.env("Larp_Mnk_Bindings", &file);
         for kind in [Kind::Play, Kind::Shaders] {
-            let child = command(&normal, &config, temp.path(), kind).unwrap();
+            let child = command_for_adapter(&normal, &config, temp.path(), kind, false).unwrap();
             assert_eq!(child.get_args().any(|a| a == "--controller-only=playstation"), kind == Kind::Play);
+            let center = child.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("VODKA_NATIVE_CONTROLLER_CENTER"));
+            assert_eq!(center.and_then(|(_, v)| v), (kind == Kind::Play).then_some(std::ffi::OsStr::new("off")));
             assert_eq!(child.get_args().any(|a| a == "--dred"), kind == Kind::Play);
             let mut args = child.get_args();
             let budget = args.find(|a| *a == "--card-budget").and_then(|_| args.next());

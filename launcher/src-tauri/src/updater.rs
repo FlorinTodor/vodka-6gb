@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Use the release installer's rollback for Native-only repair.
 // VODKA Continued, 2026-12-28. Share the Native program check between both desktop launch paths.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 use std::{
@@ -880,35 +881,10 @@ pub(crate) fn fetch_native(root: &Path, tell: &dyn Fn(u64, Option<u64>)) -> Resu
     let info = history::release(Some(&history::tag_of(CURRENT_VERSION)))?;
     let client = http_client(Duration::from_secs(300))?;
     let temp = download_verified(&client, &info, root, &|_, _, bytes, total| tell(bytes, total))?;
-    let files = native_files(temp.reopen().context("Reopening the downloaded release")?)?;
-    let staging = tempfile::tempdir_in(root)?;
-    for (name, bytes) in &files {
-        std::fs::write(staging.path().join(name), bytes).with_context(|| format!("Writing {name}"))?;
-    }
-    let folder = root.join("native");
+    let package = install::unpack_native(temp.reopen().context("Reopening the downloaded release")?)?;
     let _transaction = begin_file_transaction()?;
-    std::fs::create_dir_all(&folder).with_context(|| format!("Creating {}", folder.display()))?;
-    for (name, _) in &files {
-        std::fs::rename(staging.path().join(name), folder.join(name)).with_context(|| format!("Writing native/{name}"))?;
-    }
+    install::apply(package, root, None, |_| Ok(()))?;
     Ok(())
-}
-
-/// The native renderer's files out of a release, all of them or an error.
-#[cfg(windows)]
-fn native_files(archive: File) -> Result<Vec<(&'static str, Vec<u8>)>> {
-    let mut archive = ZipArchive::new(archive).context("Opening the downloaded release")?;
-    NATIVE_FILES
-        .into_iter()
-        .map(|name| {
-            let member = archive.by_name(&format!("native/{name}")).with_context(|| format!("The release has no native/{name}"))?;
-            ensure!((1..=MAX_RELEASE_MEMBER).contains(&member.size()), "native/{name} has an unexpected size");
-            let (size, mut bytes) = (member.size(), Vec::with_capacity(member.size() as usize));
-            member.take(size + 1).read_to_end(&mut bytes).with_context(|| format!("Extracting native/{name}"))?;
-            ensure!(bytes.len() as u64 == size, "native/{name} has an unexpected size");
-            Ok((name, bytes))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1592,23 +1568,104 @@ mod tests {
         assert!(root.join(format!("{stem}.dxil")).is_file());
     }
 
+    fn native_release(names: &[&str], empty: Option<&str>) -> File {
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in [
+            "vodka-continued.exe", "vodka-continued-launcher.exe", "native/data/save",
+            "shader-replace/0123456789abcdef.pixel.dxil",
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"updated").unwrap();
+        }
+        for &name in names {
+            zip.start_file(format!("native/{name}"), SimpleFileOptions::default()).unwrap();
+            if Some(name) != empty {
+                zip.write_all(name.as_bytes()).unwrap();
+            }
+        }
+        zip.finish().unwrap()
+    }
+
+    #[test]
+    fn ordinary_updates_require_the_full_native_folder_if_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let core = root.join("vodka-continued.exe");
+        let folder = root.join("native");
+        fs::create_dir_all(folder.join("data")).unwrap();
+        fs::write(folder.join("data/save"), b"player").unwrap();
+        fs::write(folder.join(NATIVE_FILES[0]), b"old").unwrap();
+        fs::write(&core, b"installed").unwrap();
+        for name in NATIVE_FILES {
+            let mut partial = NATIVE_FILES.to_vec();
+            partial.retain(|&file| file != name);
+            for archive in [native_release(&partial, None), native_release(&NATIVE_FILES, Some(name))] {
+                assert!(apply_archive(archive, root).is_err(), "{name}");
+                assert_eq!(fs::read(&core).unwrap(), b"installed");
+                assert_eq!(fs::read(folder.join(NATIVE_FILES[0])).unwrap(), b"old");
+            }
+        }
+        let mut duplicate = NATIVE_FILES.to_vec();
+        duplicate.push("./vodka-native.exe");
+        assert!(apply_archive(native_release(&duplicate, None), root).is_err());
+        assert_eq!(fs::read(&core).unwrap(), b"installed");
+        apply_archive(native_release(&[], None), root).unwrap();
+        assert_eq!(fs::read(&core).unwrap(), b"updated");
+        assert_eq!(fs::read(folder.join(NATIVE_FILES[0])).unwrap(), b"old");
+        apply_archive(native_release(&NATIVE_FILES, None), root).unwrap();
+        for name in NATIVE_FILES {
+            assert_eq!(fs::read(folder.join(name)).unwrap(), name.as_bytes());
+        }
+        assert_eq!(fs::read(folder.join("data/save")).unwrap(), b"player");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_repair_rolls_back_a_late_failure_and_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("native");
+        let last = folder.join(NATIVE_FILES.last().unwrap());
+        fs::create_dir_all(&last).unwrap();
+        fs::create_dir(folder.join("data")).unwrap();
+        fs::write(folder.join("data/save"), b"player").unwrap();
+        fs::write(root.join("vodka-continued.exe"), b"installed").unwrap();
+        fs::write(folder.join(NATIVE_FILES[0]), b"old").unwrap();
+        let repair = || {
+            let package = install::unpack_native(native_release(&NATIVE_FILES, None)).unwrap();
+            install::apply(package, root, None, |_| unreachable!())
+        };
+        assert!(apply_archive(native_release(&NATIVE_FILES, None), root).is_err());
+        assert_eq!(fs::read(root.join("vodka-continued.exe")).unwrap(), b"installed");
+        assert!(!root.join("shader-replace").exists());
+        assert!(repair().is_err());
+        assert_eq!(fs::read(folder.join(NATIVE_FILES[0])).unwrap(), b"old");
+        assert!(!folder.join(NATIVE_FILES[1]).exists());
+        assert!(last.is_dir());
+        fs::remove_dir(&last).unwrap();
+        assert_eq!(repair().unwrap(), (None, false));
+        for name in NATIVE_FILES {
+            assert_eq!(fs::read(folder.join(name)).unwrap(), name.as_bytes());
+        }
+        assert_eq!(fs::read(folder.join("data/save")).unwrap(), b"player");
+        assert_eq!(fs::read(root.join("vodka-continued.exe")).unwrap(), b"installed");
+        assert!(!root.join("vodka-continued-launcher.exe").exists());
+        assert!(!root.join("shader-replace").exists());
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_native_folder_updates_and_comes_whole_or_not_at_all() {
-        let archive = |names: &[&str]| {
-            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-            for name in names {
-                zip.start_file(format!("native/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
-                zip.write_all(name.as_bytes()).unwrap();
-            }
-            zip.finish().unwrap()
-        };
-        let found = native_files(archive(&NATIVE_FILES)).unwrap();
-        assert_eq!(found.len(), NATIVE_FILES.len());
-        assert!(found.iter().all(|(name, bytes)| name.as_bytes() == bytes));
-        let missing = native_files(archive(&NATIVE_FILES[1..])).unwrap_err();
-        assert!(missing.to_string().contains("vodka-native.exe"));
+        assert!(install::unpack_native(native_release(&[], None)).is_err());
+        let mut duplicate = NATIVE_FILES.to_vec();
+        duplicate.push("./vodka-native.exe");
+        assert!(install::unpack_native(native_release(&duplicate, None)).is_err());
         for name in NATIVE_FILES {
+            let mut partial = NATIVE_FILES.to_vec();
+            partial.retain(|&file| file != name);
+            let missing = install::unpack_native(native_release(&partial, None)).err().unwrap();
+            assert!(missing.to_string().contains(name));
+            assert!(install::unpack_native(native_release(&NATIVE_FILES, Some(name))).is_err());
             assert_eq!(allowed_release_entry(&format!("native/{name}")), Some(Path::new("native").join(name)));
         }
         for other in ["native/larp.exe", "native/data/x", "native/hustler.exe/x", "native/../hustler.exe", "native", "native/render.pack"] {

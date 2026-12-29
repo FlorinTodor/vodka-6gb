@@ -79,6 +79,9 @@ fn desktop_packages(cmd: &mut Command, launch: &config::LaunchOptions, arch: &st
 fn play_command(
     helper: &Path, config: &Config, id: &str, base: &Path, shared: Option<&crate::bindings::Source>,
 ) -> Result<Command> {
+    if let Some(reason) = crate::cpu::incompatibility(helper) {
+        anyhow::bail!(reason);
+    }
     let launch = &config.launch;
     let mut cmd = crate::platform::command(helper);
     cmd.arg("play")

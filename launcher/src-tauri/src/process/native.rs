@@ -18,6 +18,17 @@ pub(super) fn chosen(config: &Config, kind: Kind) -> bool {
     config.launch.renderer == "native" && matches!(kind, Kind::Play | Kind::Shaders)
 }
 
+/// The helper and the normal runner can be built for different CPU baselines.
+pub(super) fn preflight_runner(config: &Config, root: &Path, kind: Kind) -> Option<PathBuf> {
+    if chosen(config, kind) {
+        // An incomplete installation may be replaced before this launch.
+        let folder = root.join(FOLDER);
+        crate::updater::native_binaries_present(&folder).then(|| folder.join(EXE))
+    } else {
+        Some(config.paths.larp_exe.clone())
+    }
+}
+
 pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
     let mut child = command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia);
@@ -73,6 +84,19 @@ pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static
     }
     let build: u32 = os.split("10.0.").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
     (build < 26100).then_some("Native needs Windows 11 24H2 or newer.")
+}
+
+pub(super) fn ensure_ready(
+    root: &Path,
+    can_fetch: bool,
+    fetch: impl FnOnce() -> Result<()>,
+    check: impl FnOnce(&Path) -> Option<String>,
+) -> Result<()> {
+    ensure_there(root, can_fetch, fetch)?;
+    if let Some(reason) = check(&root.join(FOLDER).join(EXE)) {
+        anyhow::bail!(reason);
+    }
+    Ok(())
 }
 
 /// Fetches the native renderer if an update by an older launcher left it out.
@@ -160,6 +184,67 @@ mod tests {
         config.launch.stream_budget = Some(4096);
         config.launch.card_budget = Some(6144);
         config
+    }
+
+    #[test]
+    fn cpu_requirements_follow_the_executable_being_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        let helper = root.join(FOLDER).join(EXE);
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        for name in ["hustler.exe", "hustler_game.dll", "shadermaker.exe", "packtool.exe"] {
+            fs::write(root.join(FOLDER).join(name), b"binary").unwrap();
+        }
+        for marked in [&helper, &config.paths.larp_exe] {
+            for exe in [&helper, &config.paths.larp_exe] {
+                let contents: &[u8] = if exe == marked { b"VODKA-CPU:x86-64-v3;" } else { b"unmarked" };
+                fs::write(exe, contents).unwrap();
+            }
+            for native in [true, false] {
+                config.launch.renderer = if native { "native" } else { config::RENDERERS[0] }.into();
+                for kind in [Kind::Play, Kind::Shaders, Kind::Profile] {
+                    let actual = preflight_runner(&config, &root, kind).unwrap();
+                    let expected = if native && kind != Kind::Profile { &helper } else { &config.paths.larp_exe };
+                    assert_eq!(crate::cpu::incompatibility_for(&actual, &["avx2"]).is_some(), expected == marked);
+                    assert!(crate::cpu::incompatibility_for(&actual, &[]).is_none());
+                    assert_eq!(&actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_incomplete_helper_must_not_block_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(temp.path());
+        let root = temp.path().join("app");
+        let folder = root.join(FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(EXE), b"VODKA-CPU:x86-64-v3;").unwrap();
+        for kind in [Kind::Play, Kind::Shaders] {
+            assert_eq!(preflight_runner(&config, &root, kind), None);
+        }
+    }
+
+    #[test]
+    fn cpu_check_uses_the_repaired_helper() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let folder = root.join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        for name in ["hustler.exe", "hustler_game.dll", "shadermaker.exe"] {
+            fs::write(folder.join(name), b"binary").unwrap();
+        }
+        let check = |exe: &Path| crate::cpu::incompatibility_for(exe, &["avx2"]);
+        let repair = |bytes: &[u8]| ensure_ready(root, true, || {
+            fs::write(folder.join(EXE), bytes)?;
+            fs::write(folder.join("packtool.exe"), b"binary")?;
+            Ok(())
+        }, check);
+        assert!(repair(b"VODKA-CPU:x86-64-v3;").unwrap_err().to_string().contains("AVX2"));
+        fs::remove_file(folder.join("packtool.exe")).unwrap();
+        repair(b"unmarked").unwrap();
     }
 
     #[test]

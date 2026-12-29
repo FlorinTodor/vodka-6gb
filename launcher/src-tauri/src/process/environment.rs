@@ -304,7 +304,11 @@ fn build_for_adapter(
     } = adapter;
     let paths = &config.paths;
     config::validate_runner_target(&paths.larp_exe)?;
-    if let Some(reason) = crate::cpu::incompatibility(&paths.larp_exe) {
+    #[cfg(windows)]
+    let runner = native::preflight_runner(config, root, kind);
+    #[cfg(not(windows))]
+    let runner = Some(paths.larp_exe.clone());
+    if let Some(reason) = runner.as_deref().and_then(crate::cpu::incompatibility) {
         anyhow::bail!(reason);
     }
     let mut child = ctx.child(config, root, kind);

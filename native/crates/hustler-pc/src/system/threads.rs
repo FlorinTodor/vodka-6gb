@@ -46,7 +46,7 @@ pub(super) fn process() {
 }
 
 /// On this thread numbers too small to be written in the usual way count as zero, as in every thread of the game's on the console.
-fn near_nothing_is_nothing() {
+pub(super) fn near_nothing_is_nothing() {
     const RESULTS: u32 = 0x8000;
     const OPERANDS: u32 = 0x0040;
     let mut control = 0u32;

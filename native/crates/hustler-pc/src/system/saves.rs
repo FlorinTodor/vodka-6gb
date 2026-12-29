@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Admit direct operations before accessing saves.
 //! The game's saves on disk ("Saves" in docs/PC_SYSTEM.md): slots of named parts, each change a new folder that is there whole or not at all.
 //!
 //! `<saves>/<player>/<configuration>/<slot>~<hash of its name>/v<n>/` holds `manifest` (the names), `blobs` (how many) and the parts as `0`,
@@ -16,7 +17,7 @@ use windows::core::{HRESULT, HSTRING};
 
 use larp_core::patience::{Patience, of_windows};
 
-use super::tasks::{self, Block, Outcome, answered, lock, outcome};
+use super::tasks::{self, Block, Outcome, answer_with, lock, outcome};
 use super::{game, put, text, user};
 
 #[allow(dead_code)]
@@ -618,7 +619,7 @@ pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_c
         tracing::info!("saves: {slots} slots, {bytes} bytes, in {}", root.display());
         Ok(Outcome::of(give(Store { root })))
     };
-    answered(block, open())
+    answer_with(block, open)
 }
 
 /// What came out of a call that gives a handle.
@@ -640,30 +641,27 @@ pub(super) extern "system" fn close_update(update: *mut Arc<Update>) {
 }
 
 pub(super) extern "system" fn room_async(store: *const Store, block: *mut Block) -> HRESULT {
-    // SAFETY: the game's handle.
-    let store = unsafe { held(store) };
-    answered(
-        block,
-        store.map(|store| {
-            let _turn = turn();
-            Outcome::of(room_left(&store.root) as i64)
-        }),
-    )
+    answer_with(block, || {
+        // SAFETY: the game's handle.
+        let store = unsafe { held(store) }?;
+        let _turn = turn();
+        Ok(Outcome::of(room_left(&store.root) as i64))
+    })
 }
 pub(super) extern "system" fn room(block: *mut Block, out: *mut i64) -> HRESULT {
     outcome(block).map_or_else(|e| e, |bytes: i64| put(out, bytes))
 }
 
 pub(super) extern "system" fn remove_async(store: *const Store, name: *const c_char, block: *mut Block) -> HRESULT {
-    // SAFETY: the game's handle.
-    let gone = unsafe { held(store) }.and_then(|store| {
+    answer_with(block, || {
+        // SAFETY: the game's handle.
+        let store = unsafe { held(store) }?;
         let name = slot_name(name)?;
         let _turn = turn();
         let gone = remove(&store.root, &name);
         tracing::info!("saves: {name} removed: {gone:?}");
-        gone
-    });
-    answered(block, gone.map(|()| Outcome::nothing()))
+        gone.map(|()| Outcome::nothing())
+    })
 }
 /// The answer of work that has no more to say.
 pub(super) extern "system" fn plain_answer(block: *mut Block) -> HRESULT {
@@ -815,15 +813,12 @@ pub(super) extern "system" fn read_parts(slot: *const Slot, names: *const *const
 }
 
 pub(super) extern "system" fn read_async(slot: *const Slot, names: *const *const c_char, count: u32, block: *mut Block) -> HRESULT {
-    // SAFETY: the caller's names.
-    let parts = unsafe { read_now(slot, names, count) };
-    answered(
-        block,
-        parts.map(|parts| {
-            let room = room_for(&parts);
-            Outcome::sized(parts, room)
-        }),
-    )
+    answer_with(block, || {
+        // SAFETY: the caller's names.
+        let parts = unsafe { read_now(slot, names, count) }?;
+        let room = room_for(&parts);
+        Ok(Outcome::sized(parts, room))
+    })
 }
 
 pub(super) extern "system" fn parts_read(block: *mut Block, size: usize, out: *mut u8, count: *mut u32) -> HRESULT {
@@ -927,6 +922,72 @@ mod tests {
     fn listed(root: &Path) -> Vec<Saved> {
         slots(root, &Patience::of(PATIENCE), &OUT_OF_REACH).unwrap()
     }
+    #[test]
+    fn refused_delete_and_write_leave_the_slot_intact() {
+        use std::ptr::{null, null_mut};
+        use tasks::xasync;
+        let folder = Folder::new();
+        let store = Store { root: folder.0.clone() };
+        write(&store.root, "slot", None, &vec![new("header", b"before")]).unwrap();
+        let update = Arc::new(Update { root: store.root.clone(), name: "slot".into(), shown: None, changes: vec![new("header", b"after")] });
+        let mut queue = null();
+        assert_eq!(tasks::create_queue(0, 0, &mut queue), S_OK);
+        let at = block(queue, null_mut(), None);
+        let (send, recv) = std::sync::mpsc::channel();
+        assert_eq!(xasync::pending_with(at, null(), move || {
+            recv.recv().unwrap();
+            Ok(Vec::new())
+        }), 0);
+        assert_eq!(remove_async(&store, c"slot".as_ptr(), at).0, xasync::E_ILLEGAL_METHOD_CALL);
+        assert_eq!(tasks::status(at, false).0, xasync::E_PENDING);
+        send.send(()).unwrap();
+        assert_eq!(tasks::status(at, true), S_OK);
+        assert_eq!(tasks::end_queue(queue, true, null_mut(), None), S_OK);
+        assert_eq!(remove_async(&store, c"slot".as_ptr(), at).0, xasync::E_ABORT);
+        assert_eq!(write_async(&update, at).0, xasync::E_ABORT);
+        assert_eq!(tasks::status(at, false), S_OK);
+        assert_eq!(all(&store.root, "slot"), [("header".into(), b"before".to_vec())]);
+        tasks::close_queue(queue);
+        // SAFETY: no callbacks and no outstanding operations.
+        unsafe { drop(Box::from_raw(at)) };
+    }
+
+    #[test]
+    fn queue_termination_waits_for_an_admitted_write_and_its_callback() {
+        use std::ptr::{null, null_mut};
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        static DELIVERED: AtomicU32 = AtomicU32::new(0);
+        extern "system" fn done(_: *mut Block) {
+            DELIVERED.fetch_add(1, Relaxed);
+        }
+        let folder = Folder::new();
+        let update = Arc::new(Update { root: folder.0.clone(), name: "slot".into(), shown: None, changes: vec![new("header", b"new")] });
+        let mut queue = null();
+        assert_eq!(tasks::create_queue(0, 0, &mut queue), S_OK);
+        let at = block(queue, null_mut(), Some(done));
+        let mut write = None;
+        dispatch_write(tasks::begin(at).unwrap(), update, |job| write = Some(job));
+        tasks::cancel(at);
+        assert_eq!(tasks::status(at, false).0, tasks::xasync::E_PENDING);
+        assert_eq!(tasks::end_queue(queue, false, null_mut(), None), S_OK);
+        let (send, recv) = channel();
+        let handle = queue as usize;
+        let waiter = std::thread::spawn(move || {
+            let hr = tasks::end_queue(handle as *const _, true, null_mut(), None);
+            send.send((hr, DELIVERED.load(Relaxed))).unwrap();
+        });
+        let before_write = recv.recv_timeout(Duration::from_millis(50));
+        write.unwrap()();
+        assert_eq!(before_write, Err(RecvTimeoutError::Timeout));
+        assert_eq!(recv.recv_timeout(Duration::from_secs(5)), Ok((S_OK, 1)));
+        waiter.join().unwrap();
+        assert_eq!(tasks::status(at, true), S_OK);
+        assert_eq!(all(&folder.0, "slot"), [("header".into(), b"new".to_vec())]);
+        tasks::close_queue(queue);
+        // SAFETY: termination waited for the write and its callback.
+        unsafe { drop(Box::from_raw(at)) };
+    }
+
 
     #[test]
     fn the_first_update_keeps_the_rest_of_a_legacy_save() {

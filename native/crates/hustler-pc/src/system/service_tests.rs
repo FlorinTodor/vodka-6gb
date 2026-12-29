@@ -2,7 +2,7 @@ use super::*;
 use windows::core::GUID;
 
 // Independent of the shared declarations so host and guest cannot drift together.
-const PAIRS: [(u128, u128); 21] = [
+const PAIRS: [(u128, u128); 22] = [
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x6fd71f09_7513_49f0_89bc_bfaf5df6f852),
     (0xe349bd1a_fc20_4e40_b99c_4178cc6b409f, 0x1861cf2e_e18b_4834_a9f5_b4a4e6efb4cf),
     (0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b, 0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b),
@@ -24,6 +24,7 @@ const PAIRS: [(u128, u128); 21] = [
     (0x03f0fe74_fdd9_4e5c_b630_f9339c47acc5, 0x35f07670_706e_4bfb_9476_090798c5ebf3),
     (0x1b339674_328d_4283_a200_3171f18d3639, 0x1b339674_328d_4283_a200_3171f18d3639),
     (0xa4f1aee2_4bf1_4485_b008_a7c26d52ac27, 0x22e672d7_b4e3_406c_bd50_8f0d25236f9e),
+    (0x073b7dcb_1fcf_4030_94be_e3c9eb623428, 0x073b7dcb_1fcf_4030_94be_e3c9eb623428),
 ];
 
 fn lookup(provider: u128, interface: u128) -> (HRESULT, usize) {
@@ -84,7 +85,7 @@ fn the_title_and_feature_table_match_native_direct_calls() {
     let has = method!(features, 3, extern "system" fn(This, u32) -> bool);
     for n in (0..=22).chain([u32::MAX]) {
         assert_eq!(has(features, n), title::has(n));
-        assert_eq!(has(features, n), matches!(n, 0..=2 | 4..=16 | 18 | 20));
+        assert_eq!(has(features, n), matches!(n, 0..=16 | 18 | 20));
     }
 }
 
@@ -558,4 +559,116 @@ fn an_offline_photo_request_returns_the_written_sdr_file() {
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(dir.join("screenshots")).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn a_provider_runs_through_the_service_on_a_direct_queue() {
+    use xasync::ProviderData;
+    type Provider = extern "system" fn(u32, *const ProviderData) -> i32;
+    type Begin = extern "system" fn(This, *mut Block, *mut c_void, *const c_void, *const u8, Option<Provider>) -> i32;
+    type Get = extern "system" fn(This, *mut Block, *const c_void, usize, *mut c_void, *mut usize) -> i32;
+    struct Probe {
+        service: This,
+        block: *mut Block,
+        events: Vec<u32>,
+    }
+    extern "system" fn provide(op: u32, data: *const ProviderData) -> i32 {
+        // SAFETY: the manual queue runs on this test's thread. The context outlives cleanup.
+        let data = unsafe { &*data };
+        // SAFETY: the probe belongs to this synchronous dispatch.
+        let this = unsafe { (*data.context.cast::<Probe>()).service };
+        // SAFETY: no concurrent dispatch. End the borrow before reentrant service calls.
+        unsafe { &mut *data.context.cast::<Probe>() }.events.push(op);
+        match op {
+            0 => {
+                // SAFETY: the test's context is live and exclusive at Begin.
+                unsafe { (*data.context.cast::<Probe>()).block = data.block };
+                let schedule = method!(this, 9, extern "system" fn(This, *mut Block, u32) -> i32);
+                return schedule(this, data.block, 0);
+            }
+            1 => {
+                let complete = method!(this, 10, extern "system" fn(This, *mut Block, i32, usize));
+                complete(this, data.block, 0, 1);
+                return xasync::E_PENDING;
+            }
+            // SAFETY: the test passes one writable byte for GetResult.
+            2 => unsafe { data.buffer.cast::<u8>().write(42) },
+            _ => {}
+        }
+        0
+    }
+
+    let this = object(21, &xasync::OBJECT);
+    let begin = method!(this, 7, Begin);
+    let get = method!(this, 11, Get);
+    let mut queue = null();
+    assert_eq!(tasks::create_queue(0, 0, &mut queue), S_OK);
+    let block = tasks::tests::block(queue, null_mut(), None);
+    let mut probe = Probe { service: this, block: null_mut(), events: Vec::new() };
+    let identity = (&raw const probe).cast();
+    assert_eq!(begin(this, block, (&raw mut probe).cast(), identity, null(), Some(provide)), 0);
+    assert_ne!(probe.block, block);
+    assert_eq!(tasks::status(block, false).0, xasync::E_PENDING);
+    assert!(tasks::next_of_queue(queue, 0, 0));
+    let mut size = 0;
+    assert_eq!((tasks::size(block, &mut size), size), (S_OK, 1));
+    let mut byte = 0u8;
+    let out = (&raw mut byte).cast();
+    assert_eq!(get(this, block, null(), 1, out, null_mut()), E_INVALIDARG);
+    assert_eq!(get(this, block, identity, 0, out, null_mut()), E_NOT_SUFFICIENT_BUFFER);
+    assert_eq!(get(this, block, identity, 1, out, null_mut()), 0);
+    assert_eq!((byte, &probe.events[..]), (42, &[0, 1, 2, 4][..]));
+    probe.events.clear();
+    assert_eq!(begin(this, block, (&raw mut probe).cast(), identity, null(), Some(provide)), 0);
+    tasks::cancel(block);
+    assert_eq!(tasks::status(block, true).0, xasync::E_ABORT);
+    assert_eq!(tasks::answered(block, Ok(tasks::Outcome::of(36u64))), S_OK);
+    assert!(tasks::next_of_queue(queue, 0, 0));
+    assert_eq!(probe.events, [0, 3, 4]);
+    assert_eq!(tasks::outcome::<u64>(block), Ok(36));
+    tasks::close_queue(queue);
+    // SAFETY: both calls are finished, with no outstanding callbacks.
+    unsafe { drop(Box::from_raw(block)) };
+}
+
+#[test]
+fn a_service_queue_keeps_direct_save_results_private_and_delivers_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use xasync::Queue;
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn done(_: *mut Block) {
+        DONE.fetch_add(1, SeqCst);
+    }
+    let this = object(21, &xasync::OBJECT);
+    let create = method!(this, 12, extern "system" fn(This, u32, u32, *mut *const Queue) -> i32);
+    let dispatch = method!(this, 16, extern "system" fn(This, *const Queue, u32, u32) -> bool);
+    let status = method!(this, 3, extern "system" fn(This, *mut Block, u8) -> i32);
+    let cancel = method!(this, 5, extern "system" fn(This, *mut Block));
+    let complete = method!(this, 10, extern "system" fn(This, *mut Block, i32, usize));
+    let schedule = method!(this, 9, extern "system" fn(This, *mut Block, u32) -> i32);
+    let mut queue = null();
+    assert_eq!(create(this, 0, 0, &mut queue), 0);
+    let block = tasks::tests::block(queue, null_mut(), Some(done));
+    let write = tasks::begin(block).unwrap();
+    assert!(write.take());
+    cancel(this, block);
+    complete(this, block, xasync::E_ABORT, 0);
+    assert_eq!(schedule(this, block, 0), E_INVALIDARG);
+    assert_eq!(status(this, block, 0), xasync::E_PENDING);
+    write.finish(Ok(tasks::Outcome::of(73u32)));
+    assert_eq!(status(this, block, 1), 0);
+    assert_eq!(DONE.load(SeqCst), 0);
+    assert!(dispatch(this, queue, 1, 0));
+    let mut value = 0u32;
+    assert_eq!(xasync::result(block, null(), &mut value), E_INVALIDARG);
+    assert_eq!(value, 0);
+    assert_eq!(tasks::outcome::<u32>(block), Ok(73));
+    assert_eq!(user::add_async(0, block), S_OK);
+    assert!(tasks::next_of_queue(queue, 1, 0));
+    assert_eq!(user::added(block, &mut 0), S_OK);
+    assert!(!dispatch(this, queue, 1, 0));
+    assert_eq!(DONE.load(SeqCst), 2);
+    tasks::close_queue(queue);
+    // SAFETY: both completion callbacks returned and the results have been taken.
+    unsafe { drop(Box::from_raw(block)) };
 }

@@ -18,7 +18,7 @@ use crate::render::pictures::capture_png;
 use title::language as package_language;
 
 #[path = "../../../../../crates/larp-hle/src/modules/xgame_abi.rs"]
-mod abi;
+pub(super) mod abi;
 mod xgameruntime {
     pub(super) use super::abi::*;
     pub(super) use super::super::{registration as token, text};
@@ -51,7 +51,7 @@ use xgameruntime::{Guid, Interface, Object};
 
 const AREAS: &[&[Interface]] = &[
     speech::INTERFACES, xgameui::INTERFACES, xgame::INTERFACES, xsystem::INTERFACES, xnetworking::INTERFACES, xuser::INTERFACES,
-    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES, display::INTERFACES,
+    storage::INTERFACES, xpackage::INTERFACES, xstore::INTERFACES, display::INTERFACES, xasync::INTERFACES,
 ];
 
 fn display_info(preference: u32) -> Result<Option<[f32; 3]>, ()> {

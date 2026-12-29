@@ -87,6 +87,7 @@ def source_revision():
                      "crates/larp-hle/src/modules/xuser.rs",
                      "crates/larp-hle/src/modules/storage.rs",
                      "crates/larp-hle/src/modules/xpackage.rs",
+                     "crates/larp-hle/src/modules/xasync.rs", "crates/larp-hle/src/modules/xasync/direct.rs",
                      "crates/larp-hle/src/modules/xstore.rs", "crates/larp-hle/src/runtime/manifest.rs",
                      "crates/larp-game/src/manifest.rs",
                      "crates/larp-hle/src/modules/display.rs", "crates/larp-gpu/src/capture/photo/shared.rs",

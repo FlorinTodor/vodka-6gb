@@ -336,17 +336,18 @@ the game takes that as "no service". With it go the calls that made up more than
 
 ### Tasks
 
-`system/tasks.rs`. The game has queues of callbacks with two ports, one for work and one for telling that it is done. A port's callbacks run when
-asked for, on the Windows pool, on the pool one after another, or at once.
+Native's direct calls in `system/tasks.rs` and the task queue service share Normal's `xasync.rs`. Both use
+the same process queue, work and completion ports, monitors, and 0x38-byte blocks. Each port supports
+manual, pooled, serialized and immediate dispatch. Composite queues share ports and retain independent lifetimes.
 
-For work it does not wait for the game hands in a block of 0x38 bytes: queue, context, callback, and room for us, where the answer and the size
-of the outcome stand. **The game frees the block in the callback, or as soon as it reads an answer other than "pending".** Hence:
+Providers receive a private block. Only the completion callback receives the original block. Status is
+published after size, so a caller polling without a callback can reuse its block as soon as it finishes.
+Work retains its original call through cancellation and cleanup. A late worker cannot complete a new call
+at the same address.
 
-- what is needed of the block later is copied when the work begins;
-- the answer is written last, and whoever waits is woken by the address alone (`WaitOnAddress`);
-- work that is called off before it began never looks at the block again.
-
-A callback handed in is always run, also by a queue that has ended: a block is only freed by its own.
+The direct save functions retrieve typed results once. A byte-buffer request cannot consume them.
+Cancellation before dispatch prevents a write. Once a direct write takes its turn in the save order,
+it reports the write result even if the caller requests cancellation.
 
 ### The player
 

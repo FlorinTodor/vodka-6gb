@@ -21,6 +21,7 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const ACCESSIBILITY: u32 = 0;
     const CAPTURE: u32 = 1;
     const TASKS: u32 = 2;
+    const PROVIDERS: u32 = 3;
     const DISPLAY: u32 = 4;
     const GAME: u32 = 5;
     const INVITES: u32 = 6;
@@ -36,7 +37,7 @@ pub(super) extern "system" fn has(part: u32) -> bool {
     const QUEUES: u32 = 16;
     const PLAYER: u32 = 18;
     const EVENTS: u32 = 20;
-    [ACCESSIBILITY, CAPTURE, TASKS, DISPLAY, GAME, INVITES, SAVES, GAME_UI, LAUNCHER, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER, EVENTS]
+    [ACCESSIBILITY, CAPTURE, TASKS, PROVIDERS, DISPLAY, GAME, INVITES, SAVES, GAME_UI, LAUNCHER, NETWORK, PACKAGE, STORAGE, SPEECH, STORE, MACHINE, QUEUES, PLAYER, EVENTS]
         .contains(&part)
 }
 

@@ -778,19 +778,38 @@ async fn import_runtime(
 }
 
 #[tauri::command]
-async fn check_update() -> Reply<updater::UpdateInfo> {
+fn get_update_channel(state: State<'_, Launcher>) -> Reply<updater::UpdateChannel> {
     platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::check()))
-        .await
-        .map_err(|error| error.to_string())?
+    Ok(updater::get_update_channel(&state.base))
 }
 
 #[tauri::command]
-async fn previous_releases() -> Reply<Vec<updater::UpdateInfo>> {
+fn set_update_channel(state: State<'_, Launcher>, channel: updater::UpdateChannel) -> Reply<updater::UpdateChannel> {
     platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::previous_releases()))
-        .await
-        .map_err(|error| error.to_string())?
+    let _settings = settings_write(&state.settings_io)?;
+    reply(updater::set_update_channel(&state.base, channel))
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, Launcher>) -> Reply<updater::UpdateInfo> {
+    platform::authorize_update()?;
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        reply(updater::check_for_channel(updater::get_update_channel(&base)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn previous_releases(state: State<'_, Launcher>) -> Reply<Vec<updater::UpdateInfo>> {
+    platform::authorize_update()?;
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        reply(updater::previous_releases_for_channel(updater::get_update_channel(&base)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -799,12 +818,13 @@ async fn install_update(
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
     version: Option<String>,
+    approval: updater::UpdateApproval,
 ) -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         reply(freeze_for_update(&state, || {
-            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
+            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref(), approval)
         }))
     })
     .await
@@ -1224,6 +1244,8 @@ fn main() {
             cancel_runtime_batch,
             install_runtimes,
             import_runtime,
+            get_update_channel,
+            set_update_channel,
             check_update,
             previous_releases,
             install_update,

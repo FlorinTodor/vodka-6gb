@@ -915,7 +915,10 @@ fn prepare_command_literal_keys() -> Vec<String> {
 
 #[test]
 fn every_key_prepare_command_sets_is_managed() {
-    let literals = prepare_command_literal_keys();
+    let mut literals = prepare_command_literal_keys();
+    let mut game = std::process::Command::new("unused");
+    super::environment::game_options(&mut game, &Default::default());
+    literals.extend(game.get_envs().map(|(key, _)| key.to_str().unwrap().to_owned()));
     // (a sanity check that the scan found the body: these are set on every launch)
     for key in [
         "LARP_LOG",

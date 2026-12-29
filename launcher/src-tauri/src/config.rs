@@ -10,22 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::{self, DEFAULT, SETTINGS};
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
-pub const THEME_TOKENS: &[&str] = &[
-    "bg",
-    "bg-elevated",
-    "surface",
-    "surface-hover",
-    "border",
-    "border-strong",
-    "fg",
-    "fg-muted",
-    "fg-subtle",
-    "accent",
-    "accent-fg",
-    "ok",
-    "warn",
-    "danger",
-];
+use game_options::{theme_preset_supported, valid_theme_color};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -278,22 +263,6 @@ impl Default for LaunchOptions {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default)]
-pub struct Theme {
-    pub preset: String,
-    pub colors: settings::Values,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            preset: "ember".into(),
-            colors: Default::default(),
-        }
-    }
-}
-
 pub(crate) use crate::platform::system_language;
 fn default_language() -> String {
     "auto".into()
@@ -319,7 +288,7 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
 
 #[path = "../../../native/game_options.rs"]
 pub(crate) mod game_options;
-pub use game_options::SUPPORTED_GAME_LANGUAGES;
+pub use game_options::{SUPPORTED_GAME_LANGUAGES, Theme};
 
 pub(crate) const TRIGGER_STRENGTHS: &[&str] = &["strong", "medium", "weak", "off"];
 pub(crate) const LIGHTBAR_MODES: &[&str] = &["dynamic", "off", "blue", "red", "amber", "magenta", "white"];
@@ -639,6 +608,15 @@ impl Config {
             launch.kept_mips_mb = None;
             dirty = true;
         }
+        // Older profiles could list this fallback next to unrelated overrides.
+        let retained = launch.custom_env.split(';').filter(|entry| {
+            !entry.split_once('=').is_some_and(|(name, _)|
+                name.trim().eq_ignore_ascii_case("LARP_XSTORE_LOCAL_DURABLE_IDS"))
+        }).collect::<Vec<_>>().join(";");
+        if retained != launch.custom_env {
+            launch.custom_env = retained;
+            dirty = true;
+        }
         if let Err(why) = custom_env(&launch.custom_env) {
             eprintln!("Repaired invalid launcher config ({scope}): custom_env cleared ({why})");
             launch.custom_env.clear();
@@ -801,20 +779,6 @@ fn resolution_supported(value: &str) -> bool {
         || SETTINGS.iter().any(|def| {
             def.key == "resolution" && def.choices.iter().any(|choice| choice.text == value)
         })
-}
-
-fn theme_preset_supported(value: &str) -> bool {
-    matches!(
-        value,
-        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
-    )
-}
-
-fn valid_theme_color(key: &str, value: &str) -> bool {
-    let digits = value.strip_prefix('#').unwrap_or("");
-    THEME_TOKENS.contains(&key)
-        && digits.len() == 6
-        && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
 fn budget_mb_supported(amount: Option<u64>) -> bool {
@@ -1170,11 +1134,17 @@ mod tests {
         config.launch.custom_env = "LARP_X".into();
         assert!(config.validate().is_err());
         let dir = tempfile::tempdir().unwrap();
-        for (saved, kept) in [("LARP_X", ""), ("LARP_X=1", "LARP_X=1")] {
+        for (saved, kept) in [
+            ("LARP_X", ""),
+            ("LARP_X=1", "LARP_X=1"),
+            ("LARP_XSTORE_LOCAL_DURABLE_IDS=9PLVSSH8849X;LARP_ALLOW_TAA_OFF=1", "LARP_ALLOW_TAA_OFF=1"),
+            ("LARP_X=1; larp_xstore_local_durable_ids =old;LARP_Y=a=b", "LARP_X=1;LARP_Y=a=b"),
+        ] {
             let text = serde_json::json!({"launch": {"vsync": true, "customEnv": saved}}).to_string();
             fs::write(dir.path().join("launcher-config.json"), text).unwrap();
             let config = Config::load(dir.path()).unwrap();
             assert_eq!((config.launch.custom_env.as_str(), config.launch.vsync), (kept, true));
+            assert_eq!(Config::load(dir.path()).unwrap().launch.custom_env, kept);
         }
     }
 

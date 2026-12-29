@@ -62,7 +62,7 @@ const DEFAULT_DSTORAGE_GB: u64 = 15;
 #[path = "../../../dlss_int8.rs"]
 mod int8;
 
-const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, game thread overrides, game language, tearing, recording worker count, offline add-on choices, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
+const USAGE: &str = "vodka-native plan|prepare|play <game folder> [--nvidia | --no-nvidia] [--mfg | --dlss-int8 MODE [--dlss-int8-fg]] [--resolution auto|WIDTHxHEIGHT] [--ultrawide] [--mods [--mods-dir FOLDER]] [--vise-dir FOLDER] [--fetch] [--allow-nvidia-profile] [--warmup-learned] [--dred off|faults|full] [--controller-only[=auto|xbox|playstation] | --bindings FILE] [--intro show|skip] [--shader-progress shown|hidden] [--launcher-config FILE] [--card-budget MB] [--stream-budget MB] [--dstorage-cache-gb GiB]\nFor standalone play or plan, --mods enables DLL and ASI mods in the standalone mods folder. Use --mods-dir with --mods to search an existing absolute folder first.\nUse --vise-dir with a trusted, enabled VISE installation for standalone plan or play. This is independent of --mods.\nFor standalone play or plan, --ultrawide with Auto reads uw-options.ini in the standalone ultrawide folder and uses the display size by default. An explicit preset sets the size directly.\nUse --intro show or --intro skip with plan or play to override Skip intro videos for the first start.\nUse --launcher-config with plan or play to read Skip intro videos, Steadier sound and its audio overrides, game thread overrides, game language, theme, VSync, mip bias, Resizable BAR, learned warmup, Reflex and TAA overrides, tearing, recording worker count, offline add-on choices, desktop resolution and display, ultrawide, budgets, texture cache, shader progress, Rain Fix (on by default), Weather Fix (opt-in), manual GPU diagnostics, the Super Resolution and Ray Reconstruction presets and DualSense triggers, trigger strength, haptics and light bar. Use Play native in the launcher to inherit all 19 DualSense settings.ini choices. Native stays on Series X.\nUse --dstorage-cache-gb only with plan or play. Use 0 to bypass the texture disk cache.\nUse memory budgets only with plan or play. Each takes at least 512 MB.\nUse --bindings with standalone plan or play for an existing absolute .ini file. In-game edits write to this file.\nUse --controller-only only with plan or play. Omit the icon style to keep native prompts.\nUse --dred only with plan or play. Full diagnostics can slow the game.\nOnly prepare --fetch may download Microsoft Direct3D and optional NVIDIA components.\nFor standalone plan or play only, --mfg or --dlss-int8 requires NVIDIA preparation and the matching verified SDK package. Modes are auto-precision, auto-performance, m-int8, m-perf, l-int8 and l-perf. Add --dlss-int8-fg for INT8 frame generation.\nPrepare with --nvidia to remember NVIDIA support. Plan or play with --no-nvidia to skip it once.";
 const TOOLS: [&str; 4] = [
     "hustler.exe",
     "hustler_game.dll",
@@ -189,6 +189,8 @@ struct Session {
     skip_intro: bool,
     audio: [Option<OsString>; AUDIO.len()],
     threads: [Option<OsString>; THREADS.len()],
+    theme: Option<String>,
+    render_options: [Option<OsString>; RENDER_OPTIONS.len()],
     card_budget: Option<u64>,
     stream_budget: Option<u64>,
     dstorage_gb: u64,
@@ -234,6 +236,8 @@ fn enabled(key: &str) -> bool {
 struct Desktop<'a> {
     #[serde(default, rename = "rainFixDefaultV090")]
     rain_fix_default_v090: bool,
+    #[serde(default, borrow)]
+    theme: Option<&'a serde_json::value::RawValue>,
     #[serde(borrow)]
     launch: &'a serde_json::value::RawValue,
 }
@@ -241,6 +245,10 @@ struct Desktop<'a> {
 #[derive(serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Launch {
+    #[serde(skip)]
+    theme: Option<String>,
+    prepare_mode: String,
+    lazy_pipelines: bool,
     resolution: String,
     game_display: serde_json::Value,
     #[serde(flatten)]
@@ -265,6 +273,9 @@ struct Launch {
 impl Default for Launch {
     fn default() -> Self {
         Self {
+            theme: None,
+            prepare_mode: "full".into(),
+            lazy_pipelines: false,
             resolution: "default".into(),
             game_display: serde_json::Value::Null,
             game_options: GameOptions::default(),
@@ -304,6 +315,11 @@ const AUDIO: [(&str, Option<&str>); 11] = [
 const THREADS: [&str; 8] = [
     "LARP_DENORMALS", "LARP_TITLE_PRIORITY_MAX", "LARP_PRIORITY_BOOST", "LARP_CORES",
     "LARP_AUDIO_CORES", "LARP_CARD_TIMES", "LARP_AUDIO_TIMING", "LARP_RECORD_POOL",
+];
+
+const RENDER_OPTIONS: [&str; 6] = [
+    "LARP_ALLOW_TAA_OFF", "LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP",
+    "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP", "LARP_REFLEX_WITH_XEFG",
 ];
 
 fn audio_options(saved: &Launch, inherited: impl Fn(&str) -> Option<OsString>) -> Result<[Option<OsString>; AUDIO.len()]> {
@@ -409,6 +425,9 @@ impl GameOptions {
             game_language: get("LARP_GAME_LANGUAGE").unwrap_or_default(),
             subrender_workers: get("LARP_SUBRENDER_WORKERS").and_then(|v| v.parse().ok()).unwrap_or(0),
             allow_tearing: get("LARP_NO_TEARING").as_deref() != Some("1"),
+            vsync: get("LARP_VSYNC").as_deref() == Some("1"),
+            mip_bias: get("LARP_MIP_BIAS").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()),
+            resizable_bar: get("LARP_RESIZABLE_BAR").as_deref() != Some("off"),
         }
     }
 }
@@ -441,6 +460,13 @@ fn desktop_launch(path: &str) -> Result<Launch> {
     }
     // Never echo the contents of a private configuration in a parse error.
     let mut launch: Launch = serde_json::from_str(desktop.launch.get()).map_err(|_| invalid)?;
+    if let Some(raw) = desktop.theme {
+        if !raw.get().starts_with('{') {
+            return Err(invalid.into());
+        }
+        let theme: game_options::Theme = serde_json::from_str(raw.get()).map_err(|_| invalid)?;
+        launch.theme = Some(theme.overlay());
+    }
     if !desktop.rain_fix_default_v090 {
         launch.rain_fix = true;
     }
@@ -914,6 +940,7 @@ impl Session {
         let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
         // A direct profile may opt out of SDL. It cannot name a DLL directory.
         if config.is_some() {
+            warmup |= saved.prepare_mode == "full" && !saved.lazy_pipelines;
             saved.pad_output.skip_sdl = saved.custom_env.as_str().unwrap_or_default().split(';').any(|entry| {
                 entry.split_once('=').is_some_and(|(name, value)| {
                     name.trim().eq_ignore_ascii_case("LARP_SDL")
@@ -931,6 +958,11 @@ impl Session {
         } else {
             profile_options(&saved, THREADS, THREADS.map(|key| env::var_os(key)), "thread")?
         };
+        let render_options = if hosted || action == Action::Prepare {
+            Default::default()
+        } else {
+            profile_options(&saved, RENDER_OPTIONS, RENDER_OPTIONS.map(|key| env::var_os(key)), "render")?
+        };
         let mut rain_fix = config.map(|_| saved.rain_fix);
         if desktop_stop.is_some() && config.is_none() {
             saved.weather_fix = env::var_os("LARP_WEATHER_FIX").is_some_and(|v| v == "1");
@@ -941,6 +973,7 @@ impl Session {
             };
             saved.pad_output = PadOutput::from_desktop(|name| env::var(name).ok());
             saved.game_options = GameOptions::from_desktop(|name| env::var(name).ok());
+            saved.theme = env::var("LARP_OVERLAY_THEME").ok();
             saved.dlss_preset = env::var("LARP_DLSS_PRESET").ok();
             saved.rr_preset = env::var("LARP_RR_PRESET").ok();
         }
@@ -1021,6 +1054,8 @@ impl Session {
             skip_intro: skip_intro.unwrap_or(saved.skip_intro),
             audio,
             threads,
+            theme: saved.theme,
+            render_options,
             card_budget,
             stream_budget,
             dstorage_gb,
@@ -1126,8 +1161,24 @@ impl Session {
         let mut cmd = child(&dir.join("larp.exe"), &self.root, self.hosted);
         if check || self.action == Action::Prepare {
             GameOptions::default().apply(&mut cmd);
+            cmd.env_remove("LARP_OVERLAY_THEME");
+            for key in RENDER_OPTIONS {
+                cmd.env_remove(key);
+            }
         } else if !self.hosted {
             self.game_options.apply(&mut cmd);
+            if let Some(theme) = &self.theme {
+                cmd.env("LARP_OVERLAY_THEME", theme);
+            }
+            for (key, value) in RENDER_OPTIONS.into_iter().zip(&self.render_options) {
+                let Some(value) = value else { continue };
+                if key != "LARP_ALLOW_TAA_OFF" && (!self.nvidia || self.skip_nvidia) {
+                    continue;
+                }
+                if key != "LARP_REFLEX_WITH_XEFG" || value == "1" {
+                    cmd.env(key, value);
+                }
+            }
         }
         cmd.env_remove("LARP_DISPLAY").env_remove("LARP_WINDOW_MEMORY");
         if !check && self.action != Action::Prepare {
@@ -1229,13 +1280,8 @@ impl Session {
             // Hosted play already has the launcher's environment. For SR
             // "default" means Auto. Only RR uses that word to ask NVIDIA.
             if !self.hosted && !check && self.action != Action::Prepare {
-                if env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|value| value == "1") {
-                    cmd.env("LARP_REFLEX_WITH_XEFG", "1");
-                }
-                for key in ["LARP_SL_REFLEX_LIMIT", "LARP_SL_REFLEX_SLEEP", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_REFLEX_CPU_SLEEP", "LARP_RR_RAW"] {
-                    if let Some(value) = env::var_os(key) {
-                        cmd.env(key, value);
-                    }
+                if let Some(value) = env::var_os("LARP_RR_RAW") {
+                    cmd.env("LARP_RR_RAW", value);
                 }
                 if let Some(preset @ ("J" | "K" | "L" | "M")) = self.dlss_preset.as_deref() {
                     cmd.env("LARP_DLSS_PRESET", preset);

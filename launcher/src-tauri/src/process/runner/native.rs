@@ -92,6 +92,10 @@ fn play_command(
         .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
     cmd.env_remove("LARP_DISPLAY");
     crate::process::environment::game_options(&mut cmd, launch);
+    cmd.env("LARP_OVERLAY_THEME", config.theme.overlay());
+    if launch.prepare_mode == "full" && !launch.lazy_pipelines {
+        cmd.arg("--warmup-learned");
+    }
     if let Some(display) = crate::displays::launch_value(&launch.game_display) {
         cmd.env("LARP_DISPLAY", display);
     }
@@ -107,6 +111,8 @@ fn play_command(
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
+            "LARP_SL_REFLEX_LIMIT" | "LARP_SL_REFLEX_SLEEP" | "LARP_SL_REFLEX_MARKERS_OPT"
+            | "LARP_REFLEX_CPU_SLEEP" | "LARP_REFLEX_WITH_XEFG" | "LARP_ALLOW_TAA_OFF" => cmd.env(key, value),
             "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST"
             | "LARP_CORES" | "LARP_AUDIO_CORES" | "LARP_CARD_TIMES" | "LARP_AUDIO_TIMING"
             | "LARP_RECORD_POOL" => cmd.env(key, value),
@@ -1281,10 +1287,24 @@ mod tests {
             saved.launch.subrender_workers = if active { 6 } else { 0 };
             saved.launch.game_language = if active { "es-MX" } else { "auto" }.into();
             saved.launch.allow_tearing = !active;
+            saved.launch.vsync = active;
+            saved.launch.mip_bias = active.then_some(-0.5);
+            saved.launch.resizable_bar = !active;
+            saved.theme.preset = "paper".into();
+            saved.theme.colors.insert("accent".into(), "#abcdef".into());
+            saved.launch.lazy_pipelines = !active;
+            saved.launch.custom_env = "larp_sl_reflex_limit=40;LARP_ALLOW_TAA_OFF=1;LARP_SL_UNKNOWN=1".into();
             let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            assert_eq!(cmd.get_args().any(|arg| arg == "--warmup-learned"), active);
+            for (key, value) in [("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
+                ("LARP_SL_REFLEX_LIMIT", "40"), ("LARP_ALLOW_TAA_OFF", "1")] {
+                assert!(cmd.get_envs().any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new(value))), "{key}");
+            }
+            assert!(!cmd.get_envs().any(|(key, _)| key == "LARP_SL_UNKNOWN"));
             for (key, value) in [
                 ("LARP_GAME_LANGUAGE", "es-MX"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "6"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
+                ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
             ] {
                 let actual = cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v);
                 assert_eq!(actual, Some(active.then(|| std::ffi::OsStr::new(value))), "{key}");
@@ -1536,6 +1556,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut c = Config::default();
+        c.launch.prepare_mode = "balanced".into();
         c.paths.game_dir = base.join("game");
         c.paths.data_dir = base.join("data");
         c.paths.bindings = base.join("custom.ini");
@@ -1585,6 +1606,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut c = Config::default();
+        c.launch.prepare_mode = "balanced".into();
         c.paths.game_dir = base.join("game");
         c.paths.data_dir = base.join("data");
         std::fs::create_dir(&c.paths.data_dir).unwrap();
@@ -1626,6 +1648,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("runner");
         let mut config = Config::default();
+        config.launch.prepare_mode = "balanced".into();
         config.paths.larp_exe = root.join("vodka-continued.exe");
         config.paths.mods_dir = dir.path().join("extra mods");
         config.paths.game_dir = dir.path().join("game");
@@ -1694,9 +1717,11 @@ mod tests {
                 "play",
                 config.paths.game_dir.to_str().unwrap(),
                 "--desktop-stop",
-                "id"
+                "id",
+                "--warmup-learned"
             ]
         );
+        config.launch.prepare_mode = "balanced".into();
         config.launch.ultrawide = true;
         assert_eq!(&args(&config)[4..], ["--ultrawide"]);
         for size in ["3840x1080", "5120x1440", "3440x1440", "2880x1920", "1600x1200"] {

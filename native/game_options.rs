@@ -1,6 +1,66 @@
 //! Active game settings shared by the desktop and standalone launchers.
 use std::process::Command;
 
+// VODKA Continued, 2026-12-29. Share the launcher's overlay theme checks with standalone Play.
+const THEME_TOKENS: &[&str] = &[
+    "bg",
+    "bg-elevated",
+    "surface",
+    "surface-hover",
+    "border",
+    "border-strong",
+    "fg",
+    "fg-muted",
+    "fg-subtle",
+    "accent",
+    "accent-fg",
+    "ok",
+    "warn",
+    "danger",
+];
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, serde::Serialize)]
+#[serde(default)]
+pub struct Theme {
+    pub preset: String,
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            preset: "ember".into(),
+            colors: Default::default(),
+        }
+    }
+}
+
+pub(crate) fn theme_preset_supported(value: &str) -> bool {
+    matches!(
+        value,
+        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
+    )
+}
+
+pub(crate) fn valid_theme_color(key: &str, value: &str) -> bool {
+    let digits = value.strip_prefix('#').unwrap_or("");
+    THEME_TOKENS.contains(&key)
+        && digits.len() == 6
+        && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+}
+
+impl Theme {
+    pub(crate) fn overlay(&self) -> String {
+        let mut value = if theme_preset_supported(&self.preset) { self.preset.clone() } else { Self::default().preset };
+        for (key, color) in &self.colors {
+            if valid_theme_color(key, color) {
+                value.push_str(&format!(";{key}={color}"));
+            }
+        }
+        value
+    }
+}
+
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
     "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",
     "pl-PL", "ko-KR", "zh-CN", "zh-TW",
@@ -17,6 +77,9 @@ pub(crate) struct GameOptions {
     pub subrender_workers: u8,
     pub game_language: String,
     pub allow_tearing: bool,
+    pub vsync: bool,
+    pub mip_bias: Option<f32>,
+    pub resizable_bar: bool,
 }
 
 impl Default for GameOptions {
@@ -27,13 +90,17 @@ impl Default for GameOptions {
             subrender_workers: 0,
             game_language: "auto".into(),
             allow_tearing: true,
+            vsync: false,
+            mip_bias: None,
+            resizable_bar: true,
         }
     }
 }
 
 impl GameOptions {
     pub(crate) fn apply(&self, child: &mut Command) {
-        for key in ["LARP_OWNED", "LARP_XSTORE_LOCAL_DURABLE_IDS", "LARP_SUBRENDER_WORKERS", "LARP_GAME_LANGUAGE", "LARP_NO_TEARING"] {
+        for key in ["LARP_OWNED", "LARP_XSTORE_LOCAL_DURABLE_IDS", "LARP_SUBRENDER_WORKERS", "LARP_GAME_LANGUAGE", "LARP_NO_TEARING",
+            "LARP_VSYNC", "LARP_MIP_BIAS", "LARP_RESIZABLE_BAR"] {
             child.env_remove(key);
         }
         let owned = [(self.ultimate_edition, ULTIMATE), (self.vice_city_pack, VICE_CITY)]
@@ -51,6 +118,15 @@ impl GameOptions {
         }
         if !self.allow_tearing {
             child.env("LARP_NO_TEARING", "1");
+        }
+        if self.vsync {
+            child.env("LARP_VSYNC", "1");
+        }
+        if let Some(bias) = self.mip_bias.filter(|n| n.is_finite()) {
+            child.env("LARP_MIP_BIAS", bias.to_string());
+        }
+        if !self.resizable_bar {
+            child.env("LARP_RESIZABLE_BAR", "off");
         }
     }
 }
@@ -82,6 +158,7 @@ mod tests {
                         ultimate_edition: flags & 1 != 0,
                         vice_city_pack: flags & 2 != 0,
                         subrender_workers: workers,
+                        ..GameOptions::default()
                     };
                     let mut cmd = Command::new("unused");
                     options.apply(&mut cmd);

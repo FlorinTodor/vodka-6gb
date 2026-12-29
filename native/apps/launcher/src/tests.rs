@@ -1050,6 +1050,8 @@ fn game_options_survive_separate_play_restarts_and_stay_out_of_validation() {
     let settings = [
         ("LARP_GAME_LANGUAGE", "fr-FR"), ("LARP_NO_TEARING", "1"),
         ("LARP_SUBRENDER_WORKERS", "8"), ("LARP_OWNED", "9PLVSSH8849X"),
+        ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+        ("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
     ];
     if env::var_os(CHILD).is_none() {
         let output = Command::new(env::current_exe().unwrap())
@@ -1079,10 +1081,14 @@ fn game_options_follow_the_active_profile_only_during_play() {
     let active = serde_json::json!({
         "ultimateEdition": true, "viceCityPack": true, "allowTearing": false,
         "subrenderWorkers": 7, "gameLanguage": "pt-BR",
+        "vsync": true, "mipBias": -0.5, "resizableBar": false,
     });
     for enabled in [true, false] {
         let selected = if enabled { active.clone() } else { serde_json::json!({}) };
-        let data = serde_json::json!({"launch": selected, "profiles": {"inactive": active}});
+        let theme = enabled.then(|| serde_json::json!({
+            "preset": "paper", "colors": {"accent":"#abcdef", "bg":"#gggggg", "unused":"#123456"}
+        }));
+        let data = serde_json::json!({"launch": selected, "theme": theme, "profiles": {"inactive": active}});
         fs::write(&path, data.to_string()).unwrap();
         let session = dir.session("play", &config).unwrap();
         for check in [false, true, false] {
@@ -1090,12 +1096,51 @@ fn game_options_follow_the_active_profile_only_during_play() {
             for (key, value) in [
                 ("LARP_GAME_LANGUAGE", "pt-BR"), ("LARP_NO_TEARING", "1"),
                 ("LARP_SUBRENDER_WORKERS", "7"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
+                ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+                ("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
             ] {
                 let actual = cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
                 assert_eq!(actual, (enabled && !check).then(|| OsStr::new(value)), "{key}");
             }
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), data.to_string());
+    }
+}
+
+#[test]
+fn game_options_limit_render_overrides_and_warmup_to_supported_play() {
+    let dir = Folder::new("render profile");
+    let path = dir.0.join("launcher-config.json");
+    let args = ["--launcher-config", path.to_str().unwrap()];
+    let custom = format!("LARP_NOT_LISTED=1;{}", RENDER_OPTIONS.map(|key| format!("{key}=1")).join(";"));
+    for (mode, lazy, learned) in [("full", false, true), ("full", true, false), ("balanced", false, false)] {
+        let profile = serde_json::json!({"launch": {
+            "prepareMode": mode, "lazyPipelines": lazy, "customEnv": custom,
+        }});
+        fs::write(&path, profile.to_string()).unwrap();
+        for gpu in ["--nvidia", "--no-nvidia"] {
+            for action in ["plan", "play"] {
+                let session = dir.session(action, &[args[0], args[1], gpu]).unwrap();
+                for check in [false, true, false] {
+                    let cmd = session.runtime(&dir.0, check);
+                    let enabled = |key: &str| cmd.get_envs().any(|(k,v)| k == key && v == Some(OsStr::new("1")));
+                    assert_eq!(enabled("VODKA_NATIVE_WARMUP_LEARNED"), learned && !check);
+                    assert!(!enabled("LARP_NOT_LISTED"));
+                    for key in RENDER_OPTIONS {
+                        assert_eq!(enabled(key), !check && (gpu == "--nvidia" || key == "LARP_ALLOW_TAA_OFF"), "{key}");
+                    }
+                }
+            }
+        }
+        assert!(dir.session("play", &[args[0], args[1], "--warmup-learned"]).unwrap().warmup);
+    }
+    for invalid in [
+        r#"{"launch":{"customEnv":"LARP_SL_REFLEX_LIMIT=1;larp_sl_reflex_limit=0"}}"#,
+        r#"{"launch":{"customEnv":"LARP_ALLOW_TAA_OFF="}}"#,
+        r#"{"launch":{},"theme":["paper",{}]}"#,
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(dir.session("play", &args).is_err());
     }
 }
 

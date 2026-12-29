@@ -57,15 +57,6 @@ pub(super) fn apply_truekeys_compat(
     true
 }
 
-pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
-    let mut parts = Vec::with_capacity(1 + theme.colors.len());
-    parts.push(theme.preset.clone());
-    for (key, value) in &theme.colors {
-        parts.push(format!("{key}={value}"));
-    }
-    parts.join(";")
-}
-
 /// The `LARP_*` variables `prepare_command` sets (or leaves unset on purpose) from the
 /// launcher's settings. The settings page's own launch keys (`SETTINGS` entries with an `env`,
 /// such as `LARP_RESOLUTION`) are managed too, through [`is_managed_larp_env`].
@@ -89,6 +80,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_INT8_DIR",
     "LARP_DLSS_INT8_FG",
     "LARP_OWNED",
+    "LARP_XSTORE_LOCAL_DURABLE_IDS",
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
@@ -213,6 +205,9 @@ pub(super) fn game_options(child: &mut Command, launch: &config::LaunchOptions) 
         game_language: launch.game_language.clone(),
         subrender_workers: launch.subrender_workers,
         allow_tearing: launch.allow_tearing,
+        vsync: launch.vsync,
+        mip_bias: launch.mip_bias,
+        resizable_bar: launch.resizable_bar,
     }
     .apply(child);
 }
@@ -436,7 +431,7 @@ fn build_for_adapter(
         if let Some(bindings) = bindings_file {
             child.env("LARP_MNK_BINDINGS", bindings);
         }
-        child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+        child.env("LARP_OVERLAY_THEME", config.theme.overlay());
     }
 
     // Balanced looks up Play's warm manifest before checking previously drawn shaders.
@@ -543,9 +538,6 @@ fn build_for_adapter(
             child.env("LARP_MODS_DIR", dir);
         }
     }
-    if let Some(bias) = launch.mip_bias {
-        child.env("LARP_MIP_BIAS", bias.to_string());
-    }
     // GPU crash diagnostics: the engine's device-removed data (DRED) switch,
     // set only when on. Not managed: a `LARP_D3D12_DRED` a user set by hand,
     // whatever its value, is a diagnostic override and reaches the game as is.
@@ -556,6 +548,9 @@ fn build_for_adapter(
     gpu_details::apply_full(&mut child, launch, user_details.as_deref());
     playstation_input(&mut child, launch);
     if !crate::platform::WRAPPED && kind == Kind::Shaders {
+        if let Some(bias) = launch.mip_bias {
+            child.env("LARP_MIP_BIAS", bias.to_string());
+        }
         return Ok(child);
     }
 
@@ -567,12 +562,6 @@ fn build_for_adapter(
     }
     if launch.no_letterbox {
         child.env("LARP_NO_LETTERBOX", "1");
-    }
-    if launch.vsync {
-        child.env("LARP_VSYNC", "1");
-    }
-    if !launch.resizable_bar {
-        child.env("LARP_RESIZABLE_BAR", "off");
     }
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");

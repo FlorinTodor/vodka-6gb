@@ -559,6 +559,14 @@ A crash is written down first; then the same is done as far as it goes, by a thr
 what the others need. When the game has made no progress for half a minute, a thread of the engine's ends it by a crash on purpose (it writes to address
 nought at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says where every thread is (`larp_loader::dump_stacks`).
 
+## Play preferences
+
+Play native and standalone `--launcher-config` use the saved VSync, mip bias, Resizable BAR and overlay theme.
+Full preparation warms learned pipelines unless lazy pipelines are enabled. Standalone `--warmup-learned`
+can also request that warmup explicitly. The active profile can override `LARP_ALLOW_TAA_OFF` and, on NVIDIA,
+`LARP_SL_REFLEX_LIMIT`, `LARP_SL_REFLEX_SLEEP`, `LARP_SL_REFLEX_MARKERS_OPT`, `LARP_REFLEX_CPU_SLEEP` and
+`LARP_REFLEX_WITH_XEFG`. Only `1` opts into Reflex with XeSS frame generation. These choices stay out of validation.
+
 ## Threads
 
 Set thread overrides in the active launcher's custom environment or before starting Native. Standalone

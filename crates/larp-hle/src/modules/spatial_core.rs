@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Flush shared stereo only through the frames submitted before reset.
 //! Pure parts of the spatial-audio bridge (`spatial.rs`): the activation
 //! block the title passes, the bed-to-stereo downmix, the low-shelf EQ, the
 //! single-producer ring between the title's render thread and the WASAPI
@@ -143,6 +144,7 @@ impl Biquad {
 /// Single-producer, single-consumer ring of stereo frames. The producer is
 /// the title's render thread, the consumer the output thread. A flush moves
 /// the start of the next pop, but only the consumer can release slots.
+/// A reset that holds the consumer's lock can release them at once (`clear`).
 pub struct StereoRing {
     slots: Box<[UnsafeCell<[f32; 2]>]>,
     mask: usize,
@@ -234,8 +236,17 @@ impl StereoRing {
             });
     }
 
+    /// As a reset without the consumer's lock would do it.
+    #[cfg(test)]
     pub fn request_flush(&self) {
         self.advance_next_read(self.written.load(Ordering::Acquire));
+    }
+
+    /// Consumer only. Discard through this position, leaving later submissions intact.
+    pub fn clear(&self) {
+        let end = self.written.load(Ordering::Acquire);
+        self.advance_next_read(end);
+        self.read.store(end, Ordering::Release);
     }
 }
 
@@ -459,7 +470,7 @@ mod tests {
     fn ring_flush_drops_pending() {
         let r = StereoRing::new(8);
         r.push(&[[1.0, 1.0]; 5]);
-        r.request_flush();
+        r.clear();
         let mut out = [[9.0; 2]; 4];
         assert_eq!(r.pop(&mut out), 0);
         assert_eq!(r.push(&[[2.0, 2.0]; 2]), 2);
@@ -568,6 +579,20 @@ mod tests {
         assert_eq!(r.pop(&mut out), 1);
         assert_eq!(out[0], [2.0; 2]);
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn reset_keeps_audio_submitted_before_the_next_output_pass() {
+        let ring = StereoRing::new(8);
+        let mut out = [[0.0; 2]; 8];
+        for i in 1..=32 {
+            let after = [[i as f32, 1.0]; 2];
+            assert_eq!(ring.push(&[[0.0; 2]; 5]), 5);
+            ring.clear();
+            assert_eq!(ring.push(&after), 2);
+            assert_eq!(ring.pop(&mut out), 2);
+            assert_eq!(&out[..2], &after);
+        }
     }
 
     #[test]

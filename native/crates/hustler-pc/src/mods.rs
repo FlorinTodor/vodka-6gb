@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep the standalone VISE choice separate from ordinary mod folders.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 //! Native mods: every `.dll` and `.asi` in the `mods` folder beside
 //! the installation or program (after the configured folder) is loaded before the title
@@ -218,23 +219,31 @@ fn load_vise(root: &Path, identity: &str) -> Option<ModEvent> {
     })
 }
 
+// Desktop play uses the same installation for both. Selecting VISE on the command
+// line must never opt in to DLLs from another installation's mods folder.
+fn mod_roots(install: Option<PathBuf>, selected: Option<PathBuf>, exclusive: bool) -> (Option<PathBuf>, Option<PathBuf>) {
+    if exclusive {
+        return (None, None);
+    }
+    let default = install.as_ref().map(|dir| dir.join("mods")).or_else(|| beside_program("mods"));
+    let vise = selected.or(install).filter(|dir| dir.is_absolute());
+    (default, vise)
+}
+
 /// A nonempty exclusive override also excludes the installation's VISE adapter.
 pub fn load_mods() {
     let custom = folder("LARP_MODS_DIR");
     let only = custom.is_some() && enabled("LARP_MODS_DIR_ONLY");
-    let install = folder("VODKA_NATIVE_INSTALL_DIR").filter(|_| !only);
-    // Both launchers keep mods outside the generated cache. A direct
-    // invocation of the game still uses its adjacent mods folder.
-    let default = install.as_ref().map(|d| d.join("mods")).or_else(|| beside_program("mods"));
+    let (default, vise_dir) = mod_roots(folder("VODKA_NATIVE_INSTALL_DIR"), folder("VODKA_NATIVE_VISE_DIR"), only);
     // Normal's Native mods switch is independent of the VISE loader.
     let dirs = if enabled("LARP_NO_MODS") {
         tracing::info!("native mods: off (LARP_NO_MODS=1)");
         [None, None]
     } else {
-        [custom, default.filter(|_| !only)]
+        [custom, default]
     };
     let mut seen = HashSet::new();
-    let vise = install.zip(std::env::var("VODKA_NATIVE_VISE").ok())
+    let vise = vise_dir.zip(std::env::var("VODKA_NATIVE_VISE").ok())
         .filter(|(_, identity)| !identity.is_empty() && !enabled("VISE_XINPUT_NO_BOOTSTRAP"));
     let folders: Vec<Vec<PathBuf>> = dirs.into_iter().flatten()
         .filter(|dir| {
@@ -286,6 +295,20 @@ mod tests {
         let (late, now) = split_late(vec![paths(&["a/Sixm.dll", "a/menu.asi"]), paths(&["b/sixm_host.dll", "b/sixm.dll.txt", "b/x.dll"])]);
         assert_eq!(late, [paths(&["a/Sixm.dll"]), paths(&["b/sixm_host.dll"])]);
         assert_eq!(now, [paths(&["a/menu.asi"]), paths(&["b/sixm.dll.txt", "b/x.dll"])]);
+    }
+
+    #[test]
+    fn vise_and_standard_folders_are_independent() {
+        let base = std::env::temp_dir();
+        let install = base.join("installation");
+        let standalone = base.join("standalone");
+        let desktop = super::mod_roots(Some(install.clone()), None, false);
+        assert_eq!(desktop, (Some(install.join("mods")), Some(install.clone())));
+        let both = super::mod_roots(Some(standalone.clone()), Some(install.clone()), false);
+        assert_eq!(both, (Some(standalone.join("mods")), Some(install.clone())));
+        assert_eq!(super::mod_roots(None, Some(install.clone()), false).1, Some(install.clone()));
+        assert_eq!(super::mod_roots(Some(standalone.clone()), Some(install), true), (None, None));
+        assert_eq!(super::mod_roots(Some(standalone), Some("relative".into()), false).1, None);
     }
 
     #[cfg(all(windows, target_pointer_width = "64"))]
@@ -360,6 +383,7 @@ mod tests {
             .args(["--exact", "mods::tests::win64_mod_loading", "--nocapture"])
             .env_remove("LARP_MODS_DIR").env_remove("LARP_MODS_DIR_ONLY").env_remove("LARP_NO_MODS")
             .env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE")
+            .env_remove("VODKA_NATIVE_VISE_DIR")
             .output().unwrap();
         let log = String::from_utf8_lossy(&standalone.stdout);
         assert!(standalone.status.success() && log.contains("attached local.dll in mods") && !log.contains("attached installed.dll"), "{log}");
@@ -370,6 +394,7 @@ mod tests {
                 .env("LARP_MODS_DIR_ONLY", if only { "1" } else { "0" })
                 .env("LARP_NO_MODS", if off { "1" } else { "0" })
                 .env("VODKA_NATIVE_INSTALL_DIR", dir.join("install"))
+                .env_remove("VODKA_NATIVE_VISE_DIR")
                 .env("VODKA_NATIVE_VISE", if vise { identity.as_str() } else { "" })
                 .env("VISE_XINPUT_NO_BOOTSTRAP", if suppress { "1" } else { "0" })
                 .output().unwrap();

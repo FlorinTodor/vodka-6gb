@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-29. Append active desktop picture choices for separate Play.
+// VODKA Continued, 2026-12-29. Append skuza-oss's draw and density percentages (225e47f8).
+// VODKA Continued, 2026-12-28. Pass the active profile's Rain Fix override separately from its launch fallback.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Pass desktop image quality choices to Native, including Sinkleberg's RR and sharpening integrations.
@@ -156,7 +159,28 @@ pub(crate) const LATENCY: [(&str, u8); 2] = [("reflex", 1), ("anti_lag", 1)];
 const WITH_LATENCY: usize = WITH_IMAGE_QUALITY + LATENCY.len();
 pub(crate) const GENERATION: [(&str, u8); 2] = [("frame_generation", 1), ("frame_generator", 1)];
 const WITH_GENERATION: usize = WITH_LATENCY + GENERATION.len();
-const SIZE: usize = WITH_GENERATION + 1;
+const WITH_RAW: usize = WITH_GENERATION + 1;
+const WITH_RAIN: usize = WITH_RAW + 1;
+pub(crate) const WORLD: [(&str, u8); 3] = [("draw_scale", 100), ("crowd_density", 100), ("traffic_density", 100)];
+const WITH_WORLD: usize = WITH_RAIN + WORLD.len();
+// Native choice values, with blur strength in quarters and filter reduction in whole percent.
+pub(crate) const PICTURE: [(&str, u8); 14] = [
+    ("display_mode", 1),
+    ("gamma", 1),
+    ("frame_pacing", 1),
+    ("texture_detail", 1),
+    ("texture_sharpness", 1),
+    ("anisotropic_filtering", 1),
+    ("full_reflections", 1),
+    ("color_filter", 1),
+    ("motion_blur", 1),
+    ("motion_blur_scale", 4),
+    ("motion_blur_limit", 1),
+    ("scaling_mode", 1),
+    ("taa", 1),
+    ("sync_interval", 1),
+];
+const SIZE: usize = WITH_WORLD + PICTURE.len();
 
 pub(crate) fn neural_code(value: f64, unit: u8) -> u8 {
     // Skin detail Auto (-1) must be distinct from both 0% and UNSET.
@@ -222,6 +246,9 @@ pub(crate) struct Defaults {
     pub(crate) latency: [u8; LATENCY.len()],
     pub(crate) generation: [u8; GENERATION.len()],
     pub(crate) raw_reflections: Option<bool>,
+    pub(crate) rain_fix: Option<bool>,
+    pub(crate) world: [u8; WORLD.len()],
+    pub(crate) picture: [u8; PICTURE.len()],
 }
 
 impl Default for Defaults {
@@ -250,6 +277,9 @@ impl Default for Defaults {
             latency: [UNSET; LATENCY.len()],
             generation: [UNSET; GENERATION.len()],
             raw_reflections: None,
+            rain_fix: None,
+            world: [UNSET; WORLD.len()],
+            picture: [UNSET; PICTURE.len()],
         }
     }
 }
@@ -326,6 +356,9 @@ impl Channel {
             latency,
             generation,
             raw_reflections,
+            rain_fix,
+            world,
+            picture,
         }) = defaults
         {
             channel.with_bytes::<SIZE, _>(|bytes| {
@@ -383,6 +416,10 @@ impl Channel {
                     byte.store(value.wrapping_add(1), Ordering::Release);
                 }
                 bytes[WITH_GENERATION].store(raw_reflections.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
+                bytes[WITH_RAW].store(rain_fix.map_or(0, |on| u8::from(on) + 1), Ordering::Release);
+                for (byte, value) in bytes[WITH_RAIN..].iter().zip(world.into_iter().chain(picture)) {
+                    byte.store(value.wrapping_add(1), Ordering::Release);
+                }
                 for (slot, value) in bytes.iter().zip(keys) {
                     slot.store(value, Ordering::Release);
                 }
@@ -487,11 +524,31 @@ impl Channel {
     }
 
     pub(crate) fn raw_reflections(&self) -> Option<bool> {
-        match self.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].load(Ordering::Acquire)).ok()? {
+        match self.with_bytes::<WITH_RAW, _>(|bytes| bytes[WITH_GENERATION].load(Ordering::Acquire)).ok()? {
             1 => Some(false),
             2 => Some(true),
             _ => None,
         }
+    }
+
+    pub(crate) fn rain_fix(&self) -> Option<bool> {
+        match self.with_bytes::<WITH_RAIN, _>(|bytes| bytes[WITH_RAW].load(Ordering::Acquire)).ok()? {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn world(&self) -> [u8; WORLD.len()] {
+        self.with_bytes::<WITH_WORLD, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_RAIN + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; WORLD.len()])
+    }
+
+    pub(crate) fn picture(&self) -> [u8; PICTURE.len()] {
+        self.with_bytes::<SIZE, _>(|bytes| {
+            std::array::from_fn(|i| bytes[WITH_WORLD + i].load(Ordering::Acquire).wrapping_sub(1))
+        }).unwrap_or([UNSET; PICTURE.len()])
     }
 
     pub(crate) fn latency(&self) -> [u8; LATENCY.len()] {
@@ -631,16 +688,41 @@ mod tests {
         assert_eq!(game.generation(), [UNSET; GENERATION.len()]);
         assert_eq!(game.latency(), [UNSET, 1]);
         assert_eq!(game.raw_reflections(), None);
+        assert_eq!(game.rain_fix(), None);
+        assert_eq!(game.world(), [UNSET; WORLD.len()]);
+    }
+
+    #[test]
+    fn older_desktop_preserves_rain_without_draw_or_density_overrides() {
+        let id = format!("{:032x}", GUID::new().unwrap().to_u128());
+        let name = HSTRING::from(format!(r"Local\VodkaNativeKeys-v1-{id}"));
+        // SAFETY: private fixture with the previous mapping length.
+        let desktop = unsafe {
+            let raw = CreateFileMappingW(
+                INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, WITH_RAIN as u32, &name,
+            ).unwrap();
+            Channel(OwnedHandle::from_raw_handle(raw.0))
+        };
+        desktop.with_bytes::<WITH_RAIN, _>(|bytes| bytes[WITH_RAW].store(1, Ordering::Release)).unwrap();
+        let game = Channel::connect(&id, None).unwrap();
+        assert_eq!(game.rain_fix(), Some(false));
+        assert_eq!(game.world(), [UNSET; WORLD.len()]);
+        assert_eq!(game.picture(), [UNSET; PICTURE.len()]);
     }
 
     #[test]
     fn raw_reflections_preserve_off_and_the_existing_generation_pair() {
         for choice in [None, Some(true), Some(false)] {
             let id = format!("{:032x}", GUID::new().unwrap().to_u128());
-            let defaults = Defaults { generation: [3, 1], raw_reflections: choice, ..Defaults::default() };
+            let rain_fix = choice.map(|on| !on);
+            let defaults = Defaults { generation: [3, 1], raw_reflections: choice, rain_fix, ..Defaults::default() };
             let desktop = Channel::connect(&id, Some(defaults)).unwrap();
             let game = Channel::connect(&id, None).unwrap();
             assert_eq!(game.generation(), [3, 1]);
+            assert_eq!(game.raw_reflections(), choice);
+            assert_eq!(game.rain_fix(), rain_fix);
+            desktop.with_bytes::<SIZE, _>(|bytes| bytes[WITH_RAW].store(3, Ordering::Release)).unwrap();
+            assert_eq!(game.rain_fix(), None);
             assert_eq!(game.raw_reflections(), choice);
             desktop.with_bytes::<SIZE, _>(|bytes| bytes[WITH_GENERATION].store(3, Ordering::Release)).unwrap();
             assert_eq!(game.raw_reflections(), None);
@@ -675,6 +757,9 @@ mod tests {
             latency: [2, 0],
             generation: [5, 1],
             raw_reflections: Some(true),
+            rain_fix: Some(false),
+            world: [125, 0, 150],
+            picture: [0, 30, 1, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, UNSET],
             dualsense: [2, 7, 31, 13, UNSET, 0, 15, 10, 8, 2, 100, 1, 0, 0, 1, 3, 5, 7, 1],
             buttons: Some(std::array::from_fn(|set| std::array::from_fn(|i| ((set + i) % 16 + 1) as u8))),
         };
@@ -698,12 +783,16 @@ mod tests {
             assert_eq!(game.camera(), defaults.camera);
             assert_eq!(game.warp(), defaults.warp);
             assert_eq!(game.shadow_smoothing(), defaults.shadow_smoothing);
+            assert_eq!(game.rain_fix(), defaults.rain_fix);
             assert_eq!(game.effects(), defaults.effects);
             assert_eq!(game.neural(), defaults.neural);
             assert_eq!(game.image_quality(), defaults.image_quality);
             assert_eq!(game.latency(), defaults.latency);
             assert_eq!(game.generation(), defaults.generation);
-        assert_eq!(game.raw_reflections(), defaults.raw_reflections);
+            assert_eq!(game.raw_reflections(), defaults.raw_reflections);
+            assert_eq!(game.rain_fix(), defaults.rain_fix);
+            assert_eq!(game.world(), defaults.world);
+            assert_eq!(game.picture(), defaults.picture);
             game.report(vk).unwrap();
             assert_eq!(desktop.read().unwrap()[3], vk);
         }
@@ -723,6 +812,9 @@ mod tests {
         assert_eq!(game.camera(), [None; CAMERA.len()]);
         assert_eq!(game.warp(), [UNSET; WARP.len()]);
         assert_eq!(game.shadow_smoothing(), None);
+        assert_eq!(game.rain_fix(), None);
+        assert_eq!(game.world(), [UNSET; WORLD.len()]);
+        assert_eq!(game.picture(), [UNSET; PICTURE.len()]);
         assert_eq!(game.effects(), [UNSET; EFFECTS.len()]);
         assert_eq!(game.neural(), [UNSET; NEURAL.len()]);
         assert_eq!(game.image_quality(), [UNSET; IMAGE_QUALITY.len()]);

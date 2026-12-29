@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use the shared notice panels from ClemEsBot1 (6ada08ad).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's shared F9 panel and advice (a0c9b4d9, 0f4c4eb4).
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::page::*;
+use larp_overlay::{KeyHint, Limiter, Notice, count};
 
 pub(super) const TICK: Duration = Duration::from_millis(500);
 const RECOVER: Duration = Duration::from_secs(3);
@@ -58,30 +59,67 @@ enum Limit {
     Unknown,
 }
 
+// VODKA Continued, 2026-12-27. Match the limiter and warning text in
+// skuzadev's Normal advisor. Keep Native's higher selectable frame rates.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Features {
+    upscaling: bool,
+    neural: bool,
+    reconstruction: bool,
+    generation: bool,
+}
+
+impl Features {
+    fn current() -> Self {
+        let [upscaling, neural, reconstruction] = crate::render::dlss::feedback::advisor_features();
+        let generation = crate::render::framegen::last_output().is_some_and(|g| g.frames.shown > 1);
+        Self { upscaling, neural, reconstruction, generation }
+    }
+}
+
 impl Limit {
-    fn label(self) -> String {
-        match self {
-            Self::Video => "VRAM pressure",
-            Self::Memory => "Low system memory",
-            Self::Shared => "Shared GPU memory",
-            Self::Shaders => "Preparing shaders",
-            Self::Cap(fps) => return format!("Frame cap   {fps} FPS"),
-            Self::Gpu => "GPU load",
-            Self::Cpu => "Likely CPU limit",
-            Self::Unknown => "Measuring",
-        }
-        .into()
+    fn memory(self) -> bool {
+        matches!(self, Self::Video | Self::Memory | Self::Shared)
     }
 
-    fn help(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Video => "Lower texture detail or reduce the output resolution.",
-            Self::Memory => "Close unused apps to free RAM and page file space.",
-            Self::Shared => "Reduce texture detail and close other graphics apps.",
-            Self::Shaders => "The game may stutter until the shaders are ready.",
-            Self::Gpu => "Try a lower rendering resolution.",
-            Self::Cpu => "Try reducing traffic or crowd density.",
-            Self::Cap(_) => "The game is reaching the selected frame limit.",
+            Self::Video => "VRAM is full",
+            Self::Memory => "Windows memory limit nearly reached",
+            Self::Shared => "Shared GPU memory is low",
+            Self::Shaders => "Preparing shaders",
+            Self::Cap(fps) => return format!("Capped at {fps} FPS"),
+            Self::Gpu => "GPU is the limit",
+            Self::Cpu => "CPU is the limit",
+            Self::Unknown => "Measuring",
+        }.into()
+    }
+
+    fn help(self, features: Features) -> &'static str {
+        match self {
+            Self::Video if !features.upscaling => "Turn on upscaling or lower the texture quality",
+            Self::Video if features.neural => "Turn off Neural Rendering or lower the texture quality",
+            Self::Video if features.reconstruction => "Turn off Ray Reconstruction or lower the texture quality",
+            Self::Video => "Lower the texture quality or upscaling mode",
+            Self::Memory => "Close apps, or see PC recommendations in the launcher",
+            Self::Shared => "Close background apps",
+            Self::Shaders => "Stutters should ease when this finishes",
+            Self::Gpu if !features.upscaling => "Turn on upscaling",
+            Self::Gpu if features.neural => "Turn off Neural Rendering or lower the upscaling mode",
+            Self::Gpu if !features.generation => "Turn on frame generation or lower the upscaling mode",
+            Self::Gpu => "Lower the upscaling mode",
+            Self::Cpu if features.generation => "Lower draw distance and traffic. Close background apps",
+            Self::Cpu if !features.upscaling => "Turn on upscaling, then frame generation",
+            Self::Cpu => "Turn on frame generation or lower draw distance and traffic",
+            Self::Cap(cap) => {
+                let higher = larp_game::settings::SETTINGS.iter().find(|s| s.key == "frame_rate")
+                    .is_some_and(|s| s.choices.iter().any(|c| c.value > f64::from(cap)));
+                if higher {
+                    "Settings offers higher fixed rates. Films may run slower"
+                } else {
+                    "No higher fixed rate in Settings. Sync follows the display"
+                }
+            }
             Self::Unknown => "Waiting for a frame limit or a supported GPU load reading.",
         }
     }
@@ -140,7 +178,8 @@ impl Sample {
 // the last affected reading throughout the recovery window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reading {
-    Budget(u64, u64),
+    Budget(u64, u64, u64),
+    Busy(u32),
     Commit(u64),
     Queued(u64),
 }
@@ -155,23 +194,23 @@ impl Reading {
                 } else {
                     sample.shared?
                 };
-                Some(Self::Budget(tenths(used), tenths(budget)))
+                Some(Self::Budget(tenths(used), tenths(budget), tenths(budget.saturating_sub(used))))
             }
-            Limit::Memory => Some(Self::Commit(sample.commit? >> 20)),
+            Limit::Memory => Some(Self::Commit(tenths(sample.commit?))),
+            Limit::Gpu | Limit::Cpu => Some(Self::Busy(sample.busy?.round() as u32)),
             Limit::Shaders => Some(Self::Queued(sample.waiting)),
             _ => None,
         }
     }
 
-    fn text(self) -> String {
+    fn text(self, kind: Limit, warning: bool) -> String {
         match self {
-            Self::Budget(used, budget) => format!(
-                "{:.1} of {:.1} GiB",
-                used as f64 / 10.0,
-                budget as f64 / 10.0
-            ),
-            Self::Commit(left) => format!("{left} MiB of commit left"),
-            Self::Queued(n) => format!("{n} pipelines pending"),
+            Self::Budget(_, _, left) if kind == Limit::Shared && !warning => format!("{:.1} GB left", left as f64 / 10.0),
+            Self::Budget(used, budget, _) => format!("{:.1} of {:.1} GB", used as f64 / 10.0, budget as f64 / 10.0),
+            Self::Commit(left) => format!("{:.1} GB left", left as f64 / 10.0),
+            Self::Queued(n) => format!("{} left", count(n)),
+            Self::Busy(n) if kind == Limit::Cpu => format!("GPU {n}% busy"),
+            Self::Busy(n) => format!("{n}% busy"),
         }
     }
 }
@@ -212,6 +251,8 @@ pub(super) struct Advisor {
     last: Option<(Instant, u64)>,
     cap: Option<u32>,
     limit: Option<Limit>,
+    live: Option<Reading>,
+    features: Features,
     dismissed: Option<Limit>,
     hidden: bool,
 }
@@ -219,6 +260,8 @@ pub(super) struct Advisor {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct View {
     limit: Option<Limit>,
+    live: Option<Reading>,
+    features: Features,
     warning: Option<Limit>,
     reading: Option<Reading>,
     mode: Mode,
@@ -251,6 +294,8 @@ impl Advisor {
                     };
                 }
                 self.limit = None;
+                self.live = None;
+                self.features = Features::default();
                 self.cap = None;
             }
             return;
@@ -279,7 +324,10 @@ impl Advisor {
             watched || mode == Mode::Always,
         );
         let problems = sample.problems();
-        self.limit = Some(sample.limit(&mut self.cap, problems));
+        let limit = sample.limit(&mut self.cap, problems);
+        self.limit = Some(limit);
+        self.live = Reading::of(sample, limit);
+        self.features = Features::current();
         for ((track, kind), on) in self.tracks.iter_mut().zip(PROBLEMS).zip(problems) {
             track.step(now, on, kind);
             if on && track.active {
@@ -305,6 +353,8 @@ impl Advisor {
         View {
             mode,
             limit: self.limit,
+            live: self.live,
+            features: self.features,
             warning: warning.map(|w| w.0),
             reading: warning.and_then(|w| w.1),
             dismissed: self.dismissed,
@@ -316,6 +366,17 @@ impl Advisor {
 }
 
 impl View {
+    /// A provider can still be present at 1x after a reset. Use the same
+    /// measured interval and threshold as the visible F9 generation row.
+    pub(super) fn panel_limiter(self, panel: &larp_overlay::PerfView) -> Option<Limiter> {
+        self.with_generation(panel.frame_generation.is_some()).limiter(panel.full.is_some())
+    }
+
+    pub(super) fn with_generation(mut self, generating: bool) -> Self {
+        self.features.generation = generating;
+        self
+    }
+
     pub(super) fn takes_key(self) -> bool {
         !self.overridden
             && (self.mode == Mode::Always
@@ -340,83 +401,79 @@ impl View {
                     self.mode,
                     self.warning,
                     self.reading,
+                    self.live,
+                    self.features,
                     self.menu_key,
                     self.overridden,
                 ) != (
                     other.mode,
                     other.warning,
                     other.reading,
+                    other.live,
+                    other.features,
                     other.menu_key,
                     other.overridden,
                 ))
     }
 
-    pub(super) fn notice(self) -> Option<Page> {
-        let kind = self.banner()?;
-        let mut p = Page::wide(35.0);
-        let key = if self.overridden {
-            ""
-        } else if self.mode == Mode::Always {
-            "     F11  Hide"
-        } else {
-            "     F11  Dismiss"
-        };
-        let keys = format!("F{}  Settings{key}", self.menu_key.saturating_sub(0x6f));
-        let y = p.more(2.0);
-        let colour = if self.warning.is_some() { WARN } else { TEXT };
-        p.words([0.8, y], [17.0, 2.0], kind.label(), How::of(colour).bold());
-        p.words(
-            [18.0, y],
-            [16.2, 2.0],
-            keys,
-            How::of(QUIET).em(0.9).at(Side::Right),
-        );
-        if let Some(reading) = self.reading {
-            let y = p.more(1.4);
-            p.words([0.8, y], [33.4, 1.4], reading.text(), How::of(VALUE));
-        }
-        let y = p.more(1.8);
-        p.words([0.8, y], [33.4, 1.6], kind.help(), How::of(TEXT).em(0.9));
-        Some(p)
+    pub(super) fn always(self) -> bool {
+        self.mode == Mode::Always
     }
 
-    /// The same advice on F9, in the words of the normal renderer. The small panel only has what is wrong with memory.
-    pub(super) fn limiter(self, full: bool, generating: bool) -> Option<larp_overlay::Limiter> {
-        let limit = self.limit.filter(|&l| l != Limit::Unknown)?;
-        let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
-        if !full && (!memory || (self.mode == Mode::Auto && self.dismissed == Some(limit))) {
+    pub(super) fn notice(self, progress: bool) -> Option<Notice> {
+        let kind = self.banner()?;
+        if self.warning.is_none() {
+            // A limiter bar would only repeat the progress card above it.
+            if progress && kind == Limit::Shaders {
+                return None;
+            }
+            return self.limiter(true).map(Notice::Limiter);
+        }
+        let (title, detail) = match kind {
+            Limit::Video => ("VRAM nearly full", format!("FPS drops, stutters and blurry textures are likely. {}.", kind.help(self.features))),
+            Limit::Memory => ("Windows memory limit nearly reached",
+                "The game may crash even if memory looks free. Close apps, or see PC recommendations in the launcher.".into()),
+            Limit::Shared => ("Shared GPU memory nearly full", "The game may stutter or crash. Close background apps.".into()),
+            Limit::Shaders => ("Preparing shaders", "The game may stutter or show objects late until the shaders are ready.".into()),
+            _ => return None,
+        };
+        let headline = self.reading.map_or_else(|| title.to_owned(), |r| format!("{title}, {}", r.text(kind, true)));
+        let mut keys = vec![KeyHint {
+            keys: vec![format!("F{}", self.menu_key.saturating_sub(0x6f))],
+            action: "Settings".into(),
+        }];
+        if !self.overridden {
+            keys.push(KeyHint { keys: vec!["F11".into()], action: "Dismiss".into() });
+        }
+        Some(Notice::Warning { headline, detail, keys })
+    }
+
+    pub(super) fn limiter(self, full: bool) -> Option<Limiter> {
+        let kind = self.limit?;
+        if kind == Limit::Unknown || (!full && (!kind.memory() || (self.mode == Mode::Auto && self.dismissed == Some(kind)))) {
             return None;
         }
-        let (headline, tip) = match limit {
-            Limit::Video => ("VRAM is full".into(), "Lower the texture quality or upscaling mode"),
-            Limit::Memory => ("Windows memory limit nearly reached".into(), "Close apps, or see PC recommendations in the launcher"),
-            Limit::Shared => ("Shared GPU memory is low".into(), "Close background apps"),
-            Limit::Shaders => ("Preparing shaders".into(), "Stutters should ease when this finishes"),
-            Limit::Cap(fps) => (format!("Capped at {fps} FPS"), "Raise the frame rate limit in Settings"),
-            Limit::Gpu if generating => ("GPU is the limit".into(), "Lower the upscaling mode"),
-            Limit::Gpu => ("GPU is the limit".into(), "Turn on frame generation or lower the upscaling mode"),
-            Limit::Cpu => ("CPU is the limit".into(), "Lower draw distance and traffic. Close background apps"),
-            Limit::Unknown => return None,
-        };
-        let figure = self.reading.filter(|_| self.warning == Some(limit)).map(Reading::text);
-        Some(larp_overlay::Limiter { headline, figure, tip: Some(tip.into()), urgent: memory })
+        Some(Limiter {
+            headline: kind.label(),
+            figure: self.live.map(|v| v.text(kind, false)),
+            tip: Some(kind.help(self.features).into()),
+            urgent: kind.memory(),
+        })
     }
 
-    pub(super) fn menu_limiter(self, generating: bool) -> Option<larp_overlay::Limiter> {
+    pub(super) fn menu_limiter(self) -> Option<Limiter> {
         let status = match self.mode {
             Mode::Auto if self.dismissed.is_some() => "Alerts dismissed until restart.",
             Mode::Always if self.hidden && self.overridden => "Move the overlay key from F11 to restore the bar.",
             Mode::Always if self.hidden => "F11 restores the bar.",
-            _ => return self.limiter(true, generating),
+            _ => return self.limiter(true),
         };
-        let mut limiter = self.limiter(true, generating).unwrap_or_else(|| larp_overlay::Limiter {
-            headline: Limit::Unknown.label().into(), figure: None, tip: None, urgent: false,
+        let mut limiter = self.limiter(true).unwrap_or_else(|| Limiter {
+            headline: Limit::Unknown.label(), figure: None, tip: None, urgent: false,
         });
         limiter.tip = Some(status.into());
         Some(limiter)
     }
-
-
 }
 
 #[cfg(test)]
@@ -540,14 +597,10 @@ mod tests {
             });
             let view = a.view(mode, 0x79, false);
             if (7..14).contains(&n) {
-                assert!(
-                    view.notice()
-                        .unwrap()
-                        .text()
-                        .contains(&"23 pipelines pending")
-                );
+                assert!(matches!(view.notice(false), Some(Notice::Warning { headline, .. })
+                    if headline == "Preparing shaders, 23 left"));
             } else {
-                assert!(view.notice().is_none());
+                assert!(view.notice(false).is_none());
             }
         }
     }
@@ -571,7 +624,7 @@ mod tests {
         a.update(t + TICK * 7, Mode::Auto, false, 6, never);
         for n in 8..14 {
             a.update(t + TICK * n, Mode::Auto, false, n.into(), backlog);
-            assert!(a.view(Mode::Auto, 0x79, false).notice().is_none());
+            assert!(a.view(Mode::Auto, 0x79, false).notice(false).is_none());
         }
         a.update(t + TICK * 14, Mode::Auto, false, 14, backlog);
         assert_eq!(
@@ -580,7 +633,7 @@ mod tests {
         );
         a.update(t + TICK * 15, Mode::Off, true, 15, backlog);
         let off = a.view(Mode::Off, 0x79, false);
-        assert!(off.notice().is_none() && !off.takes_key());
+        assert!(off.notice(false).is_none() && !off.takes_key());
         assert_eq!(off.limit, Some(Limit::Shaders));
         a.update(t + TICK * 16, Mode::Off, false, 16, never);
         assert!(a.deadline().is_none());
@@ -610,14 +663,58 @@ mod tests {
                 ..Default::default()
             };
             let memory = matches!(limit, Limit::Video | Limit::Memory | Limit::Shared);
-            assert_eq!(v.limiter(false, false).is_some(), memory);
-            // "Measuring" is no advice.
-            let full = v.limiter(true, false);
-            // What is on already is not advised.
-            assert!(!v.limiter(true, true).and_then(|l| l.tip).unwrap_or_default().contains("frame generation"));
+            assert_eq!(v.limiter(false).is_some(), memory);
+            let full = v.limiter(true);
+            assert!(!v.with_generation(true).limiter(true).and_then(|l| l.tip).unwrap_or_default().contains("frame generation"));
             assert_eq!(full.is_some(), limit != Limit::Unknown);
             assert!(full.is_none_or(|l| l.urgent == memory && l.tip.is_some()));
         }
+    }
+
+    #[test]
+    fn advice_tracks_output_instead_of_the_requested_mode() {
+        let v = View { limit: Some(Limit::Gpu), features: Features { upscaling: true, ..Default::default() }, ..Default::default() };
+        let tip = |v: View| v.limiter(true).unwrap().tip.unwrap();
+        assert!(tip(v.with_generation(false)).contains("Turn on frame generation"));
+        assert!(!tip(v.with_generation(true)).contains("frame generation"));
+        for (rate, generating) in [(1.0, false), (1.05, false), (2.0, true)] {
+            let mut stats = super::super::Figures::of_frames(&[20.0; 120]);
+            stats.shown = Some((rate, "FSR"));
+            let panel = stats.view(true, None);
+            let advice = v.with_generation(!generating).panel_limiter(&panel).unwrap();
+            assert_eq!(panel.frame_generation.is_some(), generating);
+            assert_eq!(advice.tip.unwrap().contains("Turn on frame generation"), !generating);
+        }
+        assert!(Limit::Cap(30).help(v.features).contains("Films"));
+        assert!(Limit::Cap(300).help(v.features).contains("Sync"));
+        let pressure = View { limit: Some(Limit::Video), ..v };
+        assert!(!tip(pressure).contains("Ray Reconstruction"));
+        let with_rr = Features { reconstruction: true, ..pressure.features };
+        assert!(tip(View { features: with_rr, ..pressure }).contains("Ray Reconstruction"));
+        let with_nr = Features { neural: true, ..with_rr };
+        assert!(tip(View { features: with_nr, ..pressure }).contains("Neural Rendering"));
+    }
+
+    #[test]
+    fn progress_only_suppresses_the_duplicate_shader_bar() {
+        let v = View { mode: Mode::Always, limit: Some(Limit::Shaders), live: Some(Reading::Queued(1200)), ..Default::default() };
+        assert!(matches!(v.notice(false), Some(Notice::Limiter(l)) if l.figure.as_deref() == Some("1,200 left")));
+        assert!(v.notice(true).is_none());
+        let warning = View { warning: Some(Limit::Shaders), reading: Some(Reading::Queued(222)), ..v };
+        assert!(matches!(warning.notice(true), Some(Notice::Warning { headline, .. }) if headline == "Preparing shaders, 222 left"));
+        let gpu = View { limit: Some(Limit::Gpu), live: Some(Reading::Busy(97)), ..v };
+        assert!(matches!(gpu.notice(true), Some(Notice::Limiter(l)) if l.figure.as_deref() == Some("97% busy")));
+    }
+
+    #[test]
+    fn stable_warning_keeps_its_own_reading_while_live_advice_changes() {
+        let v = View {
+            mode: Mode::Auto, warning: Some(Limit::Memory), reading: Some(Reading::Commit(14)),
+            limit: Some(Limit::Cpu), live: Some(Reading::Busy(55)), ..Default::default()
+        };
+        assert!(matches!(v.notice(false), Some(Notice::Warning { headline, .. }) if headline.ends_with("1.4 GB left")));
+        assert_eq!(v.menu_limiter().unwrap().figure.as_deref(), Some("GPU 55% busy"));
+        assert!(v.limiter(false).is_none());
     }
 
     #[test]
@@ -629,37 +726,26 @@ mod tests {
         a.tracks[0].active = true;
         let override_key = a.view(Mode::Auto, 0x71, true);
         assert!(!override_key.takes_key());
-        assert!(
-            !override_key
-                .notice()
-                .unwrap()
-                .text()
-                .iter()
-                .any(|s| s.contains("F11"))
-        );
+        assert!(matches!(override_key.notice(false), Some(Notice::Warning { keys, .. })
+            if keys.iter().flat_map(|k| &k.keys).all(|key| key != "F11")));
         let v = a.view(Mode::Auto, 0x71, false);
         assert!(v.takes_key());
-        assert!(
-            v.notice()
-                .unwrap()
-                .text()
-                .iter()
-                .any(|s| s.contains("F2") && s.contains("F11"))
-        );
+        assert!(matches!(v.notice(false), Some(Notice::Warning { keys, .. })
+            if keys[0].keys == ["F2"] && keys[1].keys == ["F11"]));
         a.press(v);
         let v = a.view(Mode::Auto, 0x71, false);
-        assert!(!v.takes_key() && v.notice().is_none());
-        assert_eq!(v.limiter(false, false), None);
-        assert_eq!(v.limiter(true, false).unwrap().headline, "VRAM is full");
-        assert!(v.menu_limiter(false).unwrap().tip.unwrap().contains("dismissed"));
+        assert!(!v.takes_key() && v.notice(false).is_none());
+        assert!(v.limiter(false).is_none());
+        assert_eq!(v.limiter(true).unwrap().headline, "VRAM is full");
+        assert!(v.menu_limiter().unwrap().tip.unwrap().contains("dismissed"));
         let always = a.view(Mode::Always, 0x71, false);
-        assert!(always.notice().is_some());
+        assert!(always.notice(false).is_some());
         a.press(always);
         let hidden = a.view(Mode::Always, 0x71, false);
-        assert!(hidden.takes_key() && hidden.notice().is_none());
+        assert!(hidden.takes_key() && hidden.notice(false).is_none());
         assert!(hidden.banner_changed(a.view(Mode::Off, 0x71, false)));
         a.press(hidden);
-        assert!(a.view(Mode::Always, 0x71, false).notice().is_some());
-        assert!(a.view(Mode::Auto, 0x71, false).notice().is_none());
+        assert!(a.view(Mode::Always, 0x71, false).notice(false).is_some());
+        assert!(a.view(Mode::Auto, 0x71, false).notice(false).is_none());
     }
 }

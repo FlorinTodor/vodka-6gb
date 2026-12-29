@@ -78,7 +78,11 @@ fn check(missing: &[&str], inspect: impl FnOnce() -> io::Result<bool>) -> Option
 }
 
 pub fn incompatibility(exe: &Path) -> Option<String> {
-    check(&unavailable(), || marked_v3(std::fs::File::open(exe)?))
+    incompatibility_for(exe, &unavailable())
+}
+
+pub(crate) fn incompatibility_for(exe: &Path, missing: &[&str]) -> Option<String> {
+    check(missing, || marked_v3(std::fs::File::open(exe)?))
 }
 
 /// The processor's name as its maker writes it, for reports: which cores a PC

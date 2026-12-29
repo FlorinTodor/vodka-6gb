@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Use the last Neural Rendering evaluation for performance advice.
 // VODKA Continued, 2026-12-27. Adapt Normal's live tuning and chained evaluation
 // by amazedturnip via skuzadev, on Sinkleberg's Native integration (#445).
 // https://git.gtahub.st/ClemEsBot1/vodka-continued/src/commit/b2676aa62d760f406d9b7a07502d420ffcee4076/crates/larp-gpu/src/dlss/nr.rs
@@ -142,6 +143,10 @@ fn publish(value: Report) {
 }
 
 impl Report {
+    fn applied(self) -> bool {
+        matches!(self, Self::Applied { .. })
+    }
+
     fn line(self, scale: f32, requested: Tuning) -> String {
         match self {
             Self::Waiting => "Waiting for depth and motion vectors from DLSS, FSR or XeSS.".into(),
@@ -186,6 +191,10 @@ impl Report {
 
 pub(crate) fn configure(key: &str, value: Option<f64>) {
     CONTROLS.set(key, value);
+}
+
+pub(crate) fn applied() -> bool {
+    active() && REPORT.lock().unwrap_or_else(|e| e.into_inner()).applied()
 }
 
 pub(crate) fn status() -> String {

@@ -38,9 +38,38 @@ impl Spent {
     }
 }
 
+pub(super) fn vram() -> Option<larp_overlay::Vram> {
+    Some(super::figures::vram(render::card::hud_memory()?, render::card::hud_pools()))
+}
+
+// VODKA Continued, 2026-12-28. Match Normal's decimal MB per title frame.
+// Let the renderer keep its cumulative counters, including across log lines.
+#[derive(Default)]
+struct Copies {
+    previous: Option<(Instant, u64, u64)>,
+    mb: Option<f32>,
+}
+
+impl Copies {
+    fn sample(&mut self, now: Instant, read: impl FnOnce() -> Option<(u64, u64)>) -> Option<f32> {
+        if self.previous.is_some_and(|(at, ..)| now.saturating_duration_since(at) < Load::OVER) {
+            return self.mb;
+        }
+        let next = read().map(|(frames, bytes)| (now, frames, bytes));
+        self.mb = self.previous.zip(next).and_then(|((_, start, first), (_, end, last))| {
+            let frames = end.checked_sub(start).filter(|&n| n != 0)?;
+            let copied = last.checked_sub(first)?;
+            Some((copied as f64 / 1e6 / frames as f64) as f32)
+        });
+        self.previous = next;
+        self.mb
+    }
+}
+
 /// What was last asked for, and what came of it.
 #[derive(Default)]
 pub(super) struct Load {
+    copies: Copies,
     spent: Option<(Instant, Spent)>,
     processor: Option<[f32; 2]>,
     threads: Vec<Thread>,
@@ -117,6 +146,15 @@ impl Load {
     /// Shorter than this the counts of time say little.
     const OVER: Duration = Duration::from_millis(900);
 
+    /// A later Full sample must not include an interval spent in Simple.
+    pub(super) fn compact(&mut self) {
+        self.spent = None;
+        self.processor = None;
+        self.busiest = None;
+        self.threads.clear();
+        self.copies = Copies::default();
+    }
+
     /// Puts it all into the figures.
     pub(super) fn fill(&mut self, figures: &mut Figures, now: Instant) {
         match self.spent {
@@ -137,11 +175,14 @@ impl Load {
         }
         figures.processor = self.processor;
         figures.thread = self.busiest;
-        figures.memory = memory();
+        figures.memory = Some(memory());
         figures.card = render::card_busy();
-        figures.card_memory = render::card::hud_memory();
+        figures.card_memory = vram();
+        figures.copied_mb = self.copies.sample(now, || {
+            Some((render::frames::so_far(), render::card::copied_bytes()?))
+        });
         figures.shared = render::shared_memory_used();
-        figures.pipelines = render::pipeline_progress();
+        figures.pipelines = render::programs::hud_counts();
     }
 }
 
@@ -175,23 +216,34 @@ struct Longer {
     shared: u64,
 }
 
-/// The game's memory (what is its alone and in the PC's memory, as the task manager and the normal renderer count it), and what the PC has.
-fn memory() -> Option<[u64; 3]> {
+// VODKA Continued, 2026-12-28. Use the same private working set and short
+// PagefileUsage fallback as Normal (larp-gpu, host::private_resident).
+fn private_resident(mut ask: impl FnMut(&mut Longer) -> bool) -> u64 {
     let mut game = Longer::default();
-    // SAFETY: questions about this process and the system; both structures say how large they are.
+    game.counters.cb = size_of::<Longer>() as u32;
+    if ask(&mut game) && game.here != 0 {
+        return game.here as u64;
+    }
+    game = Longer::default();
+    game.counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    if ask(&mut game) { game.counters.PagefileUsage as u64 } else { 0 }
+}
+
+fn memory() -> [u64; 3] {
+    // SAFETY: the process query writes only the requested prefix of Longer.
+    // The system query has its own sized structure and can fail independently.
     unsafe {
         let own = windows::Win32::Foundation::HANDLE(GetCurrentProcess());
-        let mut ask = |bytes: usize| {
-            game.counters.cb = bytes as u32;
-            K32GetProcessMemoryInfo(own, (&raw mut game).cast::<PROCESS_MEMORY_COUNTERS>(), bytes as u32).as_bool()
-        };
-        // (An older Windows only knows the shorter one.)
-        if !ask(size_of::<Longer>()) && !ask(size_of::<PROCESS_MEMORY_COUNTERS_EX>()) {
-            return None;
-        }
+        let resident = private_resident(|game| {
+            K32GetProcessMemoryInfo(own, (&raw mut *game).cast::<PROCESS_MEMORY_COUNTERS>(), game.counters.cb).as_bool()
+        });
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut all) != 0).then_some([if game.here != 0 { game.here } else { game.counters.PrivateUsage } as u64, all.ullAvailPhys, all.ullTotalPhys])
+        if GlobalMemoryStatusEx(&mut all) != 0 {
+            [resident, all.ullAvailPhys, all.ullTotalPhys]
+        } else {
+            [resident, 0, 0]
+        }
     }
 }
 
@@ -200,12 +252,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_ram_retries_a_short_request_on_an_empty_or_rejected_long_report() {
+        for (filled, here, short, expected) in [(true, 7, false, 7), (true, 0, true, 24), (false, 9, true, 24), (false, 9, false, 0)] {
+            let mut attempts = 0;
+            let resident = private_resident(|game| {
+                attempts += 1;
+                if attempts == 1 {
+                    assert_eq!(game.counters.cb as usize, size_of::<Longer>());
+                    game.here = here;
+                    game.counters.PrivateUsage = 19;
+                    game.counters.PagefileUsage = 21;
+                    return filled;
+                }
+                assert_eq!(game.counters.cb as usize, size_of::<PROCESS_MEMORY_COUNTERS>());
+                assert_eq!((game.here, game.counters.PagefileUsage), (0, 0));
+                game.counters.PagefileUsage = 24;
+                short
+            });
+            assert_eq!(resident, expected);
+            assert_eq!(attempts, if filled && here != 0 { 1 } else { 2 });
+        }
+    }
+
+    #[test]
     fn a_large_thread_snapshot_stops_at_the_limit() {
         assert_eq!(next_room(512 << 10, 0), Some(1 << 20));
         assert_eq!(next_room(17 << 20, 18 << 20), Some(32 << 20));
         assert_eq!(next_room(17 << 20, 33 << 20), None);
         assert_eq!(next_room(32 << 20, 32 << 20), None);
         assert_eq!(next_room(32 << 20, u32::MAX), None);
+    }
+
+    #[test]
+    fn copies_per_game_frame_skip_missing_stalled_and_hidden_intervals() {
+        let start = Instant::now();
+        let at = |second| start + Duration::from_secs(second);
+        let mut load = Load::default();
+        assert_eq!(load.copies.sample(start, || Some((30, 5_000_000))), None);
+        assert_eq!(load.copies.sample(at(1), || Some((60, 20_000_000))), Some(0.5));
+        assert_eq!(load.copies.sample(at(1) + Duration::from_millis(500), || panic!("too early")), Some(0.5));
+        assert_eq!(load.copies.sample(at(2), || Some((60, 20_000_000))), None);
+        assert_eq!(load.copies.sample(at(3), || Some((90, 20_000_000))), Some(0.0));
+        assert_eq!(load.copies.sample(at(4), || Some((100, 0))), None);
+        assert_eq!(load.copies.sample(at(5), || None), None);
+        assert_eq!(load.copies.sample(at(6), || Some((140, 20_000_000))), None);
+        assert_eq!(load.copies.sample(at(7), || Some((150, 50_000_000))), Some(3.0));
+        load.compact();
+        assert_eq!(load.copies.sample(at(12), || Some((300, 100_000_000))), None);
     }
 
     #[test]
@@ -220,7 +313,7 @@ mod tests {
 
     #[test]
     fn this_program_has_memory_and_takes_time() {
-        let [game, free, all] = memory().unwrap();
+        let [game, free, all] = memory();
         assert!(free <= all);
         assert!(game > 1 << 20 && all > game, "{game} {all}");
         let (mut load, mut figures, t) = (Load::default(), Figures::default(), Instant::now());

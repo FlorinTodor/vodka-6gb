@@ -38,6 +38,11 @@ use super::{
 
 mod field;
 mod margin;
+// VODKA Continued, 2026-12-28. Adapt skuza-oss's F9 GPU timer (09a4fe7e) to Native presentation slots.
+mod timing;
+
+pub(crate) use timing::reset as reset_timing;
+use larp_overlay::perf::FrameWarp;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 // Capability belongs to this launch. The player's preference can change every frame.
@@ -185,6 +190,7 @@ pub(super) fn refused() {
 }
 
 pub(super) fn resized() {
+    timing::reset();
     FIELD_REFUSED.store(false, Ordering::Relaxed);
     missed_present();
 }
@@ -243,6 +249,7 @@ pub(crate) fn enable(on: bool) {
         *tracker = PoseTracker::new(*camera_tuning());
     }
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    timing::reset();
     STATE.store(WarpState::Ready as u8, Ordering::Relaxed);
     ENABLED.store(on, Ordering::Release);
     if on && prepared() {
@@ -293,27 +300,50 @@ pub(crate) fn menu_status() -> Option<&'static str> {
     })
 }
 
-/// Compact F9 status and whether something is wrong.
-pub(crate) fn status() -> Option<(String, bool)> {
+/// F9 uses the same labels and units as the Normal performance panel.
+pub(crate) fn status() -> Option<FrameWarp> {
     let state = current_state()?;
+    let gpu_us = if state == WarpState::Active { timing::latest() } else { None };
+    let degrees = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
+    let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
+    Some(panel(state, with_fg_active(), degrees, age, gpu_us))
+}
+
+fn panel(state: WarpState, with_fg: bool, degrees: f32, age: f32, gpu_us: Option<u32>) -> FrameWarp {
     let (text, problem) = match state {
         WarpState::Ready => ("Ready", false),
         WarpState::Active => {
-            let degrees = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
-            let age = LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0;
-            return Some((format!("{degrees:.1}°, {age:.1} ms"), false));
+            return match gpu_us {
+                Some(us) => FrameWarp::Active { input_age_ms: age, gpu_ms: us as f32 / 1000.0, degrees },
+                None => FrameWarp::Note { text: format!("{degrees:.1}°, {age:.1} ms"), problem: false },
+            };
         }
         WarpState::NoInputs => ("Waiting for scene data", false),
         WarpState::NotRequested => ("NVIDIA support off", true),
         WarpState::MissingDll => ("Missing Frame Warp library", true),
         WarpState::NgxFailed => ("NVIDIA feature failed", true),
-        WarpState::BlockedByFg => ("Off with frame generation", false),
+        WarpState::BlockedByFg if !with_fg => ("Off with frame generation", false),
+        WarpState::BlockedByFg => ("Incompatible frame generation", true),
         WarpState::FieldRefused => ("Warp rejected", true),
         WarpState::Stretched => ("Off while stretched", false),
         WarpState::CalibratingMouse => ("Calibrating mouse", false),
         WarpState::NoUiPlane => ("Off without UI plane", false),
     };
-    Some((text.to_owned(), problem))
+    FrameWarp::Note { text: text.to_owned(), problem }
+}
+
+#[cfg(test)]
+#[test]
+fn only_active_warp_shows_a_completed_measurement() {
+    use WarpState::*;
+    let view = |state, gpu| panel(state, true, 1.4, 21.6, gpu);
+    assert_eq!(view(Active, Some(120)), FrameWarp::Active { input_age_ms: 21.6, gpu_ms: 0.12, degrees: 1.4 });
+    assert_eq!(view(Active, None), FrameWarp::Note { text: "1.4°, 21.6 ms".into(), problem: false });
+    for state in [Ready, NoInputs, NoUiPlane, FieldRefused, CalibratingMouse, MissingDll, NotRequested, Stretched, NgxFailed, BlockedByFg] {
+        assert_eq!(view(state, Some(120)), view(state, None));
+    }
+    assert!(matches!(view(BlockedByFg, None), FrameWarp::Note { problem: true, .. }));
+    assert!(matches!(panel(BlockedByFg, false, 0.0, 0.0, None), FrameWarp::Note { problem: false, .. }));
 }
 
 static BLOCK_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -1225,6 +1255,7 @@ pub(super) fn publish_view(view: Option<View>, c: ConsumedInput) {
 /// earlier miss superseded on the same present does not take this path.
 pub(crate) fn missed_present() {
     if wants_inputs() {
+        timing::reset();
         POSE.lock()
             .unwrap_or_else(|e| e.into_inner())
             .missed_present();
@@ -1557,6 +1588,7 @@ fn root_signature_from_params(
 /// Keeping the feature in the same slot avoids any time-based retirement.
 #[derive(Default)]
 pub(super) struct Slot {
+    timer: timing::Timer,
     ngx: Option<NgxLatewarpState>,
     margin: margin::Margin,
     output: Option<ID3D12Resource>,
@@ -1634,10 +1666,18 @@ fn predict(inputs: &WarpFrameInputs, path: WarpPath) -> Option<View> {
 }
 
 impl Slot {
+    /// # Safety
+    /// The presentation fence for this slot has passed, including all queries.
+    pub(super) unsafe fn completed(&mut self) {
+        // SAFETY: Air has proved the owning submission complete.
+        unsafe { self.timer.complete() };
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &mut self,
         device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
         color_state: D3D12_RESOURCE_STATES,
@@ -1694,6 +1734,7 @@ impl Slot {
         if let Some(target) = target {
             match self.evaluate(
                 device,
+                timing::due(inputs.consumed.generation, path).map(|ticket| (queue, ticket)),
                 list,
                 color,
                 color_state,
@@ -1720,6 +1761,7 @@ impl Slot {
     fn evaluate(
         &mut self,
         device: &ID3D12Device,
+        timed_queue: Option<(&ID3D12CommandQueue, timing::Ticket)>,
         list: &ID3D12GraphicsCommandList7,
         color: &ID3D12Resource,
         color_state: D3D12_RESOURCE_STATES,
@@ -1765,26 +1807,28 @@ impl Slot {
                 transition(out, REST, WRITE),
             ])
         };
-        let result = self
-            .margin
-            .record(device, list, color, out, inputs, target, pad);
-        let ok = result.unwrap_or_else(|| {
-            if self.ngx.is_none() {
-                self.ngx = NgxLatewarpState::new();
-            }
-            self.ngx.as_mut().is_some_and(|ngx| {
-                ngx.evaluate(
-                    list,
-                    color,
-                    &inputs.depth,
-                    out,
-                    size,
-                    inputs.depth_size,
-                    inputs.depth_inverted,
-                    inputs.reset,
-                    target,
-                    &inputs.view,
-                )
+        let mut padded = false;
+        let ok = self.timer.measure(device, timed_queue, list, || {
+            let result = self.margin.record(device, list, color, out, inputs, target, pad);
+            padded = result.is_some();
+            result.unwrap_or_else(|| {
+                if self.ngx.is_none() {
+                    self.ngx = NgxLatewarpState::new();
+                }
+                self.ngx.as_mut().is_some_and(|ngx| {
+                    ngx.evaluate(
+                        list,
+                        color,
+                        &inputs.depth,
+                        out,
+                        size,
+                        inputs.depth_size,
+                        inputs.depth_inverted,
+                        inputs.reset,
+                        target,
+                        &inputs.view,
+                    )
+                })
             })
         });
         // SAFETY: see above.
@@ -1794,7 +1838,7 @@ impl Slot {
                 transition(color, READ, color_state),
             ])
         };
-        if !ok && result.is_none() {
+        if !ok && !padded {
             failed();
         }
         ok.then(|| out.clone())

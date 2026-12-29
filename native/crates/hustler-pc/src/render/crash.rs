@@ -5,6 +5,7 @@
 //! The runtime then keeps the kinds of the commands of each list and how many of them the card has finished, but not whose they are. So each
 //! piece of our work has a marker in front of it, and what the markers stand for is kept here: the n-th marker in what the runtime kept of a
 //! list is the n-th name of ours.
+//! Hardware mode keeps DRED's history without adding per-command markers.
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -25,18 +26,50 @@ fn lists() -> MutexGuard<'static, BTreeMap<usize, Vec<String>>> {
 }
 
 /// Whether the runtime keeps the commands. (`super::card` switches it on, before there is a device.)
+pub(super) fn breadcrumbs() -> bool {
+    kept().breadcrumbs()
+}
+
+/// Full diagnostics additionally name commands and retain each list's marker table.
 pub(crate) fn on() -> bool {
-    kept()[1]
+    kept().markers()
 }
 
 /// Whether it keeps what it can say of an address the card could not read.
 pub(crate) fn watched() -> bool {
-    kept()[0]
+    kept() != Record::Off
 }
 
-fn kept() -> [bool; 2] {
-    static KEPT: OnceLock<[bool; 2]> = OnceLock::new();
-    *KEPT.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").map_or([false; 2], |what| [true, what != "faults"]))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Record {
+    Off,
+    Faults,
+    Hardware,
+    Full,
+}
+
+impl Record {
+    fn breadcrumbs(self) -> bool {
+        matches!(self, Self::Hardware | Self::Full)
+    }
+
+    fn markers(self) -> bool {
+        self == Self::Full
+    }
+}
+
+fn record(value: Option<&str>) -> Record {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "0" | "off") => Record::Off,
+        Some("faults") => Record::Faults,
+        Some("hw") => Record::Hardware,
+        Some(_) => Record::Full,
+    }
+}
+
+fn kept() -> Record {
+    static KEPT: OnceLock<Record> = OnceLock::new();
+    *KEPT.get_or_init(|| record(std::env::var("LARP_D3D12_DRED").ok().as_deref()))
 }
 
 /// What follows in the list is this.
@@ -74,7 +107,7 @@ pub(crate) fn told(device: &ID3D12Device) -> String {
     if watched() {
         text += &fault(device);
     }
-    if on() {
+    if breadcrumbs() {
         text += &lists_of(device);
     }
     text
@@ -169,7 +202,10 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
             }
         }
     }
-    let _ = write!(text, "; of the PC renderer's lists {midway} stopped midway, {waiting} had not begun, {over} were over");
+    // Hardware breadcrumbs have no marker table to identify our own lists.
+    if midway + waiting + over != 0 {
+        let _ = write!(text, "; of the PC renderer's lists {midway} stopped midway, {waiting} had not begun, {over} were over");
+    }
     let _ = write!(text, "; DRED lists: {partial} partial, {complete} complete, {zero} without progress, {unknown} with unknown progress");
     text
 }
@@ -199,6 +235,23 @@ fn at(history: &[D3D12_AUTO_BREADCRUMB_OP], names: &[String], done: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_diagnostics_are_distinct_from_named_markers() {
+        for (value, faults, history, markers) in [
+            (None, false, false, false),
+            (Some(" 0 "), false, false, false),
+            (Some(""), false, false, false),
+            (Some("OFF"), false, false, false),
+            (Some("faults"), true, false, false),
+            (Some(" HW "), true, true, false),
+            (Some("1"), true, true, true),
+            (Some("full"), true, true, true),
+        ] {
+            let mode = record(value);
+            assert_eq!((mode != Record::Off, mode.breadcrumbs(), mode.markers()), (faults, history, markers), "{value:?}");
+        }
+    }
 
     #[test]
     fn the_name_of_the_command_the_card_was_at_is_found() {
@@ -250,6 +303,7 @@ mod tests {
             let missing = D3D12_AUTO_BREADCRUMB_NODE { pLastBreadcrumbValue: std::ptr::null(), pNext: &complete, ..node.clone() };
             let overrun = D3D12_AUTO_BREADCRUMB_NODE { pLastBreadcrumbValue: &3, pNext: &missing, ..node.clone() };
             let report = progress(&overrun, &lists);
+            assert!(!report.contains("PC renderer's lists"), "{report}");
             assert!(report.contains("1 partial, 1 complete, 1 without progress, 2 with unknown progress"), "{report}");
             node.BreadcrumbCount = 65_537;
             assert!(progress(&node, &lists).contains("history wrapped"));

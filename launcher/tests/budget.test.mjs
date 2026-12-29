@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Cover Native texture cache estimates and history matching.
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { registerHooks } from 'node:module'
@@ -78,6 +79,59 @@ test('trim and undo contain only affected controls and skip inactive features an
   assert.deepEqual(fallback, evaluateConfigFit(ampere, config({ resolution: '3840x2160' }), { upscaler_mode: 'quality' }))
   const disabled = evaluateConfigFit(ampere, cfg, { ...values, frame_generator: 'fsr' })
   assert.ok(!disabled.segments.some(s => s.id === 'frame_warp'))
+})
+
+test('Native history uses the lower saved or desktop cap and the requested texture cache', () => {
+  const hw = { ...ampere, gpu: 'RTX 3070', driverVersion: '1.2' }
+  const cfg = config({ renderer: 'native', keptMipsMb: 512 })
+  const saved = { vram_limit: '4096' }
+  const fields = JSON.parse(fitSignature(hw, cfg, saved)).at(-1)
+  assert.equal(fields.keptMipsMb, 512)
+  assert.equal(fields.cardBudget, 4096)
+  const last = { ...fields, schema: 1, native: true, gpu: hw.gpu, driverVersion: hw.driverVersion,
+    windows: 3, medianBudgetMb: 7168, peakUsedMb: 5100, overTargetSamples: 3, totalSamples: 900 }
+  const fit = () => evaluateConfigFit(hw, cfg, saved, last)
+  assert.equal(fit().observed, last)
+  assert.equal(fit().budget_gb, 4)
+  const cache = keptMipsMb => evaluateConfigFit(hw, config({ renderer: 'native', keptMipsMb }), saved, last)
+  const auto = cache(null)
+  assert.equal(auto.observed, undefined)
+  assert.equal(cache(128).estimated_gb, auto.estimated_gb)
+  assert.equal(cache(1).estimated_gb * 1024, auto.estimated_gb * 1024 - 108)
+  assert.equal(fit().estimated_gb * 1024, auto.estimated_gb * 1024 + 326)
+  assert.equal(cache(3072).estimated_gb, cache(2 ** 44 - 1).estimated_gb)
+  const custom = (raw, record = last) => evaluateConfigFit(hw, config({
+    renderer: 'native', keptMipsMb: 512, customEnv: 'LARP_X=1; larp_kept_textures_mb = ' + raw,
+  }), saved, record)
+  const limited = { ...last, keptMipsMb: 256 }
+  assert.equal(custom('256', limited).observed, limited)
+  const inherited = { ...hw, nativeKeptTexturesMb: 256 }
+  assert.equal(evaluateConfigFit(inherited, cfg, saved, limited).observed, limited)
+  assert.equal(evaluateConfigFit(inherited, cfg, saved, last).estimated_gb, cache(256).estimated_gb)
+  const disabled = { ...hw, nativeKeptTexturesMb: 0 }
+  assert.equal(evaluateConfigFit(disabled, cfg, saved, { ...last, keptMipsMb: 0 }).observed, undefined)
+  assert.equal(evaluateConfigFit(disabled, cfg, saved, last).estimated_gb, custom('0').estimated_gb)
+  const profile = config({ renderer: 'native', keptMipsMb: 128, customEnv: 'LARP_KEPT_TEXTURES_MB=512' })
+  assert.equal(evaluateConfigFit(inherited, profile, saved, last).observed, last)
+  const recorded = { ...last, medianUsedMb: fit().estimated_gb * 1024 + 70 }
+  assert.equal(evaluateConfigFit(inherited, cfg, saved, recorded).estimated_gb * 1024, cache(256).estimated_gb * 1024 + 70)
+  assert.equal(custom('256').estimated_gb, cache(256).estimated_gb)
+  assert.equal(custom('0', { ...last, keptMipsMb: 0 }).observed, undefined)
+  assert.equal(custom('0').estimated_gb * 1024, auto.estimated_gb * 1024 - 109)
+  assert.equal(custom('18446744073709551615').estimated_gb, cache(3072).estimated_gb)
+  assert.equal(custom('18446744073709551616').observed, last)
+  assert.equal(custom('invalid').observed, last)
+  const medianUsedMb = fit().estimated_gb * 1024 + 70
+  const corrected = evaluateConfigFit(hw, cfg, saved, { ...last, medianUsedMb })
+  assert.equal(corrected.estimated_gb * 1024, medianUsedMb)
+  cfg.launch.cardBudget = 6144
+  assert.equal(fit().observed, last)
+  cfg.launch.cardBudget = 3072
+  assert.equal(fit().budget_gb, 3)
+  assert.equal(fit().observed, undefined)
+  cfg.launch.renderer = 'normal'
+  cfg.launch.cardBudget = 6144
+  assert.equal(fit().budget_gb, 6)
 })
 
 test('VRAM observations follow the requested RR model and treat old observations as Auto', () => {
@@ -473,6 +527,15 @@ test('only a matching run narrows the range and reports pressure', () => {
     peakUsedMb: 6144, medianBudgetMb: 6900, maxPressureLevel: 1, overTargetSamples: 1, totalSamples: 100 }
   assert.match(bar(), /About 5\.4-5\.7 GB of ~6\.7 GB/)
   assert.match(bar(), /Last run: 6\.0 GB peak of 6\.7 GB \(no memory slowdowns\)/)
+  const normal = fitSignature(app.hardware, app.config, {})
+  app.config.launch.renderer = 'native'
+  assert.notEqual(fitSignature(app.hardware, app.config, {}), normal)
+  assert.equal(app.currentFit().observed, undefined)
+  app.vramObserved.native = true
+  assert.match(bar(), /Last run/)
+  app.config.launch.renderer = 'normal'
+  assert.equal(app.currentFit().observed, undefined)
+  delete app.vramObserved.native
   delete app.vramObserved.neuralRenderingPasses
   assert.match(bar(), /Last run/)
   app.values.neural_rendering_passes = '2x'

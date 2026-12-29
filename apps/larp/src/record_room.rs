@@ -206,35 +206,47 @@ fn laid_out(_: usize, _: usize) {
     }
 }
 
-/// Raises the pool of the image at `base` and catches its end, if it is a build there is a table for. Call before
-/// the title runs.
-pub fn install(hash: &str, base: usize) {
+// A failed allocation can leave the original path in place. An unexpected image
+// or a failed rollback cannot safely continue into the game.
+fn check(result: Result<(), larp_loader::DetourError>, fallback: &str) -> Result<(), String> {
+    use larp_loader::DetourError::{Finish, NoRoom, Protect, Reach};
+    match result {
+        Ok(()) => Ok(()),
+        Err(e @ (NoRoom(_) | Reach(_) | Protect(_) | Finish(_))) => {
+            tracing::warn!("record pool: {fallback} ({e})");
+            Ok(())
+        }
+        Err(e) => Err(format!("record pool: {e}")),
+    }
+}
+
+/// Raises the pool and guards exhaustion when requested on a supported build.
+///
+/// # Safety
+/// The verified image with this hash must be mapped at `base` before any title code runs.
+pub unsafe fn install(hash: &str, base: usize) -> Result<(), String> {
     poolfull::install(hash, base);
     let Some(records) = asked(std::env::var("LARP_RECORD_POOL").ok().as_deref()) else {
-        return;
+        return Ok(());
     };
     let Some((room, pools)) = larp_game::hooks::hooks(hash).and_then(|h| h.record_room.zip(h.record_pools)) else {
-        return;
+        return Ok(());
     };
-    if ROOM.set(Room { base, room, records, pools }).is_err() {
-        return;
-    }
+    ROOM.set(Room { base, room, records, pools }).map_err(|_| "record pool already installed")?;
     // SAFETY: matched build, during startup before the title runs.
     if let Err(why) = unsafe { install_r4(base, pools, &LOOKUP, &SLABS) } {
         tracing::warn!("record pool: R4 expansion unavailable ({why})");
     }
     // SAFETY: the table names a call in this exact image, whose bytes are compared; the function it names returns;
     // no title code runs yet.
-    if let Err(e) = unsafe { larp_loader::call_after(base + room.laid_out.rva, &room.laid_out.bytes, laid_out, 0) } {
-        tracing::warn!("record pool: the title's size kept ({e})");
-    }
+    let layout = unsafe { larp_loader::call_after(base + room.laid_out.rva, &room.laid_out.bytes, laid_out, 0) };
+    check(layout, "the title's size kept")?;
     let stub = taken_stub(full as *const () as usize, base + room.none);
     // SAFETY: two whole instructions of this exact image, whose bytes are compared, entered by no branch but at the
     // first; the stub does the same and leaves what the allocator's last lines need (rsi and rdi are its own, and it
     // sets rcx, rdx and xmm0 again or not at all); the stack is aligned there; no title code runs yet.
-    if let Err(e) = unsafe { larp_loader::call_stub(base + room.taken.rva, room.taken.entry, &stub) } {
-        tracing::warn!("record pool: its end not caught ({e})");
-    }
+    let guard = unsafe { larp_loader::call_stub(base + room.taken.rva, room.taken.entry, &stub) };
+    check(guard, "its end not caught")
 }
 
 #[cfg(test)]
@@ -257,6 +269,18 @@ mod tests {
     use super::*;
 
     const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
+    #[test]
+    fn optional_failures_must_leave_the_original_instructions_intact() {
+        use larp_loader::DetourError::*;
+        assert!(check(Ok(()), "test").is_ok());
+        for e in [NoRoom(1), Reach(2), Protect(3), Finish(4)] {
+            assert!(check(Err(e), "test").is_ok());
+        }
+        for e in [OtherCode(5), Stuck(6), Length(7), Displacement(8)] {
+            assert!(check(Err(e), "test").is_err());
+        }
+    }
 
     fn room() -> RecordRoom {
         larp_game::hooks::hooks(BUILD).unwrap().record_room.unwrap()

@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-29. Close graphics provider admission before deciding on clean exit.
+// VODKA Continued, 2026-12-28. Separate cache activity from the F9 queue counts.
 // VODKA Continued, 2026-12-28. Keep Native image quality preferences editable and report the last recorded upscaling pass.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Native performance advisor (main f71bf6b6).
@@ -61,7 +63,7 @@ pub mod frames;
 pub(crate) mod hdr;
 pub(crate) mod handles;
 mod hooks;
-pub(crate) use hooks::frame_cap;
+pub(crate) use hooks::{frame_cap, shader_progress};
 pub(crate) mod kept;
 mod kin;
 pub(crate) mod labels;
@@ -96,6 +98,9 @@ pub(crate) mod streamline;
 #[allow(dead_code)]
 mod streamline_abi;
 mod listing;
+
+mod teardown;
+pub(crate) use teardown::close as close_providers;
 
 /// Short, path-free reasons for settings that cannot take effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +153,7 @@ pub(crate) use files::Landing;
 pub use collect::{Then, before_all, only_collects};
 pub(crate) use prepare::before_the_card;
 pub use prepare::{compile_everything, only_compiles};
+pub(crate) use start::CacheProbe;
 pub use start::{Places, install};
 
 /// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device.

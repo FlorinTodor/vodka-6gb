@@ -1,5 +1,6 @@
 """Build the optional native folder on Windows. Never read an installed game."""
 # SPDX-License-Identifier: GPL-3.0-or-later
+# VODKA Continued, 2026-12-28. Track external VISE, audio, title and ray reconstruction inputs.
 # VODKA Continued, 2026-12-28. Track the shared adapter and Super Resolution sources.
 # VODKA Continued, 2026-12-28. Track the shared lamp shader in Native builds.
 # VODKA Continued, 2026-12-28. Track the shared F10 menu and its layout.
@@ -69,16 +70,53 @@ def source_revision():
 
     try:
         git("ls-files", "--error-unmatch", "--", "native/package.py", "native/Cargo.lock")
-        # Native compiles shared controller, loader, game and renderer sources.
+        # The renderer, UI, input and launcher crates also compile shared sources.
         # Cargo also reads the parent configuration and bundled libraries.
         status = git("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames",
                      "--untracked-files=normal",
                      "--ignore-submodules=none", "--",
                      "native", "third-party", ".cargo", "crates/larp-formats/src/bcpack",
                      "crates/larp-gpu/src/frame/framepace.rs", "crates/larp-game", "crates/larp-ultrawide",
-                     "crates/larp-hle/src/settings/menu", "crates/larp-gpu/src/overlay/fit.rs",
+                     "crates/larp-hle/src/beer/title.rs", "crates/larp-hle/src/settings/menu",
+                     "crates/larp-hle/src/mapmark.rs",
                      "crates/larp-hle/src/modules/gameinput", "crates/larp-loader/src/detour.rs",
-                     "crates/larp-gpu/src/dlss/sr.rs", "crates/larp-gpu/src/overlay/adapter.rs",
+                     "crates/larp-hle/src/modules/speech.rs", "crates/larp-hle/src/modules/xgame_abi.rs",
+                     "crates/larp-hle/src/modules/xgameui.rs",
+                     "crates/larp-hle/src/modules/media/resolver.rs",
+                     "crates/larp-hle/src/modules/files/mount.rs",
+                     "crates/larp-hle/src/modules/files/calls.rs",
+                     "crates/larp-hle/src/modules/kernel/identity.rs",
+                     "crates/larp-hle/src/modules/lifecycle/exit.rs",
+                     "crates/larp-hle/src/modules/net/loopback.rs",
+                     "crates/larp-hle/src/modules/placement/boost.rs",
+                     "crates/larp-hle/src/modules/placement/topology.rs",
+                     "crates/larp-hle/src/modules/xgame/objects.rs", "crates/larp-hle/src/modules/xsystem/objects.rs",
+                     "crates/larp-hle/src/modules/xnetworking.rs",
+                     "crates/larp-hle/src/modules/xuser.rs",
+                     "crates/larp-hle/src/modules/storage.rs",
+                     "crates/larp-hle/src/modules/xpackage.rs",
+                     "crates/larp-hle/src/modules/xgamesave/objects.rs",
+                     "crates/larp-hle/src/modules/xasync.rs", "crates/larp-hle/src/modules/xasync/direct.rs",
+                     "crates/larp-hle/src/modules/xstore.rs", "crates/larp-hle/src/runtime/manifest.rs",
+                     "crates/larp-game/src/manifest.rs",
+                     "crates/larp-hle/src/modules/display.rs", "crates/larp-gpu/src/capture/photo/shared.rs",
+                     "crates/larp-gpu/src/primitive/half.rs",
+                     "crates/larp-hle/src/modules/xgamesave/layout.rs", "crates/larp-hle/src/modules/xgamesave/legacy.rs",
+                     "crates/larp-gpu/src/framewaits/sleeps.rs",
+                     "apps/larp/src/record_room.rs",
+                     "crates/larp-gpu/src/copyback/pitch.rs",
+                     # VODKA Continued, 2026-12-29. Include the shared VRAM record sources.
+                     "crates/larp-gpu/src/vram/record.rs",
+                     "crates/larp-gpu/src/vram/limit.rs",
+                     "crates/larp-gpu/src/cardmem/summary.rs",
+                     "crates/larp-hle/src/modules/apu/workers/timing.rs",
+                     "crates/larp-hle/src/modules/apu/workers/producer.rs",
+                     "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",
+                     "crates/larp-hle/src/modules/spatial.rs", "crates/larp-hle/src/modules/spatial_core.rs",
+                     "crates/larp-gpu/src/overlay/fit.rs", "crates/larp-gpu/src/overlay/adapter.rs",
+                     "crates/larp-gpu/src/rrraw", "crates/larp-gpu/src/dlss/sr.rs",
+                     "crates/larp-shader/src/emit/by_hash/rr_raw.rs", "crates/larp-shader/src/emit/lower/rr_raw.rs",
+                     "launcher/src-tauri/src/mods/installed.rs",
                      "crates/larp-gpu/src/nis", "crates/larp-gpu/src/transfer.hlsl", "shaders/smooth",
                      "crates/larp-gpu/src/dlss/nr", "crates/larp-overlay",
                      "launcher/src/fonts", "apps/larp/Cargo.toml", "Cargo.toml")

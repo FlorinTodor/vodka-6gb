@@ -77,7 +77,7 @@ pub(super) fn planned(
     planned_with_writes(ctx, config, root, kind, translate, true)
 }
 
-fn planned_with_writes(
+pub(super) fn planned_with_writes(
     ctx: &LaunchContext,
     config: &Config,
     root: &Path,

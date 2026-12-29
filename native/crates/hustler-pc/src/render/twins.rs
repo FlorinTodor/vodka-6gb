@@ -237,6 +237,11 @@ impl Twins {
         }
     }
 
+    /// VODKA Continued, 2026-12-28. Count coalesced copies actually sent to the queue.
+    pub(super) fn copied_bytes(&self) -> u64 {
+        self.bytes.load(Relaxed)
+    }
+
     pub(super) fn line(&self) -> String {
         let n = |v: &AtomicU64| v.load(Relaxed);
         format!(

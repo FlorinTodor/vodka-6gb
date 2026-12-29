@@ -72,6 +72,10 @@ pub(super) struct Routing {
 }
 
 impl Routing {
+    pub(super) fn forget_host(&mut self, slot: usize) {
+        self.host[slot] = Wheel::default();
+    }
+
     pub(super) fn reset(&mut self) {
         self.host = [Wheel::default(); PADS];
         self.hid.clear();

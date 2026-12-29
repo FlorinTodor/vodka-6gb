@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-29. Pass controller camera preferences to hosted Play.
+// VODKA Continued, 2026-12-28. Check for empty programs before and after Native repair.
+// VODKA Continued, 2026-12-28. Honor the saved Skip intro videos choice on hosted play.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's launcher and tool fixes from #442 (10467411).
 //! The native renderer (`native/` in the repository): another program that draws
@@ -16,8 +19,23 @@ pub(super) fn chosen(config: &Config, kind: Kind) -> bool {
     config.launch.renderer == "native" && matches!(kind, Kind::Play | Kind::Shaders)
 }
 
+/// The helper and the normal runner can be built for different CPU baselines.
+pub(super) fn preflight_runner(config: &Config, root: &Path, kind: Kind) -> Option<PathBuf> {
+    if chosen(config, kind) {
+        // An incomplete installation may be replaced before this launch.
+        let folder = root.join(FOLDER);
+        crate::updater::native_binaries_present(&folder).then(|| folder.join(EXE))
+    } else {
+        Some(config.paths.larp_exe.clone())
+    }
+}
+
 pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
+    command_for_adapter(normal, config, root, kind, nvidia)
+}
+
+fn command_for_adapter(normal: &Command, config: &Config, root: &Path, kind: Kind, nvidia: bool) -> Result<Command> {
     let mut child = command_for(&root.join(FOLDER).join(EXE), normal, config, root, kind, nvidia);
     if kind == Kind::Play {
         // The normal runner receives the VRAM cap in argv, outside the copied environment.
@@ -28,11 +46,11 @@ pub(super) fn command(normal: &Command, config: &Config, root: &Path, kind: Kind
         if let Some(file) = normal.get_envs()
             .find(|(key, _)| key.eq_ignore_ascii_case("LARP_MNK_BINDINGS"))
             .and_then(|(_, value)| value)
-            && let Some(style) = crate::bindings::controller_prompts(Path::new(file))?
+            && let Some((style, center)) = crate::bindings::controller_choices(Path::new(file))?
         {
-            child.arg(format!("--controller-only={style}"));
+            child.arg(format!("--controller-only={style}")).env("VODKA_NATIVE_CONTROLLER_CENTER", center);
         }
-        if config.launch.gpu_crash_diagnostics {
+        if config.launch.gpu_crash_diagnostics && gpu_details::requested(&child).is_none() {
             child.args(["--dred", "full"]);
         }
     }
@@ -73,11 +91,24 @@ pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static
     (build < 19045).then_some("Native needs Windows 10 22H2 or newer.")
 }
 
+pub(super) fn ensure_ready(
+    root: &Path,
+    can_fetch: bool,
+    fetch: impl FnOnce() -> Result<()>,
+    check: impl FnOnce(&Path) -> Option<String>,
+) -> Result<()> {
+    ensure_there(root, can_fetch, fetch)?;
+    if let Some(reason) = check(&root.join(FOLDER).join(EXE)) {
+        anyhow::bail!(reason);
+    }
+    Ok(())
+}
+
 /// Fetches the native renderer if an update by an older launcher left it out.
 pub(super) fn ensure_there(root: &Path, can_fetch: bool, fetch: impl FnOnce() -> Result<()>) -> Result<()> {
     const MISSING: &str = "The native renderer is missing next to vodka-continued.exe. Extract the complete vodka-continued-win64.zip again or choose Legacy under Settings → Graphics → Renderer.";
     let folder = root.join(FOLDER);
-    let complete = || crate::updater::native_binaries().all(|name| folder.join(name).is_file());
+    let complete = || crate::updater::native_binaries_present(&folder);
     if !complete() {
         ensure!(can_fetch, MISSING);
         fetch().context(MISSING)?;
@@ -93,6 +124,8 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Clear a parent cap before copying explicit overrides from this profile.
+    child.env_remove("LARP_STREAM_BUDGET_MB");
     for (key, value) in normal.get_envs() {
         match value {
             Some(value) => child.env(key, value),
@@ -129,6 +162,9 @@ fn command_for(exe: &Path, normal: &Command, config: &Config, root: &Path, kind:
     if kind == Kind::Play && launch.prepare_mode == "full" && !launch.lazy_pipelines {
         child.arg("--warmup-learned");
     }
+    if kind == Kind::Play && !launch.skip_intro {
+        child.args(["--intro", "show"]);
+    }
     child
 }
 
@@ -158,6 +194,67 @@ mod tests {
     }
 
     #[test]
+    fn cpu_requirements_follow_the_executable_being_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        let helper = root.join(FOLDER).join(EXE);
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        for name in ["hustler.exe", "hustler_game.dll", "shadermaker.exe", "packtool.exe"] {
+            fs::write(root.join(FOLDER).join(name), b"binary").unwrap();
+        }
+        for marked in [&helper, &config.paths.larp_exe] {
+            for exe in [&helper, &config.paths.larp_exe] {
+                let contents: &[u8] = if exe == marked { b"VODKA-CPU:x86-64-v3;" } else { b"unmarked" };
+                fs::write(exe, contents).unwrap();
+            }
+            for native in [true, false] {
+                config.launch.renderer = if native { "native" } else { config::RENDERERS[0] }.into();
+                for kind in [Kind::Play, Kind::Shaders, Kind::Profile] {
+                    let actual = preflight_runner(&config, &root, kind).unwrap();
+                    let expected = if native && kind != Kind::Profile { &helper } else { &config.paths.larp_exe };
+                    assert_eq!(crate::cpu::incompatibility_for(&actual, &["avx2"]).is_some(), expected == marked);
+                    assert!(crate::cpu::incompatibility_for(&actual, &[]).is_none());
+                    assert_eq!(&actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_incomplete_helper_must_not_block_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(temp.path());
+        let root = temp.path().join("app");
+        let folder = root.join(FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(EXE), b"VODKA-CPU:x86-64-v3;").unwrap();
+        for kind in [Kind::Play, Kind::Shaders] {
+            assert_eq!(preflight_runner(&config, &root, kind), None);
+        }
+    }
+
+    #[test]
+    fn cpu_check_uses_the_repaired_helper() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let folder = root.join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        for name in ["hustler.exe", "hustler_game.dll", "shadermaker.exe"] {
+            fs::write(folder.join(name), b"binary").unwrap();
+        }
+        let check = |exe: &Path| crate::cpu::incompatibility_for(exe, &["avx2"]);
+        let repair = |bytes: &[u8]| ensure_ready(root, true, || {
+            fs::write(folder.join(EXE), bytes)?;
+            fs::write(folder.join("packtool.exe"), b"binary")?;
+            Ok(())
+        }, check);
+        assert!(repair(b"VODKA-CPU:x86-64-v3;").unwrap_err().to_string().contains("AVX2"));
+        fs::remove_file(folder.join("packtool.exe")).unwrap();
+        repair(b"unmarked").unwrap();
+    }
+
+    #[test]
     fn the_native_renderer_gets_the_players_settings_and_its_own_folder() {
         let temp = tempfile::tempdir().unwrap();
         let config = config(temp.path());
@@ -184,23 +281,82 @@ mod tests {
     }
 
     #[test]
+    fn intro_opt_out_only_reaches_hosted_play() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        let root = temp.path().join("app");
+        let exe = root.join(FOLDER).join(EXE);
+        for skip in [true, false] {
+            config.launch.skip_intro = skip;
+            for kind in [Kind::Play, Kind::Shaders] {
+                let normal = prepare_command(&config, &root, kind).unwrap();
+                let child = command_for(&exe, &normal, &config, &root, kind, false);
+                let mut args = child.get_args();
+                let intro = args.find(|a| *a == "--intro").and_then(|_| args.next());
+                assert_eq!(intro, (!skip && kind == Kind::Play).then_some(std::ffi::OsStr::new("show")));
+            }
+        }
+    }
+
+    #[test]
+    fn hosted_diagnostics_respect_an_explicit_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        config.launch.gpu_crash_diagnostics = true;
+        for value in ["off", "0", "", "hw", "full"] {
+            let mut normal = Command::new("normal");
+            normal.env("Larp_D3D12_Dred", value);
+            let child = command_for_adapter(&normal, &config, temp.path(), Kind::Play, false).unwrap();
+            assert!(!child.get_args().any(|a| a == "--dred"));
+            assert_eq!(gpu_details::requested(&child).as_deref(), Some(std::ffi::OsStr::new(value)));
+        }
+    }
+
+    #[test]
     fn hosted_input_and_diagnostics_follow_play_only() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = config(temp.path());
         config.launch.gpu_crash_diagnostics = true;
         config.launch.card_budget = Some(6144);
         let file = temp.path().join("bindings.ini");
-        fs::write(&file, "Enabled=0\nPrompts=ps").unwrap();
+        fs::write(&file, "Enabled=0\nPrompts=ps\nVehicleAutoCenter=never").unwrap();
         let mut normal = Command::new("normal");
         normal.env("Larp_Mnk_Bindings", &file);
+        normal.env_remove(gpu_details::SWITCH);
         for kind in [Kind::Play, Kind::Shaders] {
-            let child = command(&normal, &config, temp.path(), kind).unwrap();
+            let child = command_for_adapter(&normal, &config, temp.path(), kind, false).unwrap();
             assert_eq!(child.get_args().any(|a| a == "--controller-only=playstation"), kind == Kind::Play);
+            let center = child.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("VODKA_NATIVE_CONTROLLER_CENTER"));
+            assert_eq!(center.and_then(|(_, v)| v), (kind == Kind::Play).then_some(std::ffi::OsStr::new("off")));
             assert_eq!(child.get_args().any(|a| a == "--dred"), kind == Kind::Play);
             let mut args = child.get_args();
             let budget = args.find(|a| *a == "--card-budget").and_then(|_| args.next());
             assert_eq!(budget, (kind == Kind::Play).then_some(std::ffi::OsStr::new("6144")));
             assert!(child.get_envs().any(|(k,v)| k == "LARP_STREAM_BUDGET_MB" && v == Some(std::ffi::OsStr::new("4096"))));
+        }
+    }
+
+    #[test]
+    fn hosted_streaming_budget_uses_the_profile_instead_of_the_parent_environment() {
+        const KEY: &str = "LARP_STREAM_BUDGET_MB";
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = config(temp.path());
+        for kind in [Kind::Play, Kind::Shaders] {
+            for (custom, budget, expected) in [
+                ("", None, None),
+                ("", Some(512), Some("512")),
+                ("larp_stream_budget_mb=2048", None, Some("2048")),
+                ("larp_stream_budget_mb=2048", Some(4096), Some("4096")),
+            ] {
+                config.launch.stream_budget = budget;
+                config.launch.custom_env = custom.into();
+                let mut normal = Command::new("normal");
+                normal.envs(config::custom_env(custom).unwrap());
+                let child = command_for(Path::new(EXE), &normal, &config, temp.path(), kind, false);
+                let entry = child.get_envs().find(|(name, _)| name.eq_ignore_ascii_case(KEY));
+                // An absent entry would still inherit a cap from the desktop process.
+                assert_eq!(entry.map(|(_, v)| v), Some(expected.map(std::ffi::OsStr::new)));
+            }
         }
     }
 
@@ -323,6 +479,7 @@ mod tests {
         assert_eq!(format!("{offline:#}"), format!("{missing}: offline"));
         let folder = root.join(FOLDER);
         fs::create_dir(&folder).unwrap();
+        let helper = || crate::native_helper(&root.join("vodka-continued.exe"));
         let binaries = [EXE, "hustler.exe", "hustler_game.dll", "shadermaker.exe", "packtool.exe"];
         for name in binaries {
             fs::write(folder.join(name), b"binary").unwrap();
@@ -330,15 +487,26 @@ mod tests {
         for name in binaries {
             let path = folder.join(name);
             fs::remove_file(&path).unwrap();
-            for can_fetch in [false, true] {
-                let error = ensure_there(root, can_fetch, || {
-                    assert!(can_fetch);
-                    Ok(())
-                }).unwrap_err();
-                assert_eq!(format!("{error:#}"), missing.to_string());
+            fs::create_dir(&path).unwrap();
+            assert_eq!(helper(), None);
+            assert!(ensure_there(root, false, || unreachable!()).is_err());
+            fs::remove_dir(&path).unwrap();
+            for empty in [false, true] {
+                if empty {
+                    fs::write(&path, []).unwrap();
+                }
+                assert_eq!(helper(), None, "{name}, empty={empty}");
+                for can_fetch in [false, true] {
+                    let error = ensure_there(root, can_fetch, || {
+                        assert!(can_fetch);
+                        Ok(())
+                    }).unwrap_err();
+                    assert_eq!(format!("{error:#}"), missing.to_string());
+                }
+                ensure_there(root, true, || Ok(fs::write(&path, b"binary")?)).unwrap();
+                ensure_there(root, true, || unreachable!()).unwrap();
+                assert_eq!(helper(), Some(folder.join(EXE)));
             }
-            ensure_there(root, true, || Ok(fs::write(&path, b"binary")?)).unwrap();
-            ensure_there(root, true, || unreachable!()).unwrap();
         }
     }
 

@@ -80,6 +80,8 @@ struct Status {
     total: Option<u64>,
     /// The game is to start in this run, but shaders are being prepared for it first.
     preparing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting_for_game: bool,
     failed: bool,
     cancelled: bool,
     startup_error: Option<StartupError>,
@@ -130,10 +132,19 @@ mod tests_linux;
 #[cfg(windows)]
 pub(crate) fn benchmark_command(mut config: Config) -> Result<Command> {
     config.validate()?;
-    // VIrage measures the normal renderer. It has no way into the other one.
-    config.launch.renderer = config::RENDERERS[0].into();
     let ctx = LaunchContext::new(&mut config, Kind::Play)?;
     let root = runtime_dir(&config.paths.larp_exe)?;
-    configure_for_vendor(&mut config, Kind::Play, crate::hardware::detect().vendor_id)?;
+    let hardware = crate::hardware::detect();
+    configure_for_vendor(&mut config, Kind::Play, hardware.vendor_id)?;
+    if native::chosen(&config, Kind::Play) {
+        let any_radeon = config::custom_env(&config.launch.custom_env)?
+            .iter()
+            .any(|(name, value)| name == native::ANY_RADEON && value == "1");
+        if let Some(why) = native::refused(&hardware.arch, &hardware.os, any_radeon) {
+            anyhow::bail!(why);
+        }
+        native::ensure_ready(&root, false, || Ok(()), crate::cpu::incompatibility)?;
+        return plan::planned_with_writes(&ctx, &config, &root, Kind::Play, false, false);
+    }
     planned(&ctx, &config, &root, Kind::Play, false)
 }

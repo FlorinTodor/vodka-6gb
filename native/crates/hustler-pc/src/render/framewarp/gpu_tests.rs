@@ -288,7 +288,7 @@ fn feature_15_moves_the_landmark() {
                 unsafe { list.ResourceBarrier(&[transition(&native, D3D12_RESOURCE_STATE_COMMON, state)]) };
             }
             let scene = slot
-                .evaluate(&gpu.device, list, &native, state, COLOR, SIZE, &inputs, &next, pad)
+                .evaluate(&gpu.device, None, list, &native, state, COLOR, SIZE, &inputs, &next, pad)
                 .expect("presenter warp");
             // SAFETY: matching footprint and output, live through the fence.
             unsafe {

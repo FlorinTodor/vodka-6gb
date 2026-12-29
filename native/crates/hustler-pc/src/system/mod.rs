@@ -6,8 +6,10 @@ mod ending;
 mod files;
 mod heap_check;
 mod heap_watch;
+mod identity;
 mod imports;
 mod layouts;
+mod media;
 mod memory;
 mod movies;
 mod network;
@@ -17,6 +19,7 @@ mod reads;
 // VODKA Continued, 2026-12-27. Share the native restart handoff with the first-run collector.
 #[path = "../../../../restart.rs"]
 pub(crate) mod restart;
+mod runtime;
 mod saves;
 mod services;
 mod store;
@@ -24,9 +27,12 @@ mod streamed;
 mod streams;
 mod tasks;
 mod threads;
+pub(crate) use threads::affinity::decoder_thread;
 mod title;
 mod user;
+pub(crate) mod waits;
 pub(crate) mod window;
+mod xmem;
 
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
@@ -49,6 +55,7 @@ pub use window::Messages;
 /// The game as the system knows it.
 pub struct Game {
     pub id: u32,
+    pub store_id: String,
     /// The folder with its files, and the one for what it needs only for a while.
     pub folder: PathBuf,
     pub temporary: PathBuf,
@@ -93,6 +100,7 @@ fn game() -> &'static Game {
         let folder = std::env::temp_dir().join(format!("hustler-system-{}", std::process::id()));
         Game {
             id: 0x1234_ABCD,
+            store_id: "TESTPRODUCT1".into(),
             folder: folder.join("game"),
             temporary: folder.join("temporary"),
             unpacked: None,
@@ -142,6 +150,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     }
     let own = program::own().ok_or("this is not the game's own PC program")?;
     BASE.store(base, Relaxed);
+    waits::install(base, own.info.size_of_image as usize);
     let asked = streamed::Asked { target: game.stream_budget.or_else(|| small_card(crate::render::card_memory())), awaited: reads::into };
     let store = game.unpacked.as_ref().and_then(|(folder, bytes)| {
         let store = store::Store::open(folder, *bytes);
@@ -154,6 +163,8 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     ending::install();
     let mut places = imports::places(&own.info, &[ours(base), game.answers.clone()].concat())?;
     places.extend(absent::places(&own.info)?);
+    places.extend(runtime::places(&own.info)?);
+    places.extend(files::api::places(&own.info));
     places.extend(absent::upscaler(&own.info));
     places.extend(movies::places(&own.info, &game.folder, &game.copies, &[memory::imports(base), threads::imports()].concat())?);
     // SAFETY: the build all of these are for, by its hash.

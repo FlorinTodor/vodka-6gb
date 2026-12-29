@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Share skuzadev's map marker correction (27988e9d).
 // VODKA Continued, 2026-12-28. Make Sinkleberg's Reflex Frame Warp (#452) switchable in Native F10.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Match ClemEsBot1's vehicles-only first-person view (abb7701c).
@@ -11,7 +12,7 @@
 //!
 //! The engine read its pads and its keyboard through the console's library. Here the engine's functions that did so are ours ([`engine`]): they
 //! give it one pad, which all pads, keys and mouse are together, and the keyboard's keys, all read once as a frame begins ([`frame`]). Pads
-//! are read through XInput ([`xinput`]) or, Sony's, directly ([`playstation`]); keys and mouse become a pad by the player's `bindings.ini`
+//! are read through SDL3 or XInput ([`mapped`]) or directly ([`playstation`]); keys and mouse become a pad by the player's `bindings.ini`
 //! ([`mnk`]), and where the game can take them as they are it gets them so: the camera ([`mouselook`]), the menus and the map
 //! ([`menumouse`]), driving ([`vehicle`]), and actions that no pad has a button for ([`native_actions`]).
 //!
@@ -31,6 +32,9 @@ mod frame;
 mod haptics;
 mod joined;
 mod keys;
+#[path = "../../../../crates/larp-hle/src/mapmark.rs"]
+mod mapmark;
+mod mapped;
 mod menumouse;
 pub mod mnk;
 mod mouselook;
@@ -69,6 +73,7 @@ use larp_loader::LoadedImage;
 
 use feedback::Feedback;
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
+pub use mapped::ask_devices_early;
 pub use mouselook::pad_screens_supported;
 pub use prompts::pad_look_playstation;
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
@@ -148,7 +153,7 @@ fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> 
 fn playstation_aside() -> bool {
     match pad::last_input() {
         Some(pad::LastInput::KeyboardMouse) => true,
-        Some(pad::LastInput::Pad) => xinput::connected(),
+        Some(pad::LastInput::Pad) => mapped::connected().1,
         _ => false,
     }
 }
@@ -168,7 +173,7 @@ fn progress() -> (u64, bool) {
 ///
 /// # Safety
 /// `base` is where the program of this build is mapped, and nothing of it runs yet.
-pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
+pub unsafe fn install(build: &str, base: usize, host: Host) -> Result<(), String> {
     let image = host.image.clone();
     if image.base() != base {
         return Err(format!("the program is mapped at {:#x}, not at {base:#x}", image.base()));
@@ -178,7 +183,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     // The engine's functions being ours now, this is the first time.
     let _ = HOST.set(host);
     frame::begin(script::load());
-    xinput::start();
+    mapped::start();
     rumble::start();
     // SAFETY: the caller's promise; each compares the program's code before it changes any.
     unsafe {
@@ -186,6 +191,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         playstation::install_hook(base, image.info().size_of_image as usize);
         haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
+        mapmark::install_for(build, base);
         vehicle::install(base);
         native_actions::install(base);
     }
@@ -279,6 +285,7 @@ pub fn shut_down() {
     frame::suspend_warp();
     haptics::stop();
     rumble::stop();
+    mapped::stop();
     playstation::stop_rumble();
 }
 

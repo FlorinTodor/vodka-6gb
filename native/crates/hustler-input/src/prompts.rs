@@ -10,7 +10,7 @@ use larp_loader::LoadedImage;
 
 use crate::mnk::{self, PromptMode};
 use crate::pad::{LastInput, last_input};
-use crate::{BUILD, playstation, xinput};
+use crate::{BUILD, mapped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
@@ -34,7 +34,8 @@ fn choice(asked: Option<&str>, setting: impl FnOnce() -> PromptMode) -> Choice {
 /// F10 uses Normal's pad symbols even when gameplay shows keyboard icons.
 pub fn pad_look_playstation() -> bool {
     let mode = PromptMode::from_env().unwrap_or_else(mnk::prompt_mode);
-    pad_look(mode, last_input(), playstation::connected(), xinput::connected())
+    let (sony, other) = mapped::connected();
+    pad_look(mode, last_input(), sony, other)
 }
 
 fn pad_look(mode: PromptMode, last: Option<LastInput>, sony: bool, other: bool) -> bool {
@@ -48,7 +49,8 @@ fn pad_look(mode: PromptMode, last: Option<LastInput>, sony: bool, other: bool) 
 
 /// The style of this moment. The game asks for it with every icon it draws, so nothing here may take long.
 fn style_now() -> Option<Style> {
-    style(last_input(), playstation::connected(), xinput::connected(), mnk::enabled())
+    let (sony, other) = mapped::connected();
+    style(last_input(), sony, other, mnk::enabled())
 }
 
 /// The style for the device used last; before any was, for what is there.
@@ -138,9 +140,9 @@ mod tests {
         }
         assert_eq!(last_input(), None);
         // One that Windows would not list is there, and goes again.
-        playstation::is_connected(true);
+        crate::playstation::is_connected(true);
         assert_eq!(style_now(), Some(Style::PlayStation));
-        playstation::is_connected(false);
+        crate::playstation::is_connected(false);
         assert_ne!(style_now(), Some(Style::PlayStation));
     }
 

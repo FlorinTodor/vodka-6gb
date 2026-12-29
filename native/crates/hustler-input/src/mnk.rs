@@ -1,3 +1,8 @@
+// VODKA Continued, 2026-12-29. Adapt skuzadev's workout and drill controls (8ee72dbf).
+// VODKA Continued, 2026-12-29. Check retained keys and labels after table changes (skuzadev, 6fd911a4).
+// VODKA Continued, 2026-12-29. Clear delayed menu clicks on deactivation and count double presses (27988e9d).
+// VODKA Continued, 2026-12-29. Adapt hombx's controller auto-center preference (f6206398).
+// VODKA Continued, 2026-12-29. Adapt somacoder's saved F8 camera cycle (89790f56).
 // VODKA Continued, 2026-12-28. Match skuzadev's binding reset and prompt overrides (47fa12ac).
 // VODKA Continued, 2026-12-27. Port twinsticks' controller remaps via skuzadev (8cb94504).
 // VODKA Continued, 2026-12-27. Port Catts1's optional keyboard walk via CAT (e5f57700).
@@ -43,7 +48,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use crate::keys::{self, Keys};
 use crate::menumouse::UiMode;
-use crate::native_actions::{PadLayout, StickContext};
+use crate::native_actions::{PadLayout, StickContext, TriggerContext};
 use crate::pad::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP, VIEW, X, Y,
 };
@@ -531,9 +536,9 @@ pub const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
     ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock, Mouse4" },
     ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc" },
-    ControlMeta { key: "View", aliases: &[], label: "Camera / Map (View)", about: "Cycle camera distance or open map in aircraft.", default_text: "V" },
+    ControlMeta { key: "View", aliases: &[], label: "Map / View", about: "Sends the View button to open the map. For Quick Navigation, hold D-Pad Down and press Space to cycle cameras.", default_text: "V" },
     ControlMeta { key: "DpadUp", aliases: &[], label: "D-Pad Up (Phone)", about: "D-Pad Up / Cellphone.", default_text: "Up" },
-    ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Down", about: "D-Pad Down / Quick Navigation.", default_text: "Down" },
+    ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Down", about: "Hold for Quick Navigation. Press Space while holding to cycle cameras.", default_text: "Down" },
     ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "Left" },
     ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, Right" },
     ControlMeta { key: "Horn", aliases: &[], label: "Horn", about: "Sound the horn while driving. Ctrl and Shift are reserved for leaning by default.", default_text: "N" },
@@ -634,9 +639,26 @@ pub(crate) fn aim_settings() -> Option<AimSettings> {
     load_bindings().map(|b| b.aim)
 }
 
-/// Vehicle driving and camera auto-center settings; `None` while mouse and keyboard is off.
+/// With no mouse motion, Auto and On both leave centering to the game.
 pub(crate) fn vehicle_settings() -> Option<VehicleSettings> {
-    load_bindings().map(|b| b.vehicle)
+    if let Some(b) = load_bindings() {
+        return Some(b.vehicle);
+    }
+    static OFF: OnceLock<bool> = OnceLock::new();
+    let off = *OFF.get_or_init(|| {
+        if controller_only()
+            && let Ok(value) = std::env::var("VODKA_NATIVE_CONTROLLER_CENTER")
+            && let Some(mode) = AutoCenterMode::parse(&value)
+        {
+            return mode == AutoCenterMode::Off;
+        }
+        controller_bindings().is_some_and(|b| b.vehicle.auto_center == AutoCenterMode::Off)
+    });
+    off.then_some(VehicleSettings {
+        keyboard_driving: false,
+        auto_center: AutoCenterMode::Off,
+        ..VehicleSettings::default()
+    })
 }
 
 /// Surgical native-action bridge settings; `None` while mouse and keyboard is off.
@@ -1712,6 +1734,29 @@ fn configured_path() -> (PathBuf, bool) {
     resolve_bindings_path(env_path, exe_dir.as_deref(), fallback_base().as_deref())
 }
 
+fn saved_controller_bindings(text: &str) -> Option<Bindings> {
+    // Ignore unrelated bad lines, but never guess whether keyboard input was disabled.
+    for line in text.trim_start_matches('\u{FEFF}').lines() {
+        let line = line.split('#').next()?.trim();
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        if key.trim().eq_ignore_ascii_case("Enabled") {
+            flag(value)?;
+        }
+    }
+    understood(text, false).ok().map(|(b, _)| b)
+}
+
+fn controller_bindings() -> Option<&'static Bindings> {
+    static SAVED: OnceLock<Option<Bindings>> = OnceLock::new();
+    SAVED.get_or_init(|| {
+        let (path, exists) = configured_path();
+        if !exists {
+            return None;
+        }
+        saved_controller_bindings(&text_of(&path).ok()?)
+    }).as_ref()
+}
+
 fn controller_prompts(b: &Bindings) -> PromptMode {
     match b.prompts {
         PromptMode::Keys => PromptMode::Auto,
@@ -2004,16 +2049,7 @@ pub fn prompt_mode() -> PromptMode {
         return b.prompts;
     }
     // Controller-only play still uses the saved icon preference. Never create a binding file here.
-    static PAD_PROMPTS: OnceLock<PromptMode> = OnceLock::new();
-    *PAD_PROMPTS.get_or_init(|| {
-        let (path, exists) = configured_path();
-        if !exists {
-            return PromptMode::Auto;
-        }
-        text_of(&path).ok()
-            .and_then(|text| understood(&text, false).ok())
-            .map_or(PromptMode::Auto, |(b, _)| controller_prompts(&b))
-    })
+    controller_bindings().map_or(PromptMode::Auto, controller_prompts)
 }
 
 pub fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
@@ -2294,11 +2330,25 @@ pub fn set_keyboard_driving(on: bool) -> Result<PathBuf, String> {
 }
 
 pub fn vehicle_auto_center_mode() -> AutoCenterMode {
-    load_bindings().map_or_else(AutoCenterMode::default, |b| b.vehicle.auto_center)
+    vehicle_settings().map_or_else(AutoCenterMode::default, |v| v.auto_center)
 }
 
 pub fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, String> {
-    mutate_key("VehicleAutoCenter", &["vehicle_auto_center"], mode.as_str())
+    edit_vehicle_auto_center(|_| mode)
+}
+
+fn edit_vehicle_auto_center(
+    update: impl FnOnce(AutoCenterMode) -> AutoCenterMode,
+) -> Result<PathBuf, String> {
+    save_edit(|text| {
+        let current = understood(text, true)?.0.vehicle.auto_center;
+        Ok(upsert_ini_key(
+            text,
+            "VehicleAutoCenter",
+            &["vehicle_auto_center"],
+            update(current).as_str(),
+        ))
+    })
 }
 
 pub fn native_actions_enabled() -> bool {
@@ -2510,6 +2560,8 @@ fn hides_cursor() -> bool {
 enum TriggerMode {
     #[default]
     Off,
+    // Workouts use immediate clicks but still allow explicit light holds and trim.
+    Digital,
     Scripted,
     // RightStickMouse already routes vehicle controls as on foot. Keep the
     // actual seat here so changing seats starts a fresh pair of holds.
@@ -2517,16 +2569,22 @@ enum TriggerMode {
 }
 
 impl TriggerMode {
-    fn select(available: bool, seat: Seat, paired: bool, manual: bool) -> Self {
+    fn select(available: bool, seat: Seat, context: TriggerContext, manual: bool) -> Self {
         if !available {
             Self::Off
-        } else if seat == Seat::None && paired {
+        } else if seat == Seat::None && context == TriggerContext::Drill {
             Self::Scripted
+        } else if seat == Seat::None && context == TriggerContext::Digital {
+            Self::Digital
         } else if manual {
             Self::Manual(seat)
         } else {
             Self::Off
         }
+    }
+
+    fn paired(self) -> bool {
+        matches!(self, Self::Digital | Self::Scripted)
     }
 
     /// None releases this side. Some(0) holds its exact pressure.
@@ -2565,8 +2623,8 @@ impl AnalogTriggers {
             self.level = [0.0; 2];
             self.last = None;
         }
-        if mode != TriggerMode::Scripted {
-            // A trigger still down when the drill finishes must be released
+        if !mode.paired() {
+            // A trigger still down when the minigame finishes must be released
             // before it can become a full digital press in the world.
             for (over, down) in self.held_over.iter_mut().zip(held) {
                 *over &= down;
@@ -2600,7 +2658,7 @@ impl AnalogTriggers {
             if self.mode == TriggerMode::Scripted {
                 *trigger = self.pressure[i].unwrap_or(self.level[i]);
             } else if let Some(p) = self.pressure[i] {
-                // Explicit clicks still win in manual right-stick mode.
+                // Digital clicks take priority over explicit light holds.
                 *trigger = trigger.max(p);
             }
         }
@@ -3229,9 +3287,7 @@ pub(super) fn sample(
         crate::mouselook::set_captured(std::ptr::null_mut(), false);
         crate::mouselook::set_right_stick_override(false);
         crate::mouselook::set_stick_routed(false);
-        if m.window != 0 {
-            crate::menumouse::cancel();
-        }
+        crate::menumouse::cancel();
         m.wheel_pointer.close(std::ptr::null_mut());
         *m = Mouse::default();
         *wheel() = Wheel::default();
@@ -3376,15 +3432,16 @@ pub(super) fn sample(
     let gameplay = in_world && !radial_wheel && !quick_nav
         && (actual_seat == Seat::None || rs_mouse_held) && crate::vehicle::in_world();
     let foot_gameplay = gameplay && actual_seat == Seat::None;
+    let triggers = if foot_gameplay { crate::native_actions::trigger_context() } else { TriggerContext::Idle };
     let mode = TriggerMode::select(
         gameplay && !unlocked && context != StickContext::Radio,
         actual_seat,
-        foot_gameplay && crate::native_actions::minigame_triggers_active(),
+        triggers,
         rs_mouse_held,
     );
-    let analog = mode == TriggerMode::Scripted;
     m.triggers.step(now, mode, [aiming, b.axes[1].iter().copied().any(&held)], mode.trim(b, held));
-    let on_foot = foot_gameplay && !any_cinematic && !minigame_override && !analog;
+    // Both workouts and drills expect literal LT/RT even on a remapped layout.
+    let on_foot = foot_gameplay && !any_cinematic && !minigame_override && !mode.paired();
     let mut gameplay_controls = GameplayControls::default();
     gameplay_controls.aircraft_native_yaw = seat == Seat::AircraftPilot && b.native_actions.enabled
         && crate::native_actions::aircraft_yaw_bound()
@@ -3413,7 +3470,7 @@ pub(super) fn sample(
         larp_game::prompts::KeyCapLayout::default()
     };
     caps.show();
-    if gameplay && !analog {
+    if gameplay && !mode.paired() {
         gameplay_controls.blocked_triggers = m.triggers.held_over;
     }
     let walk_held = b.walk != 0 && held(b.walk);
@@ -3600,7 +3657,7 @@ fn focus_click(message: u32, wparam: usize, lparam: isize) -> bool {
             let down = ((lparam >> 16) & 0xffff) as u32;
             let mask = if (lparam & 0xffff) as u32 != wm::HTCLIENT {
                 0
-            } else if down == wm::WM_XBUTTONDOWN {
+            } else if matches!(down, wm::WM_XBUTTONDOWN | wm::WM_XBUTTONDBLCLK) {
                 // Only the subsequent button message tells us which X button.
                 (1 << 5) | (1 << 6)
             } else if let Some((vk, true)) = button_message(down, 0) {
@@ -3638,7 +3695,7 @@ fn focus_click(message: u32, wparam: usize, lparam: isize) -> bool {
 /// hidden over the client area while the look holds it. Every message but a
 /// hidden cursor's goes on to the window.
 pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
-    if message == wm::WM_KILLFOCUS {
+    if message == wm::WM_KILLFOCUS || (message == wm::WM_ACTIVATEAPP && wparam == 0) {
         crate::menumouse::cancel();
     }
     if !enabled() {
@@ -3653,14 +3710,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
     }
     crate::mouselook::window_message(hwnd, message, lparam);
     if !crate::held_out()
-        && matches!(
-            message,
-            wm::WM_LBUTTONDOWN
-                | wm::WM_RBUTTONDOWN
-                | wm::WM_MBUTTONDOWN
-                | wm::WM_XBUTTONDOWN
-                | wm::WM_MOUSEWHEEL
-        )
+        && (message == wm::WM_MOUSEWHEEL || matches!(button_message(message, wparam), Some((_, true))))
     {
         crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
     }
@@ -3699,8 +3749,16 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                     }
                     0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() && !crate::vehicle::fastermp_takes_f8() => {
-                        let next = crate::vehicle::cycle_auto_center();
-                        let _ = set_vehicle_auto_center_mode(next);
+                        match edit_vehicle_auto_center(AutoCenterMode::cycled) {
+                            Ok(_) => tracing::info!(
+                                mode = vehicle_auto_center_mode().as_str(),
+                                "vehicle controls: camera auto-center cycled (F8)"
+                            ),
+                            Err(error) => tracing::warn!(
+                                %error,
+                                "mouse and keyboard: could not save VehicleAutoCenter"
+                            ),
+                        }
                     }
                     0xDB | 0xDD if crate::mouselook::captured() => {
                         let factor = if wparam == 0xDB { 1.0 / 1.15 } else { 1.15 };
@@ -3736,7 +3794,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3927,10 +3985,15 @@ mod tests {
     }
 
     /// Has `test` run alone with a `bindings.ini` of its own that is not there yet: its path there, and nothing anywhere else.
-    fn alone_with_bindings(test: &str, watched: bool) -> Option<PathBuf> {
+    pub(crate) fn alone_with_bindings(test: &str, watched: bool) -> Option<PathBuf> {
         let (_, name) = test.rsplit_once("::").unwrap();
         let ini = std::env::temp_dir().join(format!("hustler-{name}-{}.ini", std::process::id()));
-        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![("LARP_MNK", &"1"), ("LARP_MNK_BINDINGS", &ini)];
+        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![
+            ("LARP_MNK", &"1"),
+            ("LARP_MNK_BINDINGS", &ini),
+            ("VODKA_NATIVE_CONTROLLER_ONLY", &"0"),
+            ("VODKA_NATIVE_SHARED_BINDINGS", &"0"),
+        ];
         if !watched {
             variables.push((UNWATCHED, &"1"));
         }
@@ -4373,15 +4436,28 @@ Horn = Qx
         available: bool,
         vks: &[u8],
     ) -> Sample {
+        let context = if paired { TriggerContext::Drill } else { TriggerContext::Idle };
+        sample_triggers(mouse, b, now, actual_seat, context, available, vks)
+    }
+
+    fn sample_triggers(
+        mouse: &mut Mouse,
+        b: &Bindings,
+        now: Instant,
+        actual_seat: Seat,
+        context: TriggerContext,
+        available: bool,
+        vks: &[u8],
+    ) -> Sample {
         let keys = ks(vks);
         let held = |vk| key_held(keys, vk);
         let manual = manual_stick_held(b, false, held);
         let seat = control_seat(actual_seat, true, manual, StickContext::Idle);
-        let mode = TriggerMode::select(available, actual_seat, paired, manual);
+        let mode = TriggerMode::select(available, actual_seat, context, manual);
         let down = [0, 1].map(|i| b.axes[i].iter().copied().any(&held));
         mouse.triggers.step(now, mode, down, mode.trim(b, held));
         let mut controls = GameplayControls::default();
-        if mode != TriggerMode::Scripted {
+        if !mode.paired() {
             controls.blocked_triggers = mouse.triggers.held_over;
         }
         let pad = eval_pad(
@@ -4389,6 +4465,58 @@ Horn = Qx
         );
         // Exercise the final retention guard even if the caller would enable it.
         mouse.triggers.finish(pad, true)
+    }
+
+    #[test]
+    fn workout_clicks_press_and_release_independently_without_a_ramp_or_retained_taps() {
+        let b = parse(DEFAULT_BINDINGS_INI).unwrap();
+        let mut mouse = Mouse::default();
+        let at = Instant::now();
+        let mut press = |ms, keys: &[u8]| {
+            let sample = sample_triggers(
+                &mut mouse, &b, at + Duration::from_millis(ms), Seat::None, TriggerContext::Digital, true, keys,
+            );
+            assert!(!sample.retain_taps);
+            [sample.pad.left_trigger, sample.pad.right_trigger]
+        };
+        assert_eq!(press(0, &[1]), [0.0, 1.0]);
+        assert_eq!(press(1, &[1, 2]), [1.0; 2]);
+        assert_eq!(press(2, &[2]), [1.0, 0.0]);
+        assert_eq!(press(3, &[1]), [0.0, 1.0]);
+        assert_eq!(press(4, &[]), [0.0; 2]);
+        assert_eq!(press(5, b"UO"), [0.5; 2]);
+        assert_eq!(press(105, &[b'U', b'O', b'8', 1]), [0.625, 1.0]);
+        assert_eq!(press(106, &[]), [0.0; 2]);
+        assert_eq!(press(107, &[1]), [0.0, 1.0]);
+        // Carrying a held mouse button out of a workout must not fire in the world.
+        let mut world = |ms, keys: &[u8]| {
+            trigger_sample(&mut mouse, &b, at + Duration::from_millis(ms), false, keys)
+        };
+        assert_eq!(world(108, &[1, 2]), [1.0, 0.0]);
+        assert_eq!(world(109, &[]), [0.0; 2]);
+        assert_eq!(world(110, &[1]), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn workout_pressure_resets_on_focus_loss_and_yields_to_vehicle_controls() {
+        let b = stock_bindings();
+        let mut mouse = Mouse::default();
+        let lost = std::cell::Cell::new(false);
+        let at = Instant::now();
+        let mut press = |ms, seat, keys: &[u8]| {
+            mouse.sync_window(1, lost.take());
+            let sample = sample_triggers(
+                &mut mouse, &b, at + Duration::from_millis(ms), seat, TriggerContext::Digital, true, keys,
+            );
+            [sample.pad.left_trigger, sample.pad.right_trigger]
+        };
+        assert_eq!(press(0, Seat::None, b"UO"), [0.5; 2]);
+        assert_eq!(press(100, Seat::None, b"UO89"), [0.625, 0.375]);
+        lost.set(true);
+        assert_eq!(press(101, Seat::None, b"UO"), [0.5; 2]);
+        assert_eq!(press(201, Seat::None, b"UO89"), [0.625, 0.375]);
+        assert_eq!(press(202, Seat::Driver, b"UOW"), [0.0, 1.0]);
+        assert_eq!(press(203, Seat::None, b"UO"), [0.5; 2]);
     }
 
     #[test]
@@ -4999,6 +5127,56 @@ Horn = Qx
     }
 
     #[test]
+    fn npc_dialogue_keys_press_exactly_the_displayed_button_across_layouts() {
+        use larp_core::pad::PadControl as C;
+        let standard = PadLayout::with_routes(&[(6, 10), (10, 5), (5, 7), (7, 6)]);
+        let classic = PadLayout::default();
+        let custom = PadLayout::with_routes(&[(6, 7), (7, 5), (5, 4), (4, 6)]);
+        let rebound = parse("AutoPadLayout = 1\nA = H\nX = K\nB = Space\nY = J\nLS = Z").unwrap();
+        for (name, b, detected, expected) in [
+            ("Standard", parse(DEFAULT_BINDINGS_INI).unwrap(), standard, [0x20, b'R', 0x11, b'F']),
+            ("Classic", parse(DEFAULT_BINDINGS_INI).unwrap(), classic, [0x10, 0x20, b'R', b'F']),
+            ("Custom", rebound, custom, [b'J', b'H', b'K', 0x20]),
+        ] {
+            let layout = on_foot_layout(&b, detected);
+            let caps = foot_caps(layout);
+            let bound = bound_keys_of(&b);
+            let displayed = [6, 7, 5, 4].map(|button| {
+                let source = caps.foot_label(button).unwrap_or(button);
+                let control = match source {
+                    6 => C::A, 7 => C::X, 5 => C::B, 4 => C::Y, 10 => C::LeftStick,
+                    _ => panic!("unexpected dialogue source {source}"),
+                };
+                bound.iter().find(|(c, _)| *c == control).unwrap().1[0]
+            });
+            assert_eq!(displayed, expected, "{name}");
+            assert_eq!(displayed.iter().filter(|&&vk| vk == 0x20).count(), 1, "{name}");
+            for (vk, button) in displayed.into_iter().zip([A, X, B, Y]) {
+                let keys = ks(&[key_sides(vk)[0]]);
+                let pad = eval_pad(
+                    &b, |vk| key_held(keys, vk), keys, Seat::None, false, false, UiMode::None,
+                    PadState::default(), 0, [0.0; 2], GameplayControls { layout, ..Default::default() },
+                );
+                assert_eq!(pad.buttons, button, "{name} key {vk}");
+            }
+        }
+    }
+
+    #[test]
+    fn view_sends_the_literal_button_with_default_and_custom_bindings() {
+        for (b, key) in [(parse(DEFAULT_BINDINGS_INI).unwrap(), b'V'), (parse("View = M").unwrap(), b'M')] {
+            let press = |vk| eval_pad(
+                &b, |k| k == vk, ks(&[vk]), Seat::None, false, false, UiMode::None,
+                PadState::default(), 0, [0.0; 2], GameplayControls::default(),
+            ).buttons;
+            assert_eq!(press(key), VIEW);
+            if key != b'V' {
+                assert_eq!(press(b'V'), 0);
+            }
+        }
+    }
+
+    #[test]
     fn custom_on_foot_buttons_and_labels_can_bypass_the_detected_layout() {
         let detected = PadLayout::with_routes(&[(6, 10), (10, 5), (5, 7), (7, 6)]);
         let keys = "LS = Shift\nA = Space, Enter\nB = Ctrl, Backspace\nX = R, X\n";
@@ -5092,6 +5270,23 @@ Horn = Qx
         assert_eq!(select(Seat::Driver, driving, b" "), driving);
         assert_eq!(select(Seat::Driver, classic, b" "), driving);
         assert_eq!(select(Seat::Driver, classic, b"W"), classic);
+    }
+
+    pub(crate) fn assert_foot_keys_and_caps(layout: PadLayout) {
+        let b = stock_bindings();
+        let controls = GameplayControls { layout, ..Default::default() };
+        let caps = foot_caps(layout);
+        for (vk, from) in [(0xa0, 6), (0x20, 7), (b'R', 5), (0xa2, 10)] {
+            let keys = ks(&[vk]);
+            let pad = eval_pad(
+                &b, |key| key_held(keys, key), keys, Seat::None, false, false,
+                UiMode::None, PadState::default(), 0, [0.0; 2], controls,
+            );
+            let to = layout.source(from);
+            assert_eq!(pad.buttons, PAD_SOURCES[usize::from(to)]);
+            // Classic uses the original labels without an override.
+            assert_eq!(caps.foot_label(to), (layout != PadLayout::default()).then_some(from));
+        }
     }
 
     #[test]
@@ -5983,6 +6178,9 @@ Horn = Qx
         // The next click, in the window already in front, is a click.
         assert!(!focus_click(wm::WM_LBUTTONDOWN, 0, 0));
         assert!(!focus_click(wm::WM_LBUTTONUP, 0, 0));
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_XBUTTONDBLCLK)));
+        assert!(focus_click(wm::WM_XBUTTONDBLCLK, 2 << 16, 0));
+        assert!(focus_click(wm::WM_XBUTTONUP, 2 << 16, 0));
         // Mouse5 (XBUTTON2) activating, then the focus lost before its up:
         // nothing stays ignored, and no later click is taken for it.
         assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_XBUTTONDOWN)));
@@ -6556,6 +6754,51 @@ Horn = Qx
             GameplayControls::default(),
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn controller_camera_rejects_an_unreadable_enabled_switch() {
+        for bad in ["Enabled", "Enabled=maybe", "ENABLED= # unknown"] {
+            let text = format!("\u{FEFF}{bad}\nVehicleAutoCenter=off\n");
+            assert!(saved_controller_bindings(&text).is_none());
+        }
+    }
+
+    #[test]
+    fn controller_camera_uses_off_without_turning_on_keyboard_driving() {
+        let this = concat!(module_path!(), "::controller_camera_uses_off_without_turning_on_keyboard_driving");
+        let path = std::env::temp_dir().join(format!("pad-center-{}.ini", std::process::id()));
+        for (only, desktop) in [("0", ""), ("1", ""), ("1", "on"), ("1", "auto"), ("1", "off")] {
+            if !crate::alone(this, &[
+                ("VODKA_NATIVE_CONTROLLER_ONLY", &only),
+                ("VODKA_NATIVE_CONTROLLER_CENTER", &desktop),
+                ("LARP_MNK", &"1"),
+                ("LARP_MNK_BINDINGS", &path),
+            ]) {
+                continue;
+            }
+            let path = PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap());
+            assert!(path.starts_with(std::env::temp_dir()));
+            let desktop = std::env::var("VODKA_NATIVE_CONTROLLER_CENTER").unwrap();
+            let file = if desktop == "off" {
+                "Enabled=1\nVehicleAutoCenter=on\n"
+            } else {
+                "Enabled=0\nKeyboardDriving=1\nnoise\nPrompts=xbox\nvehicle_auto_center=never\n"
+            };
+            std::fs::write(&path, file).unwrap();
+            assert!(!enabled());
+            let cfg = vehicle_settings();
+            let expected = matches!(desktop.as_str(), "" | "off").then_some(AutoCenterMode::Off);
+            assert_eq!(cfg.map(|v| v.auto_center), expected);
+            assert!(cfg.is_none_or(|v| !v.keyboard_driving));
+            assert_eq!(vehicle_auto_center_mode(), expected.unwrap_or_default());
+            if desktop.is_empty() {
+                assert_eq!(prompt_mode(), PromptMode::Xbox);
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+            std::fs::remove_file(path).unwrap();
+            return;
+        }
     }
 
     #[test]

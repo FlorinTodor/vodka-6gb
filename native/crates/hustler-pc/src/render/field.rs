@@ -8,6 +8,7 @@
 //! there is memory already if they fit, so what is used stays together and the blocks behind it run empty.
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -37,6 +38,9 @@ pub(super) struct Field {
     resource: ID3D12Resource,
     pub(super) va: u64,
     books: Mutex<Books>,
+    // VODKA Continued, 2026-12-28. Count only real heaps, including those
+    // waiting on the mapper. The reserved address span consumes no VRAM.
+    allocated: AtomicU64,
 }
 
 #[derive(Default)]
@@ -143,7 +147,10 @@ impl Field {
                 taken: 0,
                 backed: 0,
             };
-            Ok(Field { device: device.clone(), mapper: mapper.clone(), va: resource.GetGPUVirtualAddress(), resource, books: Mutex::new(books) })
+            Ok(Field {
+                device: device.clone(), mapper: mapper.clone(), va: resource.GetGPUVirtualAddress(), resource,
+                books: Mutex::new(books), allocated: AtomicU64::new(0),
+            })
         }
     }
 
@@ -217,7 +224,9 @@ impl Field {
             blocks.for_each(|n| b.blocks[n].pieces += 1);
             return Ok(());
         }
-        let mut create = || make().inspect_err(|_| b.refused = true);
+        let mut create = || make().inspect_err(|_| b.refused = true).inspect(|_| {
+            self.allocated.fetch_add(BLOCK, Relaxed);
+        });
         while b.spare.len() + 1 < needed {
             b.spare.push(create()?);
         }
@@ -297,11 +306,20 @@ impl Field {
             let sent = self.mapper.sent();
             b.gone.extend(freed.into_iter().map(|h| (sent, h)));
         }
+        let before = b.gone.len();
         while b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done()) {
             b.gone.pop_front();
         }
+        let released = before - b.gone.len() + usize::from(unused.is_some());
+        if released != 0 {
+            self.allocated.fetch_sub(released as u64 * BLOCK, Relaxed);
+        }
         drop(b);
         drop(unused);
+    }
+
+    pub(super) fn allocated(&self) -> u64 {
+        self.allocated.load(Relaxed)
     }
 
     /// Bytes dealt out, and bytes of memory.
@@ -387,6 +405,7 @@ mod tests {
         }
         drop(b);
         assert_eq!(f.bytes(), (4 * BLOCK, 3 * BLOCK));
+        assert_eq!(f.allocated(), 3 * BLOCK, "spare physical heaps still occupy memory");
         f.frame(1);
         let mut b = f.lock();
         let mut tries = 0;
@@ -403,6 +422,7 @@ mod tests {
         assert_eq!(f.bytes().1, 3 * BLOCK);
         f.frame(3);
         assert_eq!(f.bytes().1, 2 * BLOCK);
+        assert_eq!(f.allocated(), 2 * BLOCK);
         f.leave_memory(at + 2 * BLOCK, 256, 3);
         f.back(at, 4 * BLOCK).unwrap();
         assert_eq!(f.bytes(), (4 * BLOCK, 4 * BLOCK));
@@ -434,6 +454,7 @@ mod tests {
         assert_eq!(gpu.read_buffer(f.resource(), 2 * BLOCK + 64, 4), [0; 4], "nothing is behind it");
         f.frame(102 + FRAMES + KEPT);
         assert!(f.lock().gone.is_empty(), "the heap is gone when the queue has come by");
+        assert_eq!(f.allocated(), f.bytes().1);
         // What lies there next has memory again. A block that was used in between is not taken for empty since the first time.
         let again = f.take(2 * BLOCK).unwrap();
         gpu.write_buffer(f.resource(), again + BLOCK, &[6; 8]);

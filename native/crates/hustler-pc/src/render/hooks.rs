@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-28. Give the shader card its own cache activity sample.
+// VODKA Continued, 2026-12-27. Expose pipeline counts to the F9 worker.
 // VODKA Continued, 2026-12-27. Share processed and pending pipeline counts with the progress bar.
 // VODKA Continued, 2026-12-27. Read the effective pacing interval for the advisor.
 //! The engine's graphics functions, replaced (`docs/PC_RENDER.md`, "The engine's functions").
@@ -107,8 +109,43 @@ pub(crate) fn frame_cap() -> Option<u32> {
     STATE.get()?.device.frame_cap()
 }
 
+pub(crate) fn shader_progress() -> (u64, u64, super::pipelines::ShaderWork) {
+    STATE.get().map(|s| s.r.programs.pipelines.shader_progress()).unwrap_or_default()
+}
+
 pub(super) fn pipeline_progress() -> (u64, u64) {
     STATE.get().map_or((0, 0), |s| s.r.programs.progress())
+}
+
+pub(crate) fn hud_counts() -> [u64; 3] {
+    STATE.get().map_or([0; 3], |s| s.r.programs.pipelines.panel_counts())
+}
+
+/// Bytes prepared for the card since startup. Distinct paths for backing,
+/// staging, persistent descriptors, cached constants, list-local constants
+/// and streamed textures. The worker takes differences once per second.
+pub(crate) fn copied_bytes() -> Option<u64> {
+    let r = &STATE.get()?.r;
+    Some([
+        r.space.copied_bytes(),
+        r.staged_bytes(),
+        r.views.counts.copied_bytes.load(Relaxed),
+        r.kept.copied_bytes(),
+        r.counts.beside_bytes.load(Relaxed),
+        r.views.files.uploaded_bytes(),
+    ].into_iter().fold(0u64, u64::wrapping_add))
+}
+
+/// VODKA Continued, 2026-12-28. Physical local allocations without taking any renderer locks.
+pub(crate) fn hud_pools() -> Option<[(&'static str, u64); 5]> {
+    let r = &STATE.get()?.r;
+    Some([
+        ("Streamed", r.views.files.local_bytes()),
+        ("Textures", r.textures.counts.local.bytes()),
+        ("Buffers", r.space.counts.buffers.bytes()),
+        ("Bindings", r.space.counts.bindings.bytes()),
+        ("Ray tracing", r.rays.local_bytes()),
+    ])
 }
 
 pub(super) fn pictures_given_up() -> u64 {

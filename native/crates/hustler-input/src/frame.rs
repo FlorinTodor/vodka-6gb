@@ -1,3 +1,5 @@
+// VODKA Continued, 2026-12-29. Match skuzadev's physical key prompt selection (27988e9d).
+// VODKA Continued, 2026-12-29. Adapt keyboard map handoff by skuzadev and zDiazG (a2442c89, eddcb41a).
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-27. Port twinsticks' DualSense controls via skuzadev (9cc2bd79).
 // VODKA Continued, 2026-12-27. Match Normal's shared View binding and split click (8cb94504, 9cc2bd79).
@@ -17,12 +19,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host_pads};
+use crate::joined::{AutoHid, MotorTarget, joined_input, select_host_pads};
 use crate::keys::{self, Kept, Keys};
 use crate::native_actions::{self, StickContext};
 use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input};
 use crate::script::Scripted;
-use crate::{aircraft, mouselook, vehicle, menumouse, mnk, playstation, rumble, xinput};
+use crate::{aircraft, mouselook, vehicle, menumouse, mapped, mnk, playstation, rumble};
 
 /// The game's window is in front. Until a frame has looked it counts as if it were.
 static FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -166,8 +168,10 @@ struct Reader {
     began: Instant,
     script: Option<Scripted>,
     auto: AutoHid,
-    /// What the Xbox pads read, by their places.
+    /// States and instance ids from one host poll.
     pads: [Option<PadState>; PADS],
+    devices: mapped::Devices,
+    hid_owner: bool,
     /// Host buttons after device selection, before combining the controllers.
     host_buttons: [u32; PADS],
     remaps: crate::remap::Routing,
@@ -178,6 +182,8 @@ struct Reader {
     motors: Vec<MotorTarget>,
     /// A pad was used: from then on a keyboard without bindings is a keyboard, and no stand-in for a pad.
     pad_used: bool,
+    key_directions: u32,
+    prompt_keys: Keys,
     buttons: Kept,
     keys: Kept,
     /// Something of ours had the input in the frame before.
@@ -203,12 +209,16 @@ impl Reader {
             script,
             auto: AutoHid::default(),
             pads: [None; PADS],
+            devices: mapped::Devices::default(),
+            hid_owner: true,
             host_buttons: [0; PADS],
             remaps: crate::remap::Routing::default(),
             aircraft: aircraft::Routing::default(),
             reports: Vec::new(),
             motors: Vec::new(),
             pad_used: false,
+            key_directions: 0,
+            prompt_keys: Keys::default(),
             buttons: Kept::default(),
             keys: Kept::default(),
             out: false,
@@ -216,7 +226,18 @@ impl Reader {
         }
     }
 
-    /// The pads' part of a frame, after the Xbox pads were read; `read` reads the PlayStation pads.
+    fn set_devices(&mut self, devices: mapped::Devices) {
+        for slot in 0..PADS {
+            if self.devices.id(slot) != devices.id(slot) {
+                self.auto.forget_host(slot);
+                self.aircraft.forget_host(slot);
+                self.remaps.forget_host(slot);
+            }
+        }
+        self.devices = devices;
+    }
+
+    /// Combine host pads with any PlayStation pads not already read through SDL.
     fn pads(
         &mut self,
         mode: playstation::Mode,
@@ -224,17 +245,25 @@ impl Reader {
         now: u64,
         read: impl FnOnce(&mut Vec<(u64, PadState)>, &mut crate::touchpad::Poll),
     ) -> Pads {
-        self.auto.sample(mode, &self.pads, now, &mut self.reports, read);
+        let devices = self.devices;
+        self.auto.sample(mode, &self.pads, now, &mut self.reports, |reports, touch| {
+            if devices.sample_hid(mode) {
+                read(reports, touch);
+            }
+        });
+        // Losing focus clears the input, not the physical reader's ownership.
+        self.hid_owner = !devices.has_sony() || (mode == playstation::Mode::Native && !self.reports.is_empty());
         let mut pads = self.pads;
         if focused {
             self.auto.motor_targets(mode, &pads, &self.reports, &mut self.motors);
+            devices.bind(&mut self.motors);
         } else {
             // Everything is let go, and no motor turns, until the player is back.
             pads.fill(None);
             self.reports.clear();
             self.motors.clear();
         }
-        let active = any_pressed(&pads);
+        let active = devices.activity(&pads);
         // The script plays on the first pad, for runs nobody plays: without the focus too, and it is no player's hand.
         if let Some(script) = &self.script {
             pads[0] = Some(script.over(pads[0].unwrap_or_default()));
@@ -263,7 +292,7 @@ pub(crate) fn begin(script: Option<Scripted>) {
 
 /// Reads everything for the frame that begins. The answer is the keyboard's keys.
 pub(crate) fn next() -> Keys {
-    let window = keys::window();
+    let window = keys::window().filter(|&hwnd| mouselook::title_window(hwnd));
     let focused = window.is_some();
     let (out, (made, world)) = (crate::held_out(), crate::progress());
     FOCUSED.store(focused, Relaxed);
@@ -279,10 +308,12 @@ pub(crate) fn next() -> Keys {
     if let Some(script) = &mut reader.script {
         script.advance(Instant::now(), made, world);
     }
-    xinput::read(&mut reader.pads);
+    let devices = mapped::read(&mut reader.pads);
+    reader.set_devices(devices);
     let now = reader.began.elapsed().as_micros() as u64;
     let pads = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
     let native = pads.mode == playstation::Mode::Native && !reader.reports.is_empty();
+    playstation::select_reader(reader.hid_owner);
     let hosts = reader.pads.iter().flatten().filter(|_| !native).map(|p| p.buttons);
     let hid = reader.reports.iter().map(|(_, p)| p.buttons);
     let pressed = reader.chord.press(focused, hosts.chain(hid));
@@ -377,13 +408,31 @@ fn for_game(reader: &mut Reader, window: Option<windows_sys::Win32::Foundation::
     let typed = mnk::sample(
         window.filter(|_| !out), keys::was_unfocused(), held, passed.buttons(), pad.right_stick_active(),
     );
+    finish_frame(reader, pad, held, typed, shaped)
+}
+
+fn finish_frame(
+    reader: &mut Reader,
+    mut pad: PadState,
+    held: Keys,
+    typed: Option<mnk::Sample>,
+    shaped: impl FnOnce(PadState) -> PadState,
+) -> Keys {
     reader.every_press = typed.as_ref().is_some_and(|typed| typed.retain_taps);
     let keyboard = held.without(keys::MOUSE);
     let typed = typed.unwrap_or_else(|| mnk::Sample {
         pad: if reader.pad_used { PadState::REST } else { fallback(keyboard) },
         ..Default::default()
     });
-    if !pad.pressed() && (!keyboard.is_empty() || typed.pad.pressed()) {
+    menumouse::on_keys(typed.pad, &mut reader.key_directions);
+    // A virtual stick can hold a mouse angle indefinitely. Only a new
+    // physical press counts here. Raw motion has its own prompt threshold.
+    // Button messages already exclude clicks that just brought us to the front.
+    let pressed = keyboard.without(reader.prompt_keys);
+    reader.prompt_keys = keyboard;
+    if !pad.pressed() && pressed.iter().any(|vk| {
+        !matches!(vk, 0x2C | 0x5B..=0x5D | 0xA4..=0xB7 | 0xC3..=0xDA | 0xE5 | 0xE7 | 0xFF)
+    }) {
         note_input(LastInput::KeyboardMouse);
     }
     // The script is already mixed into host slot zero. Never reinterpret a
@@ -424,6 +473,105 @@ mod tests {
 
     fn frame(reader: &mut Reader, focused: bool, now: u64, reports: &[(u64, PadState)]) -> PadState {
         reader.pads(Mode::Auto, focused, now, |out, _| out.extend_from_slice(reports)).all
+    }
+
+    #[test]
+    fn sdl_replacement_does_not_inherit_a_held_aircraft_wheel() {
+        let mut reader = Reader::new(None);
+        let mut read = |id, open| {
+            reader.set_devices(mapped::Devices::fake(0, id, false));
+            reader.pads[0] = Some(PadState { buttons: X, ..PadState::REST });
+            let mut pad = frame(&mut reader, true, 0, &[]);
+            reader.aircraft.route(&mut pad, &reader.host_buttons, &[], Some(open), false);
+            pad.buttons
+        };
+        assert_eq!(read(7, false), crate::pad::LEFT_SHOULDER);
+        assert_eq!(read(7, true), crate::pad::LEFT_SHOULDER);
+        assert_eq!(read(8, true), X);
+    }
+
+    #[test]
+    fn sdl_sony_reads_once_and_native_only_takes_over_while_reporting() {
+        for mode in [Mode::Auto, Mode::Both, Mode::Off, Mode::Native] {
+            let mut reader = Reader::new(None);
+            reader.set_devices(mapped::Devices::fake(1, 17, true));
+            reader.pads[1] = Some(PRESSED);
+            let mut reads = 0;
+            for (tick, hid) in [None, Some(PadState::REST), Some(PadState { buttons: B, ..PadState::REST }), None].into_iter().enumerate() {
+                let got = reader.pads(mode, true, tick as u64 * 20_000, |reports, _| {
+                    reads += 1;
+                    reports.extend(hid.map(|pad| (7, pad)));
+                });
+                let native = mode == Mode::Native && hid.is_some();
+                let expected = if native { hid.unwrap() } else { PRESSED };
+                assert_eq!(got.all, expected);
+                assert_eq!(got.used, expected.pressed().then_some(LastInput::PlayStationPad));
+                let target = if native { MotorTarget::Hid(7) } else { MotorTarget::Sdl(1, 17) };
+                assert_eq!(reader.motors, [target]);
+            }
+            assert_eq!(reads, if mode == Mode::Native { 4 } else { 0 });
+            let lost = reader.pads(mode, false, 90_000, |reports, _| reports.push((7, PRESSED)));
+            assert_eq!(reader.hid_owner, mode == Mode::Native);
+            assert_eq!((lost.all, lost.used), (PadState::REST, None));
+            assert!(reader.motors.is_empty());
+            reader.set_devices(mapped::Devices::fake(1, 99, false));
+            let back = reader.pads(mode, true, 100_000, |_, _| {});
+            assert_eq!((back.all, back.used), (PRESSED, Some(LastInput::Pad)));
+            assert_eq!(reader.motors, [MotorTarget::Sdl(1, 99)]);
+        }
+    }
+
+    #[test]
+    fn polled_activation_click_leaves_prompts_on_the_pad_until_the_next_click() {
+        use crate::pad::last_input;
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+        let test = concat!(module_path!(), "::polled_activation_click_leaves_prompts_on_the_pad_until_the_next_click");
+        let Some(ini) = mnk::tests::alone_with_bindings(test, false) else { return };
+        std::fs::write(ini, "MoveUp = W\n").unwrap();
+        assert!(mnk::enabled());
+        let mut reader = Reader::new(None);
+        let message = |kind, data| mnk::window_message(std::ptr::null_mut(), kind, 0, data);
+        note_input(LastInput::Pad);
+        message(wm::WM_MOUSEACTIVATE, ((wm::WM_LBUTTONDOWN as isize) << 16) | wm::HTCLIENT as isize);
+        message(wm::WM_LBUTTONDOWN, 0);
+        for _ in 0..2 {
+            let held = [1].into_iter().collect();
+            assert!(finish_frame(&mut reader, PadState::REST, held, None, |pad| pad).is_empty());
+            assert_eq!(last_input(), Some(LastInput::Pad));
+        }
+        message(wm::WM_LBUTTONUP, 0);
+        assert_eq!(last_input(), Some(LastInput::Pad));
+        message(wm::WM_LBUTTONDOWN, 0);
+        assert_eq!(last_input(), Some(LastInput::KeyboardMouse));
+    }
+
+    #[test]
+    fn virtual_stick_keeps_its_angle_without_claiming_the_keyboard_prompts() {
+        use crate::pad::last_input;
+        let test = concat!(module_path!(), "::virtual_stick_keeps_its_angle_without_claiming_the_keyboard_prompts");
+        if !crate::alone(test, &[]) {
+            return;
+        }
+        let mut reader = Reader::new(None);
+        let angle = 200.0 * 0.045 * 0.06;
+        let mut sample = |keys: Keys| {
+            let typed = mnk::Sample {
+                pad: PadState { right_x: angle, ..PadState::REST },
+                ..Default::default()
+            };
+            finish_frame(&mut reader, PadState::REST, keys, Some(typed), |pad| pad);
+            assert_eq!(shown().pad.right_x, angle);
+            last_input()
+        };
+        note_input(LastInput::Pad);
+        assert_eq!(sample(Keys::default()), Some(LastInput::Pad));
+        assert_eq!(sample([0xA4].into_iter().collect()), Some(LastInput::Pad));
+        let key = [b'W'].into_iter().collect();
+        assert_eq!(sample(key), Some(LastInput::KeyboardMouse));
+        note_input(LastInput::PlayStationPad);
+        assert_eq!(sample(key), Some(LastInput::PlayStationPad));
+        assert_eq!(sample(Keys::default()), Some(LastInput::PlayStationPad));
+        assert_eq!(sample(key), Some(LastInput::KeyboardMouse));
     }
 
     #[test]
@@ -613,7 +761,7 @@ mod tests {
             return;
         }
         begin(None);
-        xinput::start();
+        crate::xinput::start();
         rumble::start();
         let mut times: Vec<_> = (0..1000)
             .map(|_| {

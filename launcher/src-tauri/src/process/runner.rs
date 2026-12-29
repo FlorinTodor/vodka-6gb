@@ -6,6 +6,19 @@ mod native;
 #[cfg(windows)]
 use super::native as hosted;
 
+fn automatic_profile(kind: Kind, nvidia: bool, native: bool) -> bool {
+    kind == Kind::Play && nvidia && !native
+}
+
+#[test]
+fn only_normal_play_automatically_runs_the_normal_profile_tool() {
+    assert!(automatic_profile(Kind::Play, true, false));
+    assert!(!automatic_profile(Kind::Play, true, true));
+    assert!(!automatic_profile(Kind::Play, false, false));
+    assert!(!automatic_profile(Kind::Profile, true, false));
+    assert!(!automatic_profile(Kind::Shaders, true, false));
+}
+
 // umu probes our Wine Z: argument as a Unix path. Keep passing that argument
 // for GE's stdout and exit status. Only clarify the exact probe for the
 // verified core, without claiming that the guest has actually started.
@@ -98,6 +111,7 @@ impl Status {
             done: None,
             total: None,
             preparing: false,
+            waiting_for_game: false,
             failed: false,
             cancelled: false,
             startup_error: None,
@@ -111,6 +125,7 @@ impl Operation {
     // Keep the slot reserved until that event has been published.
     fn finish(self, mut status: Status, message: String, emit: impl FnOnce(&Status)) {
         status.active = false;
+        status.waiting_for_game = false;
         status.message = message;
         emit(&status);
     }
@@ -302,6 +317,10 @@ impl Runner {
         }
         let runner = self.clone();
         let operation = slot.take().expect("start reserved the operation");
+        #[cfg(windows)]
+        {
+            output.status.waiting_for_game = kind == Kind::Play && hosted::chosen(&config, kind);
+        }
         output.message(format!("Starting {}", kind.label()));
         let ends = EndOnPanic {
             history: self.history.clone(),
@@ -473,10 +492,15 @@ impl Runner {
         let kind = output.status.kind;
         #[cfg(windows)]
         if hosted::chosen(config, kind) {
-            hosted::ensure_there(root, crate::updater::can_fetch_native(), || {
-                output.message("Downloading the native renderer…");
-                crate::updater::fetch_native(root, &|_, _| {})
-            })?;
+            hosted::ensure_ready(
+                root,
+                crate::updater::can_fetch_native(),
+                || {
+                    output.message("Downloading the native renderer…");
+                    crate::updater::fetch_native(root, &|_, _| {})
+                },
+                crate::cpu::incompatibility,
+            )?;
             self.check_cancelled()?;
         }
         if apply_truekeys_compat(
@@ -507,14 +531,14 @@ impl Runner {
                     bindings.display()
                 ));
             }
-            if nvidia {
-                ensure_nvprofile(&config.paths.larp_exe, root, output);
-            }
         }
         #[cfg(windows)]
         let native = hosted::chosen(config, kind);
         #[cfg(not(windows))]
         let native = false;
+        if automatic_profile(kind, nvidia, native) {
+            ensure_nvprofile(&config.paths.larp_exe, root, output);
+        }
         let report = self.execute(
             first,
             output,
@@ -668,14 +692,16 @@ impl Runner {
                     }
                 }
                 #[cfg(windows)]
-                if native && output.status.kind == Kind::Play {
+                if native && !guest_started && exit.is_none() && output.status.kind == Kind::Play {
                     match hosted::stage(line) {
                         Some(hosted::Stage::Preparing) => {
                             output.status.preparing = true;
                             update = Some("Preparing shaders".into());
                         }
                         Some(hosted::Stage::Started) => {
+                            guest_started = true;
                             output.status.preparing = false;
+                            output.status.waiting_for_game = false;
                             output.status.done = None;
                             output.status.total = None;
                             update = Some("Game running".into());

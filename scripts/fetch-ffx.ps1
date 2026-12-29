@@ -31,7 +31,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 if (-not $Dest) {
     $Dest = Join-Path $repo 'target\ffx-fg-v2.4.0\stock'
 }
-$buildRs = Get-Content -Raw (Join-Path $repo 'crates\larp-gpu\build.rs')
+$buildRs = Get-Content -Raw -LiteralPath (Join-Path $repo 'crates\larp-gpu\build.rs')
 
 $sdk = [regex]::Match($buildRs, 'const SDK: &str = "([0-9a-f]{40})";').Groups[1].Value
 if (-not $sdk) { throw 'build.rs: no SDK commit' }
@@ -53,12 +53,12 @@ $failed = 0
 foreach ($file in $files) {
     $to = Join-Path $Dest ($file.Path -replace '/', '\')
     $part = "$to.part"
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
     $url = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/$sdk/$($file.Path)"
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $part
-    $actual = (Get-FileHash -Algorithm SHA256 $part).Hash.ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant()
     if ($actual -ne $file.Sha256) {
-        Remove-Item $part
+        Remove-Item -LiteralPath $part
         Write-Host "$($file.Path): SHA-256 $actual, expected $($file.Sha256)"
         $failed++
         continue
@@ -71,7 +71,7 @@ foreach ($file in $files) {
         $out.WriteByte($lf[$i])
     }
     [IO.File]::WriteAllBytes($part, $out.ToArray())
-    Move-Item -Force $part $to
+    Move-Item -Force -LiteralPath $part -Destination $to
     Write-Host "ok  $($file.Path)"
 }
 if ($failed) { throw "$failed of $(@($files).Count) files did not match" }

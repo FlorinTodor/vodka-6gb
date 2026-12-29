@@ -148,6 +148,9 @@ const _: () = assert!(TILES > 0 && TILES <= 64);
 struct Heap {
     heap: ID3D12Heap,
     bytes: u64,
+    // VODKA Continued, 2026-12-28. Charge local backing once, including
+    // heaps kept for an in-flight mapping. L0 and the host twin are RAM.
+    _local: Option<card::local::Allocation>,
     /// Kept: its mapping is where the processor writes.
     _whole: ID3D12Resource,
     cpu: usize,
@@ -568,9 +571,26 @@ pub(crate) struct Space {
     pub(crate) counts: Counts,
 }
 
+// Charge a direct write once, including a prefix completed before a
+// later granule failed to get backing.
+struct Direct<'a> {
+    bytes: u64,
+    total: &'a AtomicU64,
+}
+
+impl Drop for Direct<'_> {
+    fn drop(&mut self) {
+        if self.bytes != 0 {
+            self.total.fetch_add(self.bytes, Relaxed);
+        }
+    }
+}
+
 /// Since the start.
 #[derive(Default)]
 pub(crate) struct Counts {
+    pub(super) buffers: card::local::Counter,
+    pub(super) bindings: card::local::Counter,
     pub(crate) backed: AtomicU64,
     pub(crate) given_back: AtomicU64,
     /// Bytes in heaps now, and at the most.
@@ -586,6 +606,8 @@ pub(crate) struct Counts {
     pub(crate) over_seams: AtomicU64,
     pub(crate) writes: AtomicU64,
     pub(crate) written: AtomicU64,
+    /// Only actual CPU copies outside the mirrored and coalesced paths.
+    copied: AtomicU64,
     /// Addresses that lie past the span (nothing was done for them).
     pub(crate) outside: AtomicU64,
     /// Blocks of the title's own memory shown to the card, their bytes, and requests that did not work.
@@ -1615,8 +1637,11 @@ impl Space {
             if instead && self.shown_at(g) != 0 {
                 // (What else lies there and was never announced is there still. If some of it cannot be read, nobody ever wrote it.)
                 // SAFETY: memory of ours that nobody else has yet.
-                files::copied(g * GRANULE, unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, GRANULE as usize) });
+                let copied = files::copied(g * GRANULE, unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, GRANULE as usize) });
                 self.wrote(g * GRANULE, cpu, GRANULE);
+                if copied && self.mapper.twins.is_none() {
+                    self.counts.copied.fetch_add(GRANULE, Relaxed);
+                }
                 self.counts.instead.fetch_add(1, Relaxed);
             }
             self.set_granule(g, cpu);
@@ -1736,7 +1761,7 @@ impl Space {
             };
             (at, second.from + u64::from(at) * GRANULE)
         };
-        let h = self.heap(count * GRANULE).inspect_err(|_| {
+        let h = self.heap_in(count * GRANULE, upload(&self.device), D3D12_HEAP_FLAG_NONE, &self.counts.bindings).inspect_err(|_| {
             if let Some(second) = &mut self.lock().second {
                 second.free.give(at, count as u32);
             }
@@ -1920,7 +1945,7 @@ impl Space {
             let whole = whole.ok_or("no buffer over the heap")?;
             let now = self.counts.heaps.fetch_add(bytes, Relaxed) + bytes;
             self.counts.heaps_most.fetch_max(now, Relaxed);
-            Ok(Heap { heap, bytes, _whole: whole, cpu: 0, twin: None, on_card: true })
+            Ok(Heap { heap, bytes, _whole: whole, cpu: 0, twin: None, on_card: true, _local: Some(self.counts.buffers.allocate(bytes)) })
         }
     }
 
@@ -1939,6 +1964,12 @@ impl Space {
     }
 
     fn heap_of(&self, bytes: u64, properties: D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS) -> Result<Heap, String> {
+        self.heap_in(bytes, properties, flags, &self.counts.buffers)
+    }
+
+    fn heap_in(
+        &self, bytes: u64, properties: D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS, pool: &card::local::Counter,
+    ) -> Result<Heap, String> {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: bytes,
             Properties: properties,
@@ -1962,7 +1993,8 @@ impl Space {
             whole.Map(0, None, Some(&mut cpu)).map_err(err("a heap's mapping"))?;
             let now = self.counts.heaps.fetch_add(bytes, Relaxed) + bytes;
             self.counts.heaps_most.fetch_max(now, Relaxed);
-            Ok(Heap { heap, bytes, _whole: whole, cpu: cpu as usize, twin: None, on_card })
+            let local = (properties.MemoryPoolPreference != D3D12_MEMORY_POOL_L0).then(|| pool.allocate(bytes));
+            Ok(Heap { heap, bytes, _whole: whole, cpu: cpu as usize, twin: None, on_card, _local: local })
         }
     }
 
@@ -1996,12 +2028,23 @@ impl Space {
         true
     }
 
+    /// VODKA Continued, 2026-12-28. Without ReBAR the queue coalesces
+    /// writebacks. Count the sent ranges, not the earlier staging writes.
+    pub(super) fn copied_bytes(&self) -> u64 {
+        let mirrored = match &self.mapper.twins {
+            Some(twins) => twins.copied_bytes(),
+            None => self.cached().map_or(0, Cached::copied_bytes),
+        };
+        mirrored.wrapping_add(self.counts.copied.load(Relaxed))
+    }
+
     /// Copies the processor's bytes at `from` to a title address on the card.
     ///
     /// # Safety
     /// `from` is readable for `len` bytes.
     pub(crate) unsafe fn write(&self, address: u64, from: *const u8, len: u64) -> Result<(), String> {
         self.back(address, len)?;
+        let mut copied = Direct { bytes: 0, total: &self.counts.copied };
         let mut done = 0u64;
         while done < len {
             let at = address + done;
@@ -2021,6 +2064,10 @@ impl Space {
                 // SAFETY: as above; what is not the same place does not overlap.
                 unsafe { std::ptr::copy_nonoverlapping(from, to, n as usize) };
                 self.wrote(at, to as usize, n);
+                if self.mapper.twins.is_none() || self.in_arena(at) {
+                    let mirrored = self.cached().map_or(0, |c| c.mirrored(to as usize, n as usize));
+                    copied.bytes += n - mirrored as u64;
+                }
                 if let Some(p) = self.part(at / STEP) {
                     p.written[(at % STEP / GRANULE) as usize].fetch_add(1, Release);
                 }
@@ -2135,6 +2182,22 @@ mod tests {
 
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn a_partial_direct_write_counts_only_the_completed_granules() {
+        let total = AtomicU64::new(0);
+        let write = |parts: &[Option<u64>]| {
+            let mut copied = Direct { bytes: 0, total: &total };
+            for &part in parts {
+                copied.bytes += part?;
+            }
+            Some(())
+        };
+        assert_eq!(write(&[Some(GRANULE), None, Some(4)]), None);
+        assert_eq!(total.load(Relaxed), GRANULE);
+        assert_eq!(write(&[Some(5), Some(7)]), Some(()));
+        assert_eq!(total.load(Relaxed), GRANULE + 12);
+    }
 
     #[test]
     fn a_disjoint_block_skips_the_scan_but_an_overlap_keeps_the_first_match() {

@@ -44,7 +44,36 @@ test('optional menu only with native package, regular Play stays separate', () =
   assert.equal(s.el('native-play').disabled, false)
   assert.equal(s.el('topbar-launch').disabled, true)
   delete s.boot.nativePlay
-  assert.doesNotMatch(s.actionbar(), /native-play/)
+  assert.match(s.actionbar(), /id="native-play" hidden disabled/)
+  s.updateActionbar()
+  assert.equal(s.el('native-play').hidden, true)
+  assert.equal(s.el('native-play').disabled, true)
+})
+
+test('hosted repair restores separate play in the same launcher only when its own files are complete', async () => {
+  for (const kind of ['shaders', 'play']) {
+    for (const installed of [false, true]) {
+      const s = fixture()
+      s.boot.nativePlay = false
+      s.config.launch = { renderer: 'native' }
+      s.process = { kind, active: true }
+      s.telemetry = {}
+      s.shaderStats = {}
+      s.finishPreparation = () => false
+      s.showProcessResult = s.refreshSaveSources = s.refreshSettings = s.refreshBindings = s.reportCrash = () => {}
+      s.updateChrome = s.updateActionbar
+      s.invoke = async command => {
+        s.commands.push(command)
+        return installed
+      }
+      s.handleProcessStatus({ kind, active: false })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(s.commands, ['native_play_available'])
+      assert.equal(s.boot.nativePlay, installed)
+      assert.equal(s.el('native-play').hidden, !installed)
+      assert.equal(s.el('native-play').disabled, !installed)
+    }
+  }
 })
 
 test('native play requires consent and flushes the active profile without requiring a regular core', async () => {
@@ -164,9 +193,50 @@ test('profile, game, update and save changes during confirmation or flush cancel
   assert.equal(s.starting, false)
 })
 
+test('hosted play waits for the game before showing elapsed playtime', () => {
+  for (const prepare of [false, true]) {
+    const s = fixture()
+    let tick = 5
+    s.formatDuration = () => '00:01'
+    s.resetLiveMetrics = () => { s.telemetry = { startedAt: tick++ } }
+    s.ShaderStats = class {}
+    s.reportCrash = () => {}
+    const waiting = { active: true, kind: 'play', waitingForGame: true }
+    s.handleProcessStatus({ ...waiting, message: 'Starting Play' })
+    assert.equal(s.activityText(), 'Starting…')
+    assert.equal(s.playHeading()[0], 'Starting…')
+    assert.equal(s.telemetry.startedAt, null)
+    s.handleProcessStatus({ ...waiting, message: 'Downloading the native renderer…' })
+    assert.equal(s.telemetry.startedAt, null)
+    if (prepare) {
+      s.handleProcessStatus({ ...waiting, preparing: true, message: 'Preparing shaders' })
+      assert.equal(s.activityText(), 'Preparing shaders')
+      assert.ok(s.telemetry.startedAt)
+    }
+    const next = tick
+    s.handleProcessStatus({ active: true, kind: 'play', message: 'Game running' })
+    assert.equal(s.telemetry.startedAt, next)
+    assert.equal(s.playHeading()[0], 'Playing')
+    s.handleProcessStatus({ active: true, kind: 'play', message: 'PROGRESS 2/5' })
+    assert.equal(s.telemetry.startedAt, next)
+  }
+})
+
+test('native startup stays stoppable without claiming the game is running', async () => {
+  const s = fixture()
+  s.handleProcessStatus({ native: true, active: true, kind: 'play', waitingForGame: true })
+  assert.equal(s.activityText(), 'Starting…')
+  assert.equal(s.playHeading()[0], 'Starting…')
+  assert.equal(s.playHeading()[1], '')
+  await s.runAction('topbar-launch')
+  assert.deepEqual(s.commands, ['stop_process'])
+  assert.equal(s.activityText(), 'Stopping…')
+})
+
 test('concurrent confirmations start only once and native Stop uses the reserved runner', async () => {
   const s = fixture()
   await Promise.all([s.launchNative(), s.launchNative()])
+  s.handleProcessStatus({ native: true, active: true, kind: 'play', waitingForGame: true })
   s.handleProcessStatus({ native: true, active: true, kind: 'play' })
   assert.equal(s.activityText(), 'Native game running')
   await s.runAction('topbar-launch')

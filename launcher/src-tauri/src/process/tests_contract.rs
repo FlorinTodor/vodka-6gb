@@ -166,6 +166,22 @@ fn steadier_sound_supplies_defaults_only_on_play() {
 }
 
 #[test]
+fn play_and_balanced_clamp_desktop_mip_bias_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    config.launch.prepare_mode = "balanced".into();
+    for (bias, expected) in [(-17.0, "-16"), (17.0, "16"), (-0.35, "-0.35")] {
+        config.launch.mip_bias = Some(bias);
+        for kind in [Kind::Play, Kind::Shaders] {
+            let child = action(&config, root, kind, false);
+            let (_, value) = child.get_envs().find(|(key, _)| *key == "LARP_MIP_BIAS").unwrap();
+            assert_eq!(value.and_then(|v| v.to_str()), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn configured_play_and_balanced_have_distinct_environment_contracts() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -536,7 +552,7 @@ fn explicit_profile_and_play_probe_have_different_guards_and_environments() {
 const MANAGED: &str = "
     LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH XESS_PATH
     STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET RR_PRESET
-    DLSS_INT8 DLSS_INT8_DIR DLSS_INT8_FG OWNED RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
+    DLSS_INT8 DLSS_INT8_DIR DLSS_INT8_FG OWNED XSTORE_LOCAL_DURABLE_IDS RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_LETTERBOX NO_TEARING VSYNC ASYNC_COMPUTE
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     SECONDARY_MIP_BIAS ANISO_16 SHADOW_SMOOTHING FULL_REFLECTIONS
@@ -627,6 +643,7 @@ fn process_status_and_batched_log_payloads() {
         done: Some(1),
         total: Some(4),
         preparing: false,
+        waiting_for_game: false,
         failed: false,
         cancelled: false,
         startup_error: None,
@@ -640,6 +657,9 @@ fn process_status_and_batched_log_payloads() {
         })
     );
     status.kind = Kind::Play;
+    status.waiting_for_game = true;
+    assert_eq!(to_value(&status).unwrap()["waitingForGame"], true);
+    status.waiting_for_game = false;
     status.active = false;
     status.message = "Failed".into();
     status.done = None;

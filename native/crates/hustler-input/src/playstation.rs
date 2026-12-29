@@ -169,6 +169,9 @@ static RELEASING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// PlayStation pad connects). `false` when `LARP_DS_TRIGGERS=0`, or in auto
 /// mode when `LARP_DUALSENSE=0`.
 pub(super) fn hooks_enabled() -> bool {
+    if !host::hid_active() {
+        return false;
+    }
     match trigger_setting() {
         TriggerSetting::Off => false,
         TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
@@ -183,6 +186,9 @@ pub(super) fn hooks_enabled() -> bool {
 /// `LARP_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
 pub(super) fn enabled() -> bool {
     use std::sync::atomic::Ordering;
+    if !host::hid_active() {
+        return false;
+    }
     match trigger_setting() {
         TriggerSetting::Off => false,
         TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
@@ -1186,7 +1192,10 @@ pub(super) fn link() -> Transport {
     dualsense::chosen(ControllerOption::Connection).map_or_else(default_link, Transport::of)
 }
 
-pub(super) use host::{audio_motors, audio_owner, bluetooth_radio, edge_ready, media_out, media_pad, pads_into, rumble, select_output, stop_rumble, touch_ready};
+pub(super) use host::{
+    audio_motors, audio_owner, bluetooth_radio, edge_ready, media_out, media_pad, pads_into, rumble,
+    select_output, select_reader, stop_rumble, touch_ready, transfer_output,
+};
 use host::hid_paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1241,7 +1250,7 @@ pub(super) fn present() -> bool {
 /// and from the first scan on, whether one of them is open. The prompts begin
 /// as PlayStation's when it is (unless `LARP_PROMPTS=xbox`).
 pub(super) fn connected() -> bool {
-    CONNECTED_NOW.load(std::sync::atomic::Ordering::Acquire)
+    host::hid_active() && CONNECTED_NOW.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(test)]
@@ -1264,7 +1273,7 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 
 mod host {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+    use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, RwLock};
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -1341,6 +1350,8 @@ mod host {
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
         rumble: Motors,
+        /// Only an output we actually attempted needs a parting report.
+        driven: Option<(usize, Output)>,
         /// Set by the reader once it leaves the read loop to send its final
         /// exit release report, so a retry cancel cannot abort that write.
         releasing: bool,
@@ -1360,12 +1371,123 @@ mod host {
     /// and a log line each time) while that pad stays open.
     static TWINS: Mutex<Vec<(Vec<u16>, [u8; 6])>> = Mutex::new(Vec::new());
 
+    // SDL may take ownership after the HID reader has already started.
+    // Keep listening for handback, but never write to a pad owned by SDL.
+    static HID_ACTIVE: AtomicBool = AtomicBool::new(true);
+    static OUTPUT: RwLock<bool> = RwLock::new(true);
+    static OUTPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn hid_active() -> bool {
+        HID_ACTIVE.load(Ordering::Acquire)
+    }
+
+    pub(in super::super) fn select_reader(hid: bool) {
+        if hid_active() == hid {
+            return;
+        }
+        HID_ACTIVE.store(hid, Ordering::Release);
+        crate::mapped::select_output(hid);
+        crate::touchpad::reports(false);
+        crate::touchpad::block();
+        {
+            let mut pads = lock();
+            for pad in pads.iter_mut() {
+                pad.rumble = Motors::NONE;
+                pad.touch.pulse = None;
+                pad.touch.split_create = None;
+            }
+            SELECTED.store(0, Ordering::Release);
+            note_owner(&pads);
+        }
+        sync_active_hooks();
+        clear_effects();
+        crate::haptics::wake_player();
+    }
+
+    // Only the SDL owner changes the output gate. Drain HID writes before
+    // the final release. On handback SDL has already stopped its own motors.
+    fn transfer(hid: bool, release: impl FnOnce()) {
+        let mut writable = OUTPUT.write().unwrap_or_else(PoisonError::into_inner);
+        if *writable != hid {
+            *writable = hid;
+            if !hid {
+                release();
+                OUTPUT_EPOCH.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    fn parting_report(id: u64, kind: Sony, bluetooth: bool, length: usize, last: Output) -> Vec<u8> {
+        let reset_bar = last.lightbar.is_some();
+        let mut report = release_report(kind, bluetooth, length, reset_bar);
+        let parting = PadAudio::new(
+            speaker::audio(id, last.audio.speaker, true), false, speaker::mute_light(last.audio.mute_light, false),
+        );
+        set_audio(kind, bluetooth, &mut report, parting);
+        if let Some(lights) = super::player_lights_in_report(None, last.player, reset_bar) {
+            super::set_player_lights(kind, bluetooth, &mut report, lights);
+        }
+        report
+    }
+
+    fn release_driven<T>(mut duplicate: impl FnMut(usize) -> Option<T>, mut send: impl FnMut(&T, &[u8]) -> bool) {
+        // Never hold the input lock while waiting for device I/O.
+        let driven: Vec<_> = lock().iter_mut().filter_map(|pad| {
+            let (length, last) = pad.driven.take()?;
+            let handle = duplicate(pad.handle)?;
+            Some((handle, pad.id, pad.kind, pad.bluetooth, length, last))
+        }).collect();
+        for (handle, id, kind, bluetooth, length, last) in driven {
+            let report = parting_report(id, kind, bluetooth, length, last);
+            let _ = send(&handle, &report) || send(&handle, &report);
+        }
+    }
+
+    pub(in super::super) fn transfer_output(hid: bool) {
+        use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
+        transfer(hid, || {
+            // SAFETY: unnamed manual-reset event owned here for the writes.
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return;
+            }
+            release_driven(|raw| {
+                // SAFETY: the reader removes its handle under the pad lock
+                // before closing it. Keep only the duplicate outside the lock.
+                unsafe { BorrowedHandle::borrow_raw(raw as HANDLE) }.try_clone_to_owned().ok()
+            }, |pad: &OwnedHandle, report| write_report(pad.as_raw_handle(), event, report));
+            // SAFETY: the synchronous waits above have finished.
+            unsafe { CloseHandle(event) };
+        });
+    }
+
+    fn send_if_active<T>(send: impl FnOnce() -> T) -> Option<T> {
+        let writable = OUTPUT.read().unwrap_or_else(PoisonError::into_inner);
+        writable.then(send)
+    }
+
+    // No retry delay while SDL still owns output. Keep the last known state
+    // for handoff under the same gate as the write that produced it.
+    fn attempt(id: u64, length: usize, told: &mut Told, next: Output, send: impl FnOnce(&Told) -> bool) -> Option<bool> {
+        send_if_active(|| {
+            if !lock().iter().any(|pad| pad.id == id) {
+                return None;
+            }
+            let went = send(told);
+            told.sent(next, went, Instant::now());
+            if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
+                pad.driven = Some((length, told.pad));
+            }
+            Some(went)
+        }).flatten()
+    }
+
     pub(in super::super) fn edge_ready() -> bool {
-        lock().iter().any(|pad| pad.state.is_some() && pad.back.is_some())
+        hid_active() && lock().iter().any(|pad| pad.state.is_some() && pad.back.is_some())
     }
 
     pub(in super::super) fn touch_ready() -> bool {
-        lock().iter().any(|pad| pad.state.is_some() && pad.touch.ready)
+        hid_active() && lock().iter().any(|pad| pad.state.is_some() && pad.touch.ready)
     }
 
     fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>, touch: &mut crate::touchpad::Poll) {
@@ -1402,7 +1524,7 @@ mod host {
         });
         LazyLock::force(&STARTED);
         let pads = lock();
-        crate::touchpad::reports(pads.iter().any(|pad| pad.touch.ready));
+        crate::touchpad::reports(hid_active() && pads.iter().any(|pad| pad.touch.ready));
         fill_states(&pads, out, touch)
     }
 
@@ -1494,10 +1616,76 @@ mod host {
             back: None,
             touch: Default::default(),
             rumble: crate::Feedback::current().motors(0x8000, 0x4000),
+            driven: None,
             releasing,
         });
         CONNECTED_NOW.store(true, Ordering::Release);
         sync_active_hooks();
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn sdl_takeover_silences_open_hid_reports_until_handback() {
+        let test = concat!(module_path!(), "::sdl_takeover_silences_open_hid_reports_until_handback");
+        if !crate::alone(test, &[]) {
+            return;
+        }
+        insert_test_pad(803, false);
+        {
+            let mut pads = lock();
+            let pad = pads.last_mut().unwrap();
+            pad.state = Some(PadState::REST);
+            pad.back = Some(1);
+            pad.touch.ready = true;
+            pad.touch.pulse = Some((super::UP, Instant::now() + Duration::from_secs(1)));
+            pad.touch.split_create = Some(true);
+        }
+        crate::touchpad::reports(true);
+        let before = crate::touchpad::context();
+        assert!(edge_ready() && touch_ready());
+        let idle = Output {
+            motors: (0, 0), triggers: Triggers::default(), lightbar: None,
+            audio: PadAudio::new(speaker::Audio::Untouched, false, None), player: None,
+        };
+        let active = Output { motors: (400, 900), ..idle };
+        let mut sent = Told::new(idle);
+        assert_eq!(attempt(803, 48, &mut sent, active, |_| true), Some(true));
+        select_reader(false);
+        let mut releases = Vec::new();
+        transfer(false, || release_driven(Some, |_, report| {
+            releases.push(report.to_vec());
+            releases.len() == 2
+        }));
+        assert_eq!(releases.len(), 2, "retry the refused stop");
+        let release = &releases[1];
+        assert_eq!((release[3], release[4]), (0, 0));
+        assert_eq!(release[2] & 0x14, 0, "untouched light bar and player lights");
+        let lit = Output { lightbar: Some([1, 2, 3]), player: Some(1), ..active };
+        assert_eq!(parting_report(803, Sony::DualSense, false, 48, lit)[2] & 0x14, 0x14);
+        assert_eq!(&release[11..22], &effect_off());
+        assert_eq!(&release[22..33], &effect_off());
+        assert!(!edge_ready() && !touch_ready());
+        assert!(!super::enabled() && !super::connected());
+        assert!(Destination::current().pads(&lock()).is_empty());
+        assert_ne!(crate::touchpad::context(), before);
+        assert_eq!(send_if_active::<bool>(|| panic!("lights must not interrupt SDL rumble")), None);
+        let mut fresh = Told::new(idle);
+        select_reader(true);
+        assert_eq!(attempt(803, 48, &mut fresh, active, |_| panic!("still SDL")), None);
+        assert_eq!(fresh.fails, 0);
+        transfer(true, || panic!("handback must not send a second HID stop"));
+        assert!(edge_ready() && touch_ready());
+        assert!(fresh.due(&active, Instant::now()));
+        assert_eq!(attempt(803, 48, &mut fresh, active, |_| true), Some(true));
+        assert!(!fresh.due(&active, Instant::now()));
+        {
+            let pads = lock();
+            assert_eq!(pads[0].touch.pulse, None);
+            assert_eq!(pads[0].touch.split_create, None);
+            assert_eq!(pads[0].rumble.speeds(), (0, 0));
+        }
+        on_pad_disconnected(803);
+        assert_eq!(attempt(803, 48, &mut fresh, idle, |_| panic!("retired reader")), None);
     }
 
     #[cfg(test)]
@@ -1519,6 +1707,7 @@ mod host {
             state,
             back: None,
             touch: crate::touchpad::Sample { pulse: touch_pulse, ..Default::default() },
+            driven: None,
             rumble: Motors::default(),
             releasing: false,
         };
@@ -1654,6 +1843,10 @@ mod host {
     /// `false` when it did not go out (the reader then notices a pad that
     /// went away on its own).
     fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
+        send_if_active(|| write_report(handle, event, report)).unwrap_or(false)
+    }
+
+    fn write_report(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
         // SAFETY: plain data; only the event is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
         overlapped.hEvent = event;
@@ -1808,7 +2001,9 @@ mod host {
 
     impl Destination {
         fn current() -> Self {
-            if super::mode() == super::Mode::Auto {
+            if !hid_active() {
+                Self::Auto(None)
+            } else if super::mode() == super::Mode::Auto {
                 Self::Auto(SELECTED.load(Ordering::Acquire).checked_sub(1))
             } else {
                 Self::All
@@ -1916,6 +2111,7 @@ mod host {
             state: None,
             back: None,
             touch: Default::default(),
+            driven: None,
             rumble: Motors::default(),
             releasing: false,
         };
@@ -2052,6 +2248,7 @@ mod host {
                             back: before.as_ref().and_then(|old| old.back),
                             touch: Default::default(),
                             rumble: before.map_or_else(Motors::default, |old| old.rumble),
+                            driven: None,
                             releasing: false,
                         });
                         note_owner(&pads);
@@ -2168,6 +2365,7 @@ mod host {
         // Held as it connects is no press.
         let mut mute_was_held = true;
         let mut write_failed = false;
+        let mut epoch = OUTPUT_EPOCH.load(Ordering::Acquire);
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects.
         if !retired.load(Ordering::Acquire) {
@@ -2212,10 +2410,13 @@ mod host {
                 ),
                 player,
             };
-            if told.due(&next, Instant::now()) && reports.output > 0 && !wrote.is_null() {
-                let went = write(handle, wrote, &told.report(kind, bluetooth, reports.output, &next));
-                told.sent(next, went, Instant::now());
-                if !went && !write_failed && !RELEASING.load(Ordering::Acquire) {
+            let now = OUTPUT_EPOCH.load(Ordering::Acquire);
+            if hid_active() && (epoch != now || told.due(&next, Instant::now())) && reports.output > 0 && !wrote.is_null() {
+                let went = attempt(id, reports.output, &mut told, next, |last| {
+                    epoch = now;
+                    write_report(handle, wrote, &last.report(kind, bluetooth, reports.output, &next))
+                });
+                if went == Some(false) && !write_failed && !RELEASING.load(Ordering::Acquire) {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
@@ -2319,23 +2520,12 @@ mod host {
                 request = asked;
             }
         };
-        let parting = PadAudio::new(
-            speaker::audio(id, told.pad.audio.speaker, true),
-            false,
-            speaker::mute_light(told.pad.audio.mute_light, false),
-        );
         if RELEASING.load(Ordering::Acquire) && !retired.load(Ordering::Acquire) {
             if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
                 pad.releasing = true;
             }
             if reports.output > 0 && !wrote.is_null() {
-                let mut report =
-                    release_report(kind, bluetooth, reports.output, told.pad.lightbar.is_some());
-                set_audio(kind, bluetooth, &mut report, parting);
-                // The game closes: the normal lights.
-                if let Some(lights) = super::player_lights_in_report(None, told.pad.player, told.pad.lightbar.is_some()) {
-                    super::set_player_lights(kind, bluetooth, &mut report, lights);
-                }
+                let report = parting_report(id, kind, bluetooth, reports.output, told.pad);
                 // Once more if it did not go out: nothing else ends the
                 // speaker, the motors and the triggers after this.
                 let _ = write(handle, wrote, &report) || write(handle, wrote, &report);

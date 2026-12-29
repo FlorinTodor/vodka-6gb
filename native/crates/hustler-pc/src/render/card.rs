@@ -27,6 +27,12 @@ use crate::d3d::err;
 
 include!("capabilities.rs");
 
+// VODKA Continued, 2026-12-28. Sample the renderer's local pools on the panels worker.
+pub(super) mod local;
+// VODKA Continued, 2026-12-29. Use the existing pressure reading for the launcher history.
+mod observed;
+pub(crate) use super::hooks::{copied_bytes, hud_pools};
+
 /// The card's device and the queue for graphics, once [`make`] has made them, and the bytes of memory it has.
 pub(super) struct Card {
     pub(super) device: ID3D12Device,
@@ -81,7 +87,7 @@ static VRAM_LIMIT_BYTES: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn set_vram_limit_mb(mb: Option<u64>) {
     VRAM_LIMIT_BYTES.store(mb.unwrap_or_default().saturating_mul(1 << 20), Relaxed);
     if get().is_some() {
-        look();
+        IS_SHORT.store(memory_used().is_some_and(|[used, room]| low_memory(used, room)), Relaxed);
     }
 }
 
@@ -116,7 +122,12 @@ thread_local! {
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_used().is_some_and(|[used, room]| low_memory(used, room)), Relaxed);
+    let revision = crate::settings::vram_revision();
+    let reading = hud_memory();
+    IS_SHORT.store(reading.is_some_and(|[used, room, _]| low_memory(used, room)), Relaxed);
+    if let Some(sample) = reading {
+        observed::frame(revision, sample);
+    }
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
@@ -308,12 +319,12 @@ fn watched() {
             let mut record: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             match D3D12GetDebugInterface(&mut record).map(|()| record) {
                 Ok(Some(r)) => {
-                    let full = crash::on();
-                    if full {
+                    let breadcrumbs = crash::breadcrumbs();
+                    if breadcrumbs {
                         r.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                     r.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                    tracing::info!("PC renderer: DRED requested for {}", if full { "page faults and breadcrumbs" } else { "page faults" });
+                    tracing::info!("PC renderer: DRED requested for {}", if breadcrumbs { "page faults and breadcrumbs" } else { "page faults" });
                 }
                 Ok(None) => tracing::warn!("PC renderer: DRED settings unavailable"),
                 Err(e) => tracing::warn!(error = %e, "PC renderer: there is no record of what the card does (LARP_D3D12_DRED)"),
@@ -433,6 +444,9 @@ pub(super) fn make() -> Result<(), String> {
         };
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
+        if !super::only_collects() && super::only_compiles().is_none() && std::env::var_os("VODKA_NATIVE_VALIDATE").is_none() {
+            observed::adapter(name, said.VendorId, driver);
+        }
         let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, nvidia: said.VendorId == driver_profile::NVIDIA, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
         return Ok(());
     }

@@ -1,9 +1,21 @@
+// VODKA Continued, 2026-12-29. Adapt skuza-oss's async compute setting (fb9c548d, 6d08b4de).
 // VODKA Continued, 2026-12-26. Register waits with the fence lookup and guard late memory polling.
 // VODKA Continued, 2026-12-26. Reuse an outstanding fence notification across late-word timeouts.
 // VODKA Continued, 2026-12-26. Isolate tests sharing the renderer device and counters.
 use super::super::rays::own_buffer;
 use super::super::testgpu::Gpu;
 use super::*;
+
+#[test]
+fn async_compute_changes_only_the_dispatch_queue_and_list_type() {
+    let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    for value in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("Off"), Some("unknown")] {
+        assert_eq!(command_types(value), [direct, D3D12_COMMAND_LIST_TYPE_COMPUTE], "{value:?}");
+    }
+    for value in ["0", "off", " false ", "no", "OFF", "FALSE", " NO "] {
+        assert_eq!(command_types(Some(value)), [direct, direct], "{value:?}");
+    }
+}
 
 /// Numbers in a buffer that lists copy from place to place: what is in the last says in which order they ran.
 struct Bench {

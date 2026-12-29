@@ -2397,7 +2397,6 @@ export default {
   "Stay on Legacy": "البقاء على Legacy",
   "The native renderer draws straight from the game’s own data. In our 4K test it was at least as fast as Legacy, the renderer you use now, but it needs more video memory. With 8 GB or less, Legacy can be the better choice.": "يرسم العارض الأصلي مباشرة من بيانات اللعبة نفسها. في اختبارنا بدقة 4K كان بسرعة Legacy، العارض الذي تستخدمه الآن، على الأقل، لكنه يحتاج إلى ذاكرة رسومات أكبر. مع 8 غيغابايت أو أقل قد يكون Legacy الخيار الأفضل.",
   "The first start prepares its shaders again, which takes several minutes. You can switch back at any time under Settings → Graphics → Renderer.": "يُحضّر التشغيل الأول التظليلات من جديد، ويستغرق ذلك عدة دقائق. يمكنك الرجوع في أي وقت من الإعدادات → الرسومات → العارض.",
-  "The benchmark measures the Legacy renderer, also when you play with Native.": "يقيس اختبار الأداء عارض Legacy، حتى عندما تلعب بالعارض الأصلي.",
   "Multiplayer": "اللعب الجماعي",
   "Play online with FasterMP, a mod by other authors. Servers are run by players, so join only those you trust.": "العب عبر الإنترنت باستخدام FasterMP، وهو تعديل من مطوّرين آخرين. يدير اللاعبون الخوادم، فانضم فقط إلى ما تثق به.",
   "FasterMP is available on Windows only.": "‏FasterMP متاح على Windows فقط.",

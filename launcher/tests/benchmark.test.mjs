@@ -58,6 +58,46 @@ test('Benchmark explains the initial download and distinguishes it from running 
   assert.match(renderBenchmark(), /Stopping…/)
 })
 
+test('Native needs its own preparation and labels runs independently of the current selection', async () => {
+  const config = {
+    paths: { gameDir: 'game', larpExe: 'core', dataDir: 'data', cacheDir: 'cache' },
+    launch: { console: 'series-x', renderer: 'native' },
+  }
+  const process = { kind: 'shaders', active: false, failed: false, cancelled: false }
+  const storage = new Map()
+  const bindings = {
+    config, values: {}, process, shaderStats: { newlyTranslated: null },
+    hardware: { gpu: 'fixture' }, boot: { appVersion: '1' }, pathStates: { cacheDir: { state: 'ready' } },
+    localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
+  }
+  const prepare = () => load('preparation.ts', { ...bindings }, '({ beginPreparation, finishPreparation, shadersReady })')
+  const preparation = prepare()
+  const { page, refresh, renderBenchmark, renderDetail } = fixture({
+    config, shadersReady: preparation.shadersReady,
+    benchmarkHistory: async () => ({ active: false, cacheReady: true, runs: [] }),
+  })
+  await refresh()
+  assert.match(renderBenchmark(), /Benchmark · Native/)
+  assert.match(renderBenchmark(), /data-bench-start disabled/)
+  for (const reason of ['failed', 'cancelled']) {
+    preparation.beginPreparation()
+    process[reason] = true
+    preparation.finishPreparation()
+    process[reason] = false
+    assert.match(renderBenchmark(), /data-bench-start disabled/)
+  }
+  preparation.beginPreparation()
+  preparation.finishPreparation()
+  assert.doesNotMatch(renderBenchmark(), /data-bench-start disabled/)
+  assert.equal(prepare().shadersReady(), true)
+  const run = { id: 'run-2', started: 2, variant: 0, repeat: 1, track: 'atlantic', passes: [], settings: { renderer: 'native' } }
+  page.history.runs = [run]
+  config.launch.renderer = 'normal'
+  assert.match(renderBenchmark(), /Native · Current settings/)
+  assert.match(renderDetail(run), /Native · /)
+  assert.match(renderDetail({ ...run, settings: {} }), /Legacy · /)
+})
+
 test('A populated cache unlocks a restarted launcher and profile changes only add a hint', async () => {
   const { page, renderBenchmark, refresh } = fixture({
     shadersReady: () => false,
@@ -132,10 +172,11 @@ test('PNG report uses its translated heading and finite chart coordinates for in
   for (const ms of [0, -1, Infinity, NaN, Number.MIN_VALUE]) assert.equal(fpsAt(ms), 0)
   assert.equal(fpsAt(20), 50)
   await renderReport([{ summary: { fps_mean: 60, frametime_p95_ms: 0, frametime_p99_ms: -1 } }], {
-    title: 'Rapport', credit: 'Avec VIrage', track: 'Atlantic', name: () => 'A', number: String, vram: () => 'VRAM  5.8 GB', settings: () => [],
+    title: 'Rapport', credit: 'Avec VIrage', track: 'Atlantic', name: () => 'A', renderer: () => 'Native', number: String, vram: () => 'VRAM  5.8 GB', settings: () => [],
     metrics: ['FPS', 'p95', 'p99'],
   })
   assert.ok(labels.includes('Rapport · Atlantic'))
+  assert.ok(labels.some(label => label.includes('Native')))
   assert.ok(labels.includes('VRAM  5.8 GB'))
   assert.ok(labels.some(label => label.startsWith('Avec VIrage')))
 })

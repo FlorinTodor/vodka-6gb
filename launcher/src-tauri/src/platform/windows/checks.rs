@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Keep the read-only cache estimate available without a Normal runner.
 pub(crate) use super::pagefile::check_pagefile;
 use crate::{
     config::Config,
@@ -808,15 +809,7 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.extend(check_dxr(&facts, setup_runner(&config.paths.larp_exe).ok()));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile());
-    if let Ok(exe) = setup_runner(&config.paths.larp_exe) {
-        if let Some(reason) = crate::cpu::incompatibility(exe) {
-            checks.push(cpu_check(reason));
-        } else {
-            checks.extend(check_nvprofile(&facts, exe, root));
-        }
-        checks.extend(super::driver_cache::check(&facts, &config.paths.cache_dir));
-        checks.extend(check_gpu_preference(&facts, exe));
-    }
+    runner_checks(&mut checks, config, root, &facts);
     checks.extend(check_hags(&facts));
     checks.push(check_game_files(&config.paths.game_dir));
     checks.push(check_shader_replace(config, root));
@@ -826,6 +819,56 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.push(whea_check(whea_errors(WHEA_DAYS * 24)));
     checks.extend(crate::pcsetup::check_memory_channels(crate::memory::detect()));
     checks
+}
+
+fn runner_checks(checks: &mut Vec<Check>, config: &Config, root: &Path, facts: &Facts) {
+    let runner = setup_runner(&config.paths.larp_exe).ok();
+    if let Some(exe) = runner {
+        if let Some(reason) = crate::cpu::incompatibility(exe) {
+            checks.push(cpu_check(reason));
+        } else {
+            checks.extend(check_nvprofile(facts, exe, root));
+        }
+    }
+    checks.extend(super::driver_cache::check(facts, &config.paths.cache_dir));
+    if let Some(exe) = runner {
+        checks.extend(check_gpu_preference(facts, exe));
+    }
+}
+
+#[test]
+fn standalone_estimate_without_a_normal_runner() {
+    use std::{env, fs, os::windows::fs::MetadataExt};
+    const CHILD: &str = "VODKA_TEST_STANDALONE_ESTIMATE";
+    let Some(root) = env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("NVIDIA/DXCache");
+        let pipelines = temp.path().join("VodkaContinued/Native/cache/pipelines");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&pipelines).unwrap();
+        let file = dir.join("c0.nvph");
+        fs::write(&file, [1]).unwrap();
+        let stamp = fs::metadata(file).unwrap().creation_time();
+        fs::write(pipelines.join("driver-cache-files.txt"), format!("{stamp} c0.nvph\n")).unwrap();
+        let result = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, temp.path()).env("LOCALAPPDATA", temp.path()).output().unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    };
+    let root = Path::new(&root);
+    assert_eq!(env::var_os("LOCALAPPDATA").as_deref(), Some(root.as_os_str()));
+    let mut config = Config::default();
+    config.paths.larp_exe = root.join("missing.exe");
+    config.paths.cache_dir = root.join("cache");
+    assert!(setup_runner(&config.paths.larp_exe).is_err());
+    let mut checks = Vec::new();
+    runner_checks(&mut checks, &config, root, &Facts { vendor: 0x10de, ..Facts::default() });
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].id, "drivercache");
+    assert!(checks[0].detail.starts_with("About 0.1 GB"));
+    assert!(checks[0].fix.is_none());
 }
 
 pub(crate) enum SetupFix<'a> {

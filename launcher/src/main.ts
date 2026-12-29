@@ -582,7 +582,7 @@ async function refreshSetup(): Promise<void> {
 // A delayed response cannot change the next run or the regular renderer's hint.
 async function refreshNativeMenuKey(): Promise<void> {
   const run = state.process
-  if (!run?.active || !run.native || run.nativeMenuPending) return
+  if (!run?.active || !run.native || run.waitingForGame || run.nativeMenuPending) return
   run.nativeMenuPending = true
   try {
     const key = await invoke<string | null>('native_menu_key').catch(() => null)
@@ -620,11 +620,12 @@ function showNativeFailure(message: string): void {
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   const wasPreparing = !!state.process?.preparing
+  const wasWaiting = !!state.process?.waitingForGame
   state.process = payload
   if (wasActive !== state.process.active) renderPane('Mods', 'Multiplayer')
   if (payload.native) {
     if (payload.active) void refreshNativeMenuKey()
-    // Native owns its saves, telemetry and logs. Leave the regular run history alone.
+    // The separate game keeps its own saves, telemetry and logs.
     if (wasActive !== payload.active) {
       renderPane('Benchmark')
       if (state.firstRunPending) renderPane('Play')
@@ -645,12 +646,26 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (state.process.active && wasPreparing !== !!state.process.preparing) {
     resetLiveMetrics(state.process.kind)
     state.shaderStats = new ShaderStats()
+  } else if (state.process.active && wasWaiting && !state.process.waitingForGame) {
+    resetLiveMetrics(state.process.kind)
+  }
+  if (state.process.waitingForGame && !state.process.preparing) {
+    state.telemetry.startedAt = null
   }
   const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
   // After finishPreparation, so the page sees whether shaders are now ready.
   if (wasActive !== state.process.active) renderPane('Benchmark')
   if (!state.process.active) {
     state.stopping = false
+    // Hosted repair can finish even when the subsequent preparation or launch fails.
+    if (state.boot?.nativePlay === false && (payload.kind === 'shaders' || payload.kind === 'play')) {
+      void invoke<boolean>('native_play_available').catch(() => false).then(available => {
+        if (available && state.boot) {
+          state.boot.nativePlay = true
+          updateChrome()
+        }
+      })
+    }
     // Run an automatic runtime install that waited for the game to exit.
     if (wasActive) state.runtimeAuto?.settled()
     if (state.process.kind === 'shaders') {

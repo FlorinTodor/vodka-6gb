@@ -24310,9 +24310,7 @@ enum WindowCandidate {
     No,
 }
 
-/// The smallest client area a window not made by the title must have to be
-/// presented to.
-pub(crate) const MIN_FOREIGN_WINDOW: (i32, i32) = (320, 200);
+use crate::windowplace::MIN_SIZE as MIN_FOREIGN_WINDOW;
 
 fn window_candidate(hooked: bool, ex_style: u32, width: i32, height: i32) -> WindowCandidate {
     if hooked {
@@ -26465,7 +26463,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         let (x, y, w, h) =
-            crate::windowplace::restore_own(w, h).unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, w, h));
+            crate::windowplace::restore_own(w, h, (0, 0)).unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, w, h));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,

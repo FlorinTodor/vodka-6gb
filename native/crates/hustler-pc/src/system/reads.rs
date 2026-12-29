@@ -360,6 +360,30 @@ impl Reads {
         }
     }
 
+    /// Drop just this stream's waiting reads. A worker that already took one will finish it.
+    fn cancel(&self, lane: usize, left: &Arc<Left>, dropped: &mut Vec<Underway>) {
+        let first = dropped.len();
+        {
+            let mut lanes = lock(&self.lanes);
+            let waiting = &mut lanes.waiting[lane];
+            for _ in 0..waiting.len() {
+                let read = waiting.pop_front().unwrap();
+                if Arc::ptr_eq(&read.left, left) {
+                    dropped.push(read);
+                } else {
+                    waiting.push_back(read);
+                }
+            }
+        }
+        let mut places = lock(&self.places);
+        for read in &dropped[first..] {
+            if matches!(read.landing, Landing::There) {
+                places.remove(read.read.to, read.number);
+            }
+            left.one_less(false);
+        }
+    }
+
     fn work(&self, helps: bool) {
         stand(THREAD_PRIORITY_ABOVE_NORMAL);
         let mut room = Room::default();
@@ -603,6 +627,17 @@ fn reads() -> &'static Reads {
 /// Begins with these, when their turn comes.
 pub(super) fn start(lane: usize, all: Vec<Underway>) {
     reads().start(lane, all);
+}
+
+/// As in Normal's storage queue, release abandoned texture destinations after the last writer stops.
+pub(super) fn close(lane: usize, left: &Arc<Left>, mut pending: Vec<Underway>) {
+    if !left.none() {
+        reads().cancel(lane, left, &mut pending);
+        left.wait();
+    }
+    for read in pending {
+        landed(read.landing, read.read.bytes as usize, false);
+    }
 }
 
 /// Does these, comes back when all of them are done, and says whether all of them worked.

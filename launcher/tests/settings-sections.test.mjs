@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { settingCopy } from '../src/pages/settings/copy.ts'
 import * as controls from '../src/controls.ts'
-import { launcherScript, statements } from './launcher-source.mjs'
+import { desktopSettings, launcherScript, statements } from './launcher-source.mjs'
 import {
   allRemapFields, autoPadLayoutControl, controllerGroups, dualsenseFields, edgeFields, flyingNote, friendlyDescriptions,
   launchFields, padActionOf, padActions, padKey, pathFields, percentageKeys, percentageSlider, remapFieldsOf,
@@ -27,11 +27,11 @@ const { renderChoices } = await import('../src/ui.ts')
 const { highlighted, matchesTerms, searchAliases, searchTerms } = await import('../src/pages/settings/search.ts')
 const rust = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const bindings = rust('../src-tauri/src/bindings.rs')
-// (The settings after that are only in the game's own menu.)
-const title = rust('../../crates/larp-game/src/settings.rs').split('pub const MENU_SCALE')[0]
+const title = rust('../../crates/larp-game/src/settings.rs')
 const singles = JSON.parse(bindings.match(/const SINGLE_KEY_ACTIONS:[^=]+= &(\[[^;]+\]);/)[1].replace(/,\s*\]/, ']'))
-const regular = [...title.matchAll(/key: "([^"]+)"[\s\S]*?target: ([^,\n]+)[\s\S]*?when: When::(\w+)/g)]
-const raw = [...title.matchAll(/untested\("([^"]+)".*When::(\w+)/g)]
+const catalog = desktopSettings(title)
+const regular = [...catalog.matchAll(/key: "([^"]+)"[\s\S]*?target: ([^,\n]+)[\s\S]*?when: When::(\w+)/g)]
+const raw = [...catalog.matchAll(/untested\("([^"]+)".*When::(\w+)/g)]
 const definitions = [
   ...regular.map(([, key]) => ({ key, advanced: false })),
   ...raw.map(([, key]) => ({ key, advanced: true })),
@@ -151,6 +151,13 @@ test('the search box advertises all three shortcuts', () => {
     profileLabel: String, renderProfileControls: () => '' }
   runHandlers(s, 'renderSettings')
   assert.match(s.renderSettings(), /id="setting-search"[^>]*aria-keyshortcuts="\/ Control\+k Control\+f"/)
+})
+
+test('desktop coverage includes every declared setting and leaves F10-only controls in the game', () => {
+  assert.match(title, /key: "menu_scale"/)
+  assert.doesNotMatch(catalog, /key: "menu_scale"/)
+  assert.equal(regular.length, [...catalog.matchAll(/\bSetting\s*\{/g)].length)
+  assert.throws(() => desktopSettings('pub const MENU_SETTINGS: &[Setting] = &[MENU_SCALE];'))
 })
 
 test('each editable launcher, title, path and binding setting has exactly one section', () => {

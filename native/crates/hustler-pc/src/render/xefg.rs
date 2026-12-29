@@ -132,6 +132,7 @@ impl Drop for Owned {
         // SAFETY: a successful create handed this guard sole ownership.
         let code = unsafe { (self.1)(self.0) };
         if code != SUCCESS {
+            super::teardown::GENERATORS.keep();
             tracing::warn!(code, "XeSS or XeLL teardown failed");
         }
         #[cfg(test)]
@@ -248,6 +249,8 @@ pub(super) struct Running {
     timing: Timing,
     pub(super) enabled: bool,
     warned: bool,
+    // VODKA Continued, 2026-12-29. Drop after both SDK handles, even when presentation has stopped.
+    _lifetime: super::teardown::Lifetime<'static>,
 }
 
 // SAFETY: the screen lock serializes all calls and teardown.
@@ -270,6 +273,7 @@ pub(super) fn swap_chain(
     hwnd: HWND,
     desc: &DXGI_SWAP_CHAIN_DESC1,
 ) -> Result<(IDXGISwapChain3, Running), String> {
+    let lifetime = super::teardown::GENERATORS.begin()?;
     let api = API.get_or_init(load).as_ref().map_err(|why| format!("loading: {why}"))?;
     let mut xell = null_mut();
     // SAFETY: a live device and room for the result.
@@ -331,7 +335,10 @@ pub(super) fn swap_chain(
     tracing::info!(version = VERSION.get().map_or("?", String::as_str), offered, "XeSS frame generation");
     DECLINED.store(false, Release);
     PRESENTS.store(true, Release);
-    Ok((swap, Running { api, fg: generation, xell: latency, offered, count: 0, timing: Timing::default(), enabled: false, warned: false }))
+    Ok((swap, Running {
+        api, fg: generation, xell: latency, offered, count: 0, timing: Timing::default(), enabled: false, warned: false,
+        _lifetime: lifetime,
+    }))
 }
 
 // The proxy owns latency reduction even during a menu or an Off frame.

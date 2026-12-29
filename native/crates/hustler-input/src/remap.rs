@@ -150,6 +150,10 @@ pub(super) struct Routing {
 }
 
 impl Routing {
+    pub(super) fn forget_host(&mut self, slot: usize) {
+        self.host[slot] = Remap::default();
+    }
+
     pub(super) fn active(&self) -> bool {
         self.draining || MODE.load(Ordering::Acquire) != 0
     }

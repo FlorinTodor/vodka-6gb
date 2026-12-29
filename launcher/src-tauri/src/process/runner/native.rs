@@ -1,3 +1,13 @@
+// VODKA Continued, 2026-12-29. Forward the active texture cache limit on separate Play.
+// VODKA Continued, 2026-12-29. Pass active desktop picture choices to separate Play.
+// VODKA Continued, 2026-12-29. Pass skuza-oss's draw and density choices (225e47f8) to separate Play.
+// VODKA Continued, 2026-12-29. Pass the controller camera choice without sharing a bindings file.
+// VODKA Continued, 2026-12-28. Recognize missing AMD and Intel runtimes without forwarding stderr.
+// VODKA Continued, 2026-12-28. Forward S3RAPH-1M's optional stereo controls on separate play.
+// VODKA Continued, 2026-12-28. Carry skuzadev's Steadier sound choices on separate play (d0a59948, 5935fb30).
+// VODKA Continued, 2026-12-28. Honor Skip intro videos on separate Native play.
+// VODKA Continued, 2026-12-28. Carry skuzadev's Rain Fix defaults and overrides (6cbc42c8, def5a82c).
+// VODKA Continued, 2026-12-28. Pass the active profile's driver cache controls to Play native.
 // VODKA Continued, 2026-12-28. Apply the desktop's NVIDIA package policy to Play native (ciborg900 #448).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
 // VODKA Continued, 2026-12-28. Pass skuzadev's separate SR and RR choices (01a10509) to both Native play commands.
@@ -24,7 +34,7 @@
 // VODKA Continued, 2026-12-27. Carry the saved shader progress choice from main (8c65543e).
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
 use super::*;
-use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::native_shortcuts::{BUTTON_KEYS, CAMERA, Channel, DUALSENSE, Defaults, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, PICTURE, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::settings;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
@@ -73,26 +83,62 @@ fn desktop_packages(cmd: &mut Command, launch: &config::LaunchOptions, arch: &st
 fn play_command(
     helper: &Path, config: &Config, id: &str, base: &Path, shared: Option<&crate::bindings::Source>,
 ) -> Result<Command> {
+    if let Some(reason) = crate::cpu::incompatibility(helper) {
+        anyhow::bail!(reason);
+    }
     let launch = &config.launch;
     let mut cmd = crate::platform::command(helper);
     cmd.arg("play")
         .arg(&config.paths.game_dir)
-        .args(["--desktop-stop", id]);
+        .args(["--desktop-stop", id])
+        .env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
+    cmd.env_remove("LARP_DISPLAY");
+    cmd.env_remove("LARP_KEPT_MIPS_MB");
+    if let Some(mb) = launch.kept_mips_mb {
+        cmd.env("LARP_KEPT_MIPS_MB", mb.to_string());
+    }
+    crate::process::environment::game_options(&mut cmd, launch);
+    cmd.env("LARP_OVERLAY_THEME", config.theme.overlay());
+    if launch.prepare_mode == "full" && !launch.lazy_pipelines {
+        cmd.arg("--warmup-learned");
+    }
+    if let Some(display) = crate::displays::launch_value(&launch.game_display) {
+        cmd.env("LARP_DISPLAY", display);
+    }
+    if launch.weather_fix {
+        cmd.env("LARP_WEATHER_FIX", "1");
+    } else {
+        cmd.env_remove("LARP_WEATHER_FIX");
+    }
     // The separate Play button uses the standalone cache but the same
     // installed mods as Renderer. Only forward folders the Mods page accepts.
     cmd.env_remove("VODKA_NATIVE_INSTALL_DIR").env_remove("VODKA_NATIVE_VISE");
     crate::mods::fastermp::prepare(config, &mut cmd);
-    if let Ok(root) = crate::mods::runner(config) {
+    let runner = crate::mods::runner(config);
+    for (key, value) in config::custom_env(&launch.custom_env)? {
+        match key.as_str() {
+            "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" | "LARP_KEPT_TEXTURES_MB" | gpu_details::SWITCH => cmd.env(key, value),
+            "LARP_SL_REFLEX_LIMIT" | "LARP_SL_REFLEX_SLEEP" | "LARP_SL_REFLEX_MARKERS_OPT"
+            | "LARP_REFLEX_CPU_SLEEP" | "LARP_REFLEX_WITH_XEFG" | "LARP_ALLOW_TAA_OFF" => cmd.env(key, value),
+            "LARP_DENORMALS" | "LARP_TITLE_PRIORITY_MAX" | "LARP_PRIORITY_BOOST"
+            | "LARP_CORES" | "LARP_AUDIO_CORES" | "LARP_CARD_TIMES" | "LARP_AUDIO_TIMING"
+            | "LARP_RECORD_POOL" => cmd.env(key, value),
+            "LARP_SDL" | "LARP_SDL_PATH" => cmd.env(key, value),
+            "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_PRIORITY" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
+            | "LARP_SPATIAL_FRAMES" | "LARP_SPATIAL_LATENCY_MS" | "LARP_SPATIAL_LOG"
+            | "LARP_SPATIAL_GAIN_DB" | "LARP_SPATIAL_BASS_DB" | "LARP_SPATIAL_BASS_HZ"
+            | "LARP_SPATIAL_LFE_DB" => cmd.env(key, value),
+            "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY" if runner.is_ok() => cmd.env(key, value),
+            _ => continue,
+        };
+    }
+    if launch.steadier_sound {
+        crate::process::environment::audio_defaults(&mut cmd, |key| std::env::var_os(key).is_some());
+    }
+    if let Ok(root) = runner {
         cmd.env("VODKA_NATIVE_INSTALL_DIR", root);
         if let Some(identity) = crate::mods::native_vise_identity(root) {
             cmd.env("VODKA_NATIVE_VISE", identity);
-        }
-        // Keep the standalone environment isolated except for these two
-        // mod restrictions from the active profile.
-        for (key, value) in config::custom_env(&launch.custom_env)? {
-            if matches!(key.as_str(), "LARP_NO_MODS" | "LARP_MODS_DIR_ONLY") {
-                cmd.env(key, value);
-            }
         }
         if launch.disable_native_mods || crate::mods::inherited_mod_opt_out() {
             cmd.env("LARP_NO_MODS", "1");
@@ -109,6 +155,7 @@ fn play_command(
     for key in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_LIGHTBAR"] {
         cmd.env_remove(key);
     }
+    crate::process::environment::playstation_input(&mut cmd, launch);
     crate::process::environment::dualsense_output(&mut cmd, launch);
     // Do not inherit stale overrides when the active profile asks for Auto.
     cmd.env_remove("LARP_RR_PRESET").env_remove("LARP_DLSS_PRESET");
@@ -127,8 +174,11 @@ fn play_command(
             cmd.arg(arg).arg(value.to_string());
         }
     }
-    if launch.gpu_crash_diagnostics {
+    if launch.gpu_crash_diagnostics && gpu_details::requested(&cmd).is_none() {
         cmd.args(["--dred", "full"]);
+    }
+    if !launch.skip_intro {
+        cmd.args(["--intro", "show"]);
     }
     let paths = &config.paths;
     let bindings =
@@ -136,8 +186,8 @@ fn play_command(
     if let Some(expected) = shared {
         crate::bindings::check_shared(&bindings, expected)?;
         cmd.arg("--bindings").arg(&bindings);
-    } else if let Some(style) = crate::bindings::controller_prompts(&bindings)? {
-        cmd.arg(format!("--controller-only={style}"));
+    } else if let Some((style, center)) = crate::bindings::controller_choices(&bindings)? {
+        cmd.arg(format!("--controller-only={style}")).env("VODKA_NATIVE_CONTROLLER_CENTER", center);
     }
     Ok(cmd)
 }
@@ -179,6 +229,8 @@ fn play_failure(stderr: &[u8], pid: u32, since: SystemTime, root: Option<&Path>)
         "Run native prepare first"
         | "Invalid native generation. Run prepare again."
         | "Native files are incomplete or damaged. Run prepare again."
+        | "Missing or changed amd runtime. Run prepare again."
+        | "Missing or changed intel runtime. Run prepare again."
         | "Missing or changed direct3d runtime. Run prepare again."
         | "Missing or changed nvidia runtime. Run prepare again." => "prepare",
         s if s.starts_with("Native inputs or settings changed. Run prepare again.") => "prepare",
@@ -262,7 +314,16 @@ fn profile_defaults(data: &Path) -> Defaults {
         hdr: HDR.map(integer),
         frame_rate: integer("frame_rate"),
         camera: CAMERA.map(|key| choice(key, false, 1.0)),
+        world: WORLD.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
+        picture: PICTURE.map(|(key, unit)| {
+            // Normal's switch enables 16x. Native offers several levels.
+            match (key, choice(key, false, f64::from(unit))) {
+                ("anisotropic_filtering", Some(1)) => 16,
+                (_, value) => value.unwrap_or(UNSET),
+            }
+        }),
         shadow_smoothing: choice("shadow_smoothing", false, 1.0).map(|n| n != 0),
+        rain_fix: choice("rain_fix", false, 1.0).map(|n| n != 0),
         raw_reflections: choice("raw_reflections", false, 1.0).map(|n| n != 0),
         generation: GENERATION.map(|(key, _)| generation_default(key, &text)),
         latency: LATENCY.map(|(key, unit)| choice(key, false, f64::from(unit)).unwrap_or(UNSET)),
@@ -296,6 +357,78 @@ fn menu_label(vk: u8) -> Option<String> {
     Some(choice.text.to_ascii_uppercase())
 }
 
+// Keep the helper's output private. Only the first game start changes the
+// desktop clock and window, even if the game asks its helper to restart.
+#[derive(Default)]
+struct DesktopPlay {
+    started: bool,
+    last_key_check: Option<Instant>,
+    clock: Option<crate::playtime::Session>,
+}
+
+impl DesktopPlay {
+    fn confirmed(&mut self, line: Option<&Line>, runner: &Runner, base: &Path, now: Instant) -> bool {
+        if self.started {
+            return false;
+        }
+        if line.and_then(hosted::stage) != Some(hosted::Stage::Started) {
+            // Older separate helpers are silent. Only the game writes the live key.
+            if self.last_key_check.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+                return false;
+            }
+            self.last_key_check = Some(now);
+            if runner.native_menu_key().is_none() {
+                return false;
+            }
+        }
+        self.started = true;
+        self.clock = crate::playtime::Session::start(base, Kind::Play, false, now);
+        true
+    }
+
+    fn observe(&mut self, now: Instant, poll: &Result<Option<ExitStatus>>) -> bool {
+        self.clock.as_mut().is_some_and(|clock| clock.observe(now, poll))
+    }
+}
+
+fn native_outcome(status: &mut Status, stopped: bool, result: &Result<ExitStatus>) -> crate::diagnostics::Outcome {
+    use crate::diagnostics::Outcome;
+    status.cancelled = stopped && result.is_ok();
+    status.failed = !status.cancelled && !result.as_ref().is_ok_and(|exit| exit.success());
+    if status.cancelled {
+        Outcome::Stopped
+    } else if status.failed {
+        Outcome::Failed("Native play failed.".into())
+    } else {
+        Outcome::Finished
+    }
+}
+
+fn failure_output(mut stderr: impl Read) -> Vec<u8> {
+    let mut prefix = Vec::new();
+    let _ = (&mut stderr).take(2048).read_to_end(&mut prefix);
+    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+    prefix
+}
+
+fn native_details_after_run(
+    base: &Path, launch: &config::LaunchOptions, requested: Option<&std::ffi::OsStr>,
+    stopped: bool, result: &Result<ExitStatus>,
+) {
+    if stopped {
+        return;
+    }
+    // Only the final supervised game's device failure reaches us as a DXGI exit.
+    // Setup, logging and supervision failures are neither GPU failures nor clean runs.
+    let Ok(exit) = result else { return };
+    let crash = match exit.code().map(|value| value as u32) {
+        Some(0) => None,
+        Some(0x887A_0005 | 0x887A_0006 | 0x887A_0007) => Some("gpu"),
+        _ => return,
+    };
+    gpu_details::after_run(base, launch, requested, crash);
+}
+
 impl Runner {
     pub fn native_menu_key(&self) -> Option<String> {
         let active = self.active.lock().unwrap();
@@ -306,18 +439,62 @@ impl Runner {
     pub fn start_native(
         &self, app: AppHandle, base: &Path, config: Config, shared: Option<&crate::bindings::Source>,
     ) -> Result<()> {
+        self.native_attempt(|slot| self.launch_native(slot, app, base, config, shared))
+    }
+
+    fn native_attempt(
+        &self, launch: impl FnOnce(&mut Option<(EndOnPanic, Operation)>) -> Result<()>,
+    ) -> Result<()> {
+        let operation = self.reserve(Kind::Play)?;
+        let attempt = self.history.lock().unwrap().begin(Kind::Play);
+        let ends = EndOnPanic { history: self.history.clone(), attempt };
+        let mut slot = Some((ends, operation));
+        self.history.lock().unwrap().adjusted(attempt, "Play native (Series X), desktop defaults only");
+        let result = launch(&mut slot);
+        if let Err(error) = &result {
+            // A path error may contain player data. Keep the original error local.
+            let outcome = if error.is::<Cancelled>() {
+                crate::diagnostics::Outcome::Stopped
+            } else {
+                crate::diagnostics::Outcome::Failed("Native play could not start.".into())
+            };
+            self.history.lock().unwrap().end(attempt, outcome);
+        }
+        result
+    }
+
+    // Sample Stop with the nonblocking poll, before final writes and UI events.
+    fn native_poll(
+        &self, poll: impl FnOnce() -> std::io::Result<Option<ExitStatus>>,
+    ) -> (Result<Option<ExitStatus>>, bool) {
+        let active = self.active.lock().unwrap();
+        let result = poll().map_err(anyhow::Error::from);
+        // The waiting game signals this same launch event if the first-run prompt was closed.
+        let closed = matches!(&result, Ok(Some(exit)) if exit.success())
+            && active.native_stop.as_ref().is_some_and(|event| {
+                use windows::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+                // SAFETY: the active operation owns the event under this lock.
+                unsafe { WaitForSingleObject(HANDLE(event.as_raw_handle()), 0) == WAIT_OBJECT_0 }
+            });
+        (result, active.cancelled || closed)
+    }
+
+    fn launch_native(
+        &self, slot: &mut Option<(EndOnPanic, Operation)>, app: AppHandle, base: &Path,
+        config: Config, shared: Option<&crate::bindings::Source>,
+    ) -> Result<()> {
         // The separate play button must respect the same startup limits as Renderer.
         let hardware = crate::hardware::detect();
         // Standalone play does not forward the hosted launcher’s custom environment.
         if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os, false) {
             anyhow::bail!(why);
         }
-        let operation = self.reserve(Kind::Play)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let root = launcher.parent().context("Missing launcher folder")?;
         let mut installation = crate::instance::lock_runner(&app, root, &launcher)?;
         let helper = crate::native_helper(&launcher).context("Missing native package")?;
         let mut saved = Config::read_saved(base)?.context("Save the active profile first")?;
+        saved.migrate_rain_fix();
         ensure!(
             saved.active_profile == config.active_profile
                 && saved.paths.game_dir == config.paths.game_dir
@@ -331,13 +508,23 @@ impl Runner {
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         // As for hosted play, ignore NVIDIA choices on other adapters for this run only.
         configure_for_vendor(&mut saved, Kind::Play, hardware.vendor_id)?;
+        // The separate button always starts Native, even from a Normal profile.
+        let mut defaults = saved.launch.clone();
+        defaults.renderer = "native".into();
+        defaults.console = "series-x".into();
+        let attempt = slot.as_ref().unwrap().0.attempt;
+        self.history.lock().unwrap().snapshot(attempt, &defaults, None);
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
+        let requested = gpu_details::requested(&cmd);
+        if gpu_details::apply(&mut cmd, Kind::Play, &saved.launch, base, requested.as_deref()) {
+            self.history.lock().unwrap().adjusted(attempt, "LARP_D3D12_DRED=hw (after a graphics failure)");
+        }
         desktop_packages(&mut cmd, &saved.launch, &hardware.arch);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         {
             let mut active = self.active.lock().unwrap();
@@ -346,26 +533,74 @@ impl Runner {
             active.native_shortcuts = shortcuts;
         }
         let since = SystemTime::now();
-        let child = installation.spawn(cmd)?;
+        let mut child = installation.spawn(cmd)?;
         let pid = child.id();
+        let (ends, operation) = slot.take().expect("reserved native play");
+        let base = base.to_owned();
+        let auto_minimize = saved.launch.auto_minimize;
         let mut status = Status::starting(Kind::Play);
+        status.waiting_for_game = true;
         emit_native(&app, &status);
         tauri::async_runtime::spawn_blocking(move || {
-            let result = child.wait_with_output();
+            let guard = ends;
+            let stdout = child.stdout.take().unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (send, receive) = mpsc::sync_channel(32);
+            thread::spawn(move || read_lines(stdout, "stdout", send));
+            let errors = thread::spawn(move || failure_output(stderr));
+            let mut play = DesktopPlay::default();
+            let mut minimized = None;
+            let interval = Duration::from_millis(60);
+            let (result, stopped) = loop {
+                let line = match receive.recv_timeout(interval) {
+                    Ok(line) => Some(line),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        thread::sleep(interval);
+                        None
+                    }
+                };
+                let (poll, cancelled) = operation.0.native_poll(|| child.try_wait());
+                let now = Instant::now();
+                if matches!(poll, Ok(None))
+                    && !cancelled
+                    && play.confirmed(line.as_ref(), &operation.0, &base, now)
+                {
+                    status.waiting_for_game = false;
+                    emit_native(&app, &status);
+                    if auto_minimize && let Some(window) = app.get_webview_window("main")
+                        && !window.is_minimized().unwrap_or(true) && window.minimize().is_ok()
+                    {
+                        minimized = Some(window);
+                    }
+                }
+                if play.observe(now, &poll) {
+                    let _ = app.emit("playtime-changed", ());
+                }
+                match poll {
+                    Ok(None) => continue,
+                    Ok(Some(exit)) => break (Ok(exit), cancelled),
+                    Err(error) => break (Err(error), cancelled),
+                }
+            };
+            if let Some(window) = minimized {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
             if result.is_ok() {
                 installation.reaped();
+            } else {
+                thread::spawn(move || { let _ = child.wait(); });
             }
             drop(installation);
-            status.failed = !matches!(&result, Ok(output) if output.status.success());
-            let message = match result {
-                Ok(output) if status.failed => play_failure(
-                    &output.stderr,
-                    pid,
-                    since,
-                    crate::native_log_folder().as_deref(),
-                ),
-                _ => String::new(),
+            let outcome = native_outcome(&mut status, stopped, &result);
+            native_details_after_run(&base, &saved.launch, requested.as_deref(), stopped, &result);
+            let message = if status.failed && result.is_ok() {
+                play_failure(&errors.join().unwrap_or_default(), pid, since, crate::native_log_folder().as_deref())
+            } else {
+                String::new()
             };
+            guard.history.lock().unwrap().end(guard.attempt, outcome);
             operation.finish(status, message, |event| emit_native(&app, event));
         });
         Ok(())
@@ -375,6 +610,144 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_helpers_can_confirm_start_only_through_the_live_menu_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (id, _stop) = stop_event().unwrap();
+        let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
+        runner.active.lock().unwrap().native_shortcuts = Some(desktop);
+        let mut play = DesktopPlay::default();
+        let at = Instant::now();
+        assert!(!play.confirmed(None, &runner, dir.path(), at));
+        let game = Channel::connect(&id, None).unwrap();
+        game.report(0x79).unwrap();
+        assert!(!play.confirmed(None, &runner, dir.path(), at));
+        assert!(play.confirmed(None, &runner, dir.path(), at + Duration::from_secs(1)));
+        assert!(!play.confirmed(None, &runner, dir.path(), at + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn helper_startup_does_not_count_and_restarts_keep_one_clock() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("playtime.json");
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let line = |source, value: &str| Line { source, text: value.into() };
+        let runner = Runner::default();
+        let mut play = DesktopPlay::default();
+        for event in [
+            line("stdout", "Preparing now."),
+            line("stderr", "Starting the game."),
+            line("stdout", "log: Starting the game."),
+        ] {
+            assert!(!play.confirmed(Some(&event), &runner, dir.path(), at(0)));
+        }
+        assert!(!play.observe(at(120), &Ok(Some(ExitStatus::from_raw(1)))));
+        assert!(!path.exists());
+        let started = line("stdout", "Starting the game.");
+        assert!(play.confirmed(Some(&started), &runner, dir.path(), at(200)));
+        assert!(!play.confirmed(Some(&started), &runner, dir.path(), at(214)));
+        for sec in [220, 240] {
+            assert!(!play.observe(at(sec), &Ok(None)));
+        }
+        assert!(play.observe(at(260), &Ok(None)));
+        let record = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record()["totalSeconds"], 60);
+        assert!(play.observe(at(268), &Ok(Some(ExitStatus::from_raw(1)))));
+        assert_eq!(record()["lastSessionSeconds"], 68);
+        assert!(!play.observe(at(269), &Ok(None)));
+    }
+
+    #[test]
+    fn native_attempts_preserve_the_previous_failure_without_private_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let report = || crate::diagnostics::report_for_tests(
+            &Config::default(), dir.path(), &runner.history.lock().unwrap()
+        );
+        let failure = runner.native_attempt(|_| anyhow::bail!("private folder")).unwrap_err();
+        assert_eq!(failure.to_string(), "private folder");
+        assert!(!runner.busy());
+        runner.native_attempt(|_| {
+            runner.stop()?;
+            runner.check_cancelled()
+        }).unwrap_err();
+        let text = report();
+        assert!(text.contains("Latest attempt: #2 Play, "));
+        assert!(text.contains(", stopped from the launcher"));
+        assert!(text.contains("Last failed attempt: #1 Play, "));
+        assert!(text.contains("failed: Native play could not start."));
+        assert!(text.contains("Play native (Series X)"));
+        assert!(!text.contains("private folder"));
+        let panicked = runner.clone();
+        assert!(thread::spawn(move || panicked.native_attempt(|_| panic!("private panic"))).join().is_err());
+        assert!(!runner.busy());
+        let text = report();
+        assert!(text.contains("Latest attempt: #3 Play, "));
+        assert!(text.contains("The launcher stopped this operation after an internal error."));
+        assert!(!text.contains("private panic") && !text.contains("still running"));
+    }
+
+    #[test]
+    fn stop_during_final_playtime_save_cannot_hide_an_observed_failure() {
+        use std::os::windows::process::ExitStatusExt;
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (poll, stopped) = runner.native_poll(|| Ok(Some(ExitStatus::from_raw(7))));
+        runner.stop().unwrap();
+        let mut status = Status::starting(Kind::Play);
+        let outcome = native_outcome(&mut status, stopped, &poll.map(Option::unwrap));
+        assert!(matches!(outcome, crate::diagnostics::Outcome::Failed(_)));
+        assert!(!status.cancelled && status.failed);
+    }
+
+    #[test]
+    fn separate_gpu_diagnostics_ignore_a_closed_preparation_window() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (_, event) = stop_event().unwrap();
+        signal(&event).unwrap();
+        runner.active.lock().unwrap().native_stop = Some(event);
+        let launch = config::LaunchOptions::default();
+        assert!(gpu_details::after_run(dir.path(), &launch, None, Some("gpu")));
+        let (poll, stopped) = runner.native_poll(|| Ok(Some(ExitStatus::from_raw(0))));
+        assert!(stopped);
+        native_details_after_run(dir.path(), &launch, None, stopped, &poll.map(Option::unwrap));
+        for _ in 0..3 {
+            assert!(gpu_details::apply(&mut Command::new("helper"), Kind::Play, &launch, dir.path(), None));
+            gpu_details::after_run(dir.path(), &launch, None, None);
+        }
+        assert!(!runner.native_poll(|| Ok(Some(ExitStatus::from_raw(23)))).1);
+    }
+
+    #[test]
+    fn native_stop_preserves_wait_errors_and_bounds_private_output() {
+        use std::os::windows::process::ExitStatusExt;
+        use crate::diagnostics::Outcome;
+        for stopped in [false, true] {
+            let mut status = Status::starting(Kind::Play);
+            for code in [0, 1] {
+                let outcome = native_outcome(&mut status, stopped, &Ok(ExitStatus::from_raw(code)));
+                assert_eq!(matches!(outcome, Outcome::Stopped), stopped);
+                assert_eq!(status.cancelled, stopped);
+                assert_eq!(status.failed, !stopped && code != 0);
+                assert_eq!(matches!(outcome, Outcome::Finished), !stopped && code == 0);
+            }
+            let result = Err(anyhow::anyhow!("private wait failure"));
+            let outcome = native_outcome(&mut status, stopped, &result);
+            assert!(status.failed && !status.cancelled);
+            assert!(matches!(outcome, Outcome::Failed(why) if why == "Native play failed."));
+        }
+        let mut input = std::io::Cursor::new(vec![b'x'; 200_000]);
+        assert_eq!(failure_output(&mut input).len(), 2048);
+        assert_eq!(input.position(), 200_000);
+    }
 
     #[test]
     fn native_failures_do_not_forward_stderr() {
@@ -404,6 +777,10 @@ mod tests {
                 "Missing or changed nvidia runtime. Run prepare again.",
                 "prepare",
             ),
+            ("Missing or changed amd runtime. Run prepare again.", "prepare"),
+            ("Missing or changed intel runtime. Run prepare again.\r\nprivate", "prepare"),
+            ("Missing or changed amd runtime. Run prepare again. private", ""),
+            ("Missing or changed unknown runtime. Run prepare again.", ""),
             (
                 "Cannot query graphics settings. \nNative cannot start on Radeon RX 6000 cards yet. Use the Legacy renderer.",
                 "rx6000",
@@ -719,6 +1096,70 @@ mod tests {
     }
 
     #[test]
+    fn separate_play_carries_explicit_picture_choices_without_writing_the_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        let unset = [UNSET; PICTURE.len()];
+        assert_eq!(profile_defaults(dir).picture, unset);
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ini = concat!(
+            "\u{feff}[picture]\ndisplay_mode=windowed\ngamma=30\nframe_pacing=off\n",
+            "texture_detail=2 levels down\ntexture_sharpness=soft\nanisotropic_filtering=on\n",
+            "full_reflections=off\ncolor_filter=75% ; saved\nmotion_blur=on\nmotion_blur_scale=0.75\n",
+            "motion_blur_limit=24\nscaling_mode=29/30\ntaa=0\nsync_interval=4\n",
+        );
+        std::fs::write(&path, ini).unwrap();
+        assert_eq!(profile_defaults(dir).picture, [0, 30, 0, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, 4]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+        let mut reset = ini.to_owned();
+        for (key, _) in PICTURE {
+            reset.push_str(&format!("{key}=default\n{key}=-1\n"));
+        }
+        std::fs::write(&path, reset).unwrap();
+        assert_eq!(profile_defaults(dir).picture, unset);
+        std::fs::write(&path, "anisotropic_filtering=off\ncolor_filter=0%\ncolor_filter=-25%\nmotion_blur_scale=1.5\n").unwrap();
+        let picture = profile_defaults(dir).picture;
+        assert_eq!((picture[5], picture[7], picture[9]), (0, 0, 6));
+    }
+
+    #[test]
+    fn separate_play_carries_draw_and_density_from_the_active_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = settings::path(dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let empty = profile_defaults(dir);
+        let text = "[picture]\ndraw_scale = 125%\ncrowd_density = 0%\ntraffic_density = 85%\n";
+        std::fs::write(&path, text).unwrap();
+        assert_ne!(profile_defaults(dir), empty);
+        assert_eq!(profile_defaults(dir).world, [125, 0, 85]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let mut count = 0;
+        for (index, (key, unit)) in WORLD.into_iter().enumerate() {
+            let def = settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            for choice in def.choices {
+                let ini = format!("[picture]\n{key} = {}\n", choice.text);
+                std::fs::write(&path, &ini).unwrap();
+                let mut expected = [UNSET; WORLD.len()];
+                expected[index] = (choice.value * f64::from(unit)).round() as u8;
+                assert_eq!(profile_defaults(dir).world, expected, "{ini}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), ini);
+                count += 1;
+            }
+            for invalid in ["invalid", "default", "55%", "155%"] {
+                std::fs::write(&path, format!("{key} = {invalid}\n")).unwrap();
+                assert_eq!(profile_defaults(dir).world, empty.world);
+            }
+        }
+        assert_eq!(count, 33);
+        std::fs::write(&path, "draw_scale = 20%\ncrowd_density = 0%\ncrowd_density = default\ntraffic_density = 1.5\n").unwrap();
+        assert_eq!(profile_defaults(dir).world, [20, UNSET, 150]);
+    }
+
+    #[test]
     fn native_camera_uses_the_active_profile_without_modifying_it() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -932,6 +1373,203 @@ mod tests {
     }
 
     #[test]
+    fn separate_play_uses_the_same_game_options_as_hosted_play() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        for active in [true, false] {
+            saved.launch.ultimate_edition = active;
+            saved.launch.vice_city_pack = active;
+            saved.launch.subrender_workers = if active { 6 } else { 0 };
+            saved.launch.game_language = if active { "es-MX" } else { "auto" }.into();
+            saved.launch.allow_tearing = !active;
+            saved.launch.kept_mips_mb = active.then_some(384);
+            saved.launch.vsync = active;
+            saved.launch.mip_bias = active.then_some(-0.5);
+            saved.launch.resizable_bar = !active;
+            saved.launch.no_letterbox = active;
+            saved.launch.async_compute = !active;
+            saved.theme.preset = "paper".into();
+            saved.theme.colors.insert("accent".into(), "#abcdef".into());
+            saved.launch.lazy_pipelines = !active;
+            saved.launch.custom_env = "larp_sl_reflex_limit=40;LARP_ALLOW_TAA_OFF=1;LARP_SL_UNKNOWN=1;LARP_KEPT_TEXTURES_MB=256".into();
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            assert_eq!(cmd.get_args().any(|arg| arg == "--warmup-learned"), active);
+            for (key, value) in [("LARP_OVERLAY_THEME", "paper;accent=#abcdef"),
+                ("LARP_SL_REFLEX_LIMIT", "40"), ("LARP_ALLOW_TAA_OFF", "1"), ("LARP_KEPT_TEXTURES_MB", "256")] {
+                assert!(cmd.get_envs().any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new(value))), "{key}");
+            }
+            assert!(!cmd.get_envs().any(|(key, _)| key == "LARP_SL_UNKNOWN"));
+            for (key, value) in [
+                ("LARP_KEPT_MIPS_MB", "384"),
+                ("LARP_GAME_LANGUAGE", "es-MX"), ("LARP_NO_TEARING", "1"),
+                ("LARP_SUBRENDER_WORKERS", "6"), ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
+                ("LARP_VSYNC", "1"), ("LARP_MIP_BIAS", "-0.5"), ("LARP_RESIZABLE_BAR", "off"),
+                ("LARP_NO_LETTERBOX", "1"), ("LARP_ASYNC_COMPUTE", "0"),
+            ] {
+                let actual = cmd.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v);
+                assert_eq!(actual, Some(active.then(|| std::ffi::OsStr::new(value))), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn separate_play_forwards_the_active_display_or_clears_it_for_last_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        let id = r"\\?\DISPLAY#TEST#uid2";
+        for (choice, expected) in [("last", None), ("invalid", None), ("primary", Some("primary")), (id, Some(id))] {
+            saved.launch.game_display = choice.into();
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            let value = cmd.get_envs().find(|(k, _)| *k == "LARP_DISPLAY").map(|(_, v)| v);
+            assert_eq!(value, Some(expected.map(std::ffi::OsStr::new)), "{choice}");
+        }
+    }
+
+    #[test]
+    fn separate_play_carries_only_the_supported_stereo_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for stereo in ["0", "1"] {
+            let options = [
+                ("LARP_STEREO_AUDIO", stereo), ("LARP_SPATIAL_FRAMES", "480"), ("LARP_SPATIAL_LATENCY_MS", "40"),
+                ("LARP_SPATIAL_LOG", "1"), ("LARP_SPATIAL_GAIN_DB", "-3"), ("LARP_SPATIAL_BASS_DB", "2"),
+                ("LARP_SPATIAL_BASS_HZ", "95"), ("LARP_SPATIAL_LFE_DB", "0"),
+            ];
+            saved.launch.custom_env = format!("LARP_SPATIAL_UNLISTED=1;{}", options.map(|(k, v)| format!("{k}={v}")).join(";"));
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            for (name, value) in options {
+                let set = cmd.get_envs().find(|(key, _)| *key == name).and_then(|(_, v)| v?.to_str());
+                assert_eq!(set, Some(value));
+            }
+            assert!(!cmd.get_envs().any(|(key, value)| key == "LARP_SPATIAL_UNLISTED" && value.is_some()));
+        }
+    }
+
+    #[test]
+    fn separate_play_preserves_both_custom_sound_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for enabled in [false, true] {
+            saved.launch.steadier_sound = enabled;
+            for custom in ["", "larp_audio_buffer_ms=200; LARP_AUDIO_MMCSS=off; larp_audio_priority=0"] {
+                saved.launch.custom_env = custom.into();
+                let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+                let priority = cmd.get_envs().find(|(key, _)| *key == "LARP_AUDIO_PRIORITY").and_then(|(_, v)| v?.to_str());
+                assert_eq!(priority, (!custom.is_empty()).then_some("0"));
+                for (name, value, default) in [("LARP_AUDIO_BUFFER_MS", "200", "150"), ("LARP_AUDIO_MMCSS", "off", "1")] {
+                    let actual = cmd.get_envs().find(|(key, _)| *key == name).and_then(|(_, v)| v?.to_str());
+                    let expected = if custom.is_empty() {
+                        (enabled && std::env::var_os(name).is_none()).then_some(default)
+                    } else {
+                        Some(value)
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn separate_play_can_show_the_intro_videos() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        for skip in [true, false] {
+            saved.launch.skip_intro = skip;
+            let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+            let mut args = cmd.get_args();
+            let intro = args.find(|a| *a == "--intro").and_then(|_| args.next());
+            assert_eq!(intro, (!skip).then_some(std::ffi::OsStr::new("show")));
+        }
+    }
+
+    #[test]
+    fn rain_override_is_distinct_from_the_launch_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        let path = settings::path(&saved.paths.data_dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for enabled in [true, false] {
+            saved.launch.rain_fix = enabled;
+            saved.launch.weather_fix = !enabled;
+            for (text, choice) in [
+                ("", None),
+                ("rain_fix = on", Some(true)),
+                ("rain_fix = off", Some(false)),
+                ("rain_fix = on\nrain_fix = default", None),
+                ("rain_fix = invalid", None),
+            ] {
+                std::fs::write(&path, text).unwrap();
+                let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+                let (_, value) = cmd.get_envs().find(|(k, _)| *k == "LARP_RAIN_FIX").unwrap();
+                assert_eq!(value.and_then(|v| v.to_str()), Some(if enabled { "1" } else { "0" }));
+                let (_, weather) = cmd.get_envs().find(|(k, _)| *k == "LARP_WEATHER_FIX").unwrap();
+                assert_eq!(weather.and_then(|v| v.to_str()), (!enabled).then_some("1"));
+                assert_eq!(launch_defaults(&saved).rain_fix, choice);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn separate_play_keeps_only_supported_thread_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        saved.launch.custom_env = "larp_denormals = keep; LARP_TITLE_PRIORITY_MAX=off; larp_priority_boost=title; larp_cores=title; larp_audio_cores=primary; larp_card_times=1; larp_audio_timing=1; larp_record_pool=30000; LARP_TITLE_OTHER=1".into();
+        let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+        let value = |key: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v?.to_str());
+        assert_eq!(value("LARP_DENORMALS"), Some("keep"));
+        assert_eq!(value("LARP_TITLE_PRIORITY_MAX"), Some("off"));
+        assert_eq!(value("LARP_PRIORITY_BOOST"), Some("title"));
+        assert_eq!(value("LARP_CORES"), Some("title"));
+        assert_eq!(value("LARP_AUDIO_CORES"), Some("primary"));
+        assert_eq!(value("LARP_CARD_TIMES"), Some("1"));
+        assert_eq!(value("LARP_AUDIO_TIMING"), Some("1"));
+        assert_eq!(value("LARP_RECORD_POOL"), Some("30000"));
+        assert_eq!(value("LARP_TITLE_OTHER"), None);
+    }
+
+    #[test]
+    fn native_cache_controls_do_not_require_a_mod_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::default();
+        saved.paths.game_dir = dir.path().join("game");
+        saved.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&saved.paths.game_dir).unwrap();
+        std::fs::create_dir(&saved.paths.data_dir).unwrap();
+        assert!(crate::mods::runner(&saved).is_err());
+        saved.launch.custom_env = "larp_driver_cache_warm = off; LARP_DRIVER_CACHE_TRIM=pressure; LARP_DRIVER_CACHE_OTHER=1".into();
+        let cmd = play_command(Path::new("helper"), &saved, "id", dir.path(), None).unwrap();
+        let value = |key: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v?.to_str());
+        assert_eq!(value("LARP_DRIVER_CACHE_WARM"), Some("off"));
+        assert_eq!(value("LARP_DRIVER_CACHE_TRIM"), Some("pressure"));
+        assert_eq!(value("LARP_DRIVER_CACHE_OTHER"), None);
+    }
+
+    #[test]
     fn native_play_passes_the_saved_dlss_presets_only_on_nvidia() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
@@ -994,10 +1632,33 @@ mod tests {
     }
 
     #[test]
+    fn controller_input_follows_the_active_profile_and_keeps_the_sdl_opt_out() {
+        use crate::config::PlayStationInput::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.paths.game_dir = dir.path().join("game");
+        c.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&c.paths.game_dir).unwrap();
+        std::fs::create_dir(&c.paths.data_dir).unwrap();
+        c.launch.custom_env = format!("LARP_SDL=off; LARP_SDL_PATH={}; LARP_OTHER=ignored", dir.path().display());
+        for (mode, hid, sdl) in [(Auto, None, None), (Native, Some("native"), Some("0")), (Sdl, Some("auto"), Some("1"))] {
+            c.launch.ds_input = mode;
+            let cmd = play_command(Path::new("helper"), &c, "id", dir.path(), None).unwrap();
+            let value = |name: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(name)).and_then(|(_, v)| v);
+            assert_eq!(value("LARP_DUALSENSE"), hid.map(std::ffi::OsStr::new));
+            assert_eq!(value("LARP_DS_SDL"), sdl.map(std::ffi::OsStr::new));
+            assert_eq!(value("LARP_SDL"), Some(std::ffi::OsStr::new("off")));
+            assert_eq!(value("LARP_SDL_PATH"), Some(dir.path().as_os_str()));
+            assert_eq!(value("LARP_OTHER"), None);
+        }
+    }
+
+    #[test]
     fn native_play_only_forwards_the_saved_controller_choice_by_default() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut c = Config::default();
+        c.launch.prepare_mode = "balanced".into();
         c.paths.game_dir = base.join("game");
         c.paths.data_dir = base.join("data");
         c.paths.bindings = base.join("custom.ini");
@@ -1024,6 +1685,15 @@ mod tests {
         std::fs::write(&c.paths.bindings, custom).unwrap();
         assert_eq!(options(), ["--controller-only=xbox"]);
         assert_eq!(std::fs::read_to_string(&c.paths.bindings).unwrap(), custom);
+        for (value, mode) in [("never", "off"), ("pc", "auto"), ("yes", "on"), ("?", "off")] {
+            let saved = format!("Enabled=0\nVehicleAutoCenter=no\nnoise\nvehicle_auto_center={value}");
+            std::fs::write(&c.paths.bindings, &saved).unwrap();
+            assert_eq!(options(), ["--controller-only=auto"]);
+            let cmd = play_command(Path::new("helper"), &c, "id", base, None).unwrap();
+            let center = cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("VODKA_NATIVE_CONTROLLER_CENTER"));
+            assert_eq!(center.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(mode)));
+            assert_eq!(std::fs::read_to_string(&c.paths.bindings).unwrap(), saved);
+        }
         std::fs::write(&c.paths.bindings, "Enabled=0\nEnabled=yes").unwrap();
         assert!(options().is_empty());
         std::fs::write(&c.paths.bindings, "Enabled=false").unwrap();
@@ -1038,6 +1708,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         let mut c = Config::default();
+        c.launch.prepare_mode = "balanced".into();
         c.paths.game_dir = base.join("game");
         c.paths.data_dir = base.join("data");
         std::fs::create_dir(&c.paths.data_dir).unwrap();
@@ -1079,6 +1750,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("runner");
         let mut config = Config::default();
+        config.launch.prepare_mode = "balanced".into();
         config.paths.larp_exe = root.join("vodka-continued.exe");
         config.paths.mods_dir = dir.path().join("extra mods");
         config.paths.game_dir = dir.path().join("game");
@@ -1129,6 +1801,47 @@ mod tests {
     }
 
     #[test]
+    fn separate_gpu_diagnostics_count_only_completed_runs_and_respect_overrides() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut saved = Config::default();
+        saved.paths.game_dir = base.join("game");
+        saved.paths.data_dir = base.join("data");
+        let finished = |code| Ok(ExitStatus::from_raw(code));
+        let light = || {
+            let mut cmd = Command::new("helper");
+            gpu_details::apply(&mut cmd, Kind::Play, &saved.launch, base, None)
+        };
+        assert!(!light());
+        for unrelated in [1, 23, 0xC000_0005, 0x887A_0004, 0x887A_0008] {
+            native_details_after_run(base, &saved.launch, None, false, &finished(unrelated));
+            assert!(!light());
+        }
+        for code in [0x887A_0005, 0x887A_0006, 0x887A_0007] {
+            native_details_after_run(base, &saved.launch, None, true, &finished(code));
+            assert!(!light());
+            native_details_after_run(base, &saved.launch, None, false, &finished(code));
+            assert!(light());
+            native_details_after_run(base, &saved.launch, None, true, &finished(0));
+            native_details_after_run(base, &saved.launch, None, false, &Err(anyhow::anyhow!("wait")));
+            native_details_after_run(base, &saved.launch, None, false, &finished(1));
+            for _ in 0..3 {
+                assert!(light());
+                native_details_after_run(base, &saved.launch, None, false, &finished(0));
+            }
+            assert!(!light());
+        }
+        saved.launch.gpu_crash_diagnostics = true;
+        for value in ["0", "off", "hw", "full"] {
+            saved.launch.custom_env = format!("larp_d3d12_dred={value}");
+            let cmd = play_command(Path::new("helper"), &saved, "id", base, None).unwrap();
+            assert_eq!(gpu_details::requested(&cmd).as_deref(), Some(std::ffi::OsStr::new(value)));
+            assert!(!cmd.get_args().any(|a| a == "--dred"));
+        }
+    }
+
+    #[test]
     fn desktop_play_freezes_only_supported_options() {
         let mut config = Config::default();
         let dir = tempfile::tempdir().unwrap();
@@ -1147,9 +1860,11 @@ mod tests {
                 "play",
                 config.paths.game_dir.to_str().unwrap(),
                 "--desktop-stop",
-                "id"
+                "id",
+                "--warmup-learned"
             ]
         );
+        config.launch.prepare_mode = "balanced".into();
         config.launch.ultrawide = true;
         assert_eq!(&args(&config)[4..], ["--ultrawide"]);
         for size in ["3840x1080", "5120x1440", "3440x1440", "2880x1920", "1600x1200"] {
@@ -1161,8 +1876,9 @@ mod tests {
         config.launch.stream_budget = Some(2048);
         config.launch.dstorage_cache_gb = Some(0);
         config.launch.gpu_crash_diagnostics = true;
+        let args = args(&config);
         assert_eq!(
-            &args(&config)[4..],
+            &args[4..12],
             [
                 "--resolution",
                 "1920x1080",
@@ -1171,11 +1887,14 @@ mod tests {
                 "--stream-budget",
                 "2048",
                 "--dstorage-cache-gb",
-                "0",
-                "--dred",
-                "full"
+                "0"
             ]
         );
+        if std::env::var_os(gpu_details::SWITCH).is_some() {
+            assert!(args[12..].is_empty());
+        } else {
+            assert_eq!(&args[12..], ["--dred", "full"]);
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Show camera and density fallbacks (skuza-oss, ad61e457, 225e47f8).
 // VODKA Continued, 2026-12-28. Report tomk134's raw reflection quality requirement (3417f477).
 // VODKA Continued, 2026-12-28. Report TAAU overrides for Normal's Render scale (ce75e9b6).
 // VODKA Continued, 2026-12-28. Cover the game's sync interval from Normal (ce75e9b6).
@@ -250,9 +251,7 @@ impl Menu {
         }
         v.sampled = Some(now);
         let fps = settings_fps(&mut v.fps_sample, now, crate::render::frames::now());
-        let memory = crate::render::card::hud_memory().map(|[used, target, budget]| Vram {
-            used, target: Some(target), budget, ..Vram::default()
-        });
+        let memory = crate::panels::load::vram();
         let stats = (fps, memory);
         let look = hustler_input::pad_look_playstation();
         let changed = std::mem::replace(&mut v.playstation, look) != look;
@@ -266,6 +265,12 @@ impl Menu {
     }
 
     fn build_with_notices(&mut self, limiter: Option<Limiter>, lamp: Option<&str>, package: Option<&str>) -> SettingsView {
+        self.build_with_gameplay(limiter, lamp, package, crate::engine::gameplay())
+    }
+
+    fn build_with_gameplay(
+        &mut self, limiter: Option<Limiter>, lamp: Option<&str>, package: Option<&str>, gameplay: crate::engine::Gameplay,
+    ) -> SettingsView {
         let page = &self.leaves[self.leaf];
         let snapshot = self.generation.clone().or_else(|| {
             page.items.iter().any(|item| matches!(item.key, GENERATOR | MULTIPLIER))
@@ -366,7 +371,10 @@ impl Menu {
                     if !message.is_empty() { info.notice = Some(message.clone()); }
                     self.visual.neural = Some(message);
                 }
-                if item.key == "shadow_smoothing" && let Some(why) = lamp {
+                if !confirm && !matches!(self.said, Some((_, Notice::Failed(_))))
+                    && let Some(why) = gameplay.notice(item.key) {
+                    info.notice = Some(why.into());
+                } else if item.key == "shadow_smoothing" && let Some(why) = lamp {
                     // The startup choice was a request. The original program is in use.
                     info.notice = Some(why.to_owned());
                 } else if status.is_none() && let Some(value) = item.waiting_for_restart() {
@@ -993,6 +1001,31 @@ mod tests {
             assert!(menu.item().unwrap().about.contains("Sync"));
             menu.act(Do::Right, Instant::now());
             assert_eq!(menu.settle(), Some(Act::Set { key, to: next }));
+        }
+    }
+
+    #[test]
+    fn gameplay_notice_preserves_the_requested_choice_and_only_reports_missing_controls() {
+        use crate::engine::Gameplay;
+        let options = vec![
+            option("first_person", Some(2)), option("first_person_fov", None),
+            option("crowd_density", None), option("traffic_density", None),
+        ];
+        let mut menu = Menu::new(arrange(options, controller::leaf(false).items, None, false));
+        let available = Gameplay { camera: true, lens: true, crowd: true, traffic: true };
+        let fallback = Gameplay { camera: true, lens: false, crowd: false, traffic: true };
+        for key in ["first_person", "first_person_fov", "crowd_density", "traffic_density"] {
+            let page = menu.leaves.iter().position(|p| p.items.iter().any(|item| item.key == key)).unwrap();
+            menu.leaf = page;
+            menu.places[page] = menu.leaves[page].items.iter().position(|item| item.key == key).unwrap();
+            for controls in [available, fallback, Gameplay { camera: false, lens: false, crowd: true, traffic: false }] {
+                let panel = menu.build_with_gameplay(None, None, None, controls);
+                assert_eq!(panel.info.notice.as_deref(), controls.notice(key), "{key}");
+                if key == "first_person" {
+                    let Row::Setting(row) = &panel.rows[panel.selected] else { panic!() };
+                    assert!(matches!(&row.control, Control::Stepper { value, .. } if value == "In vehicles"));
+                }
+            }
         }
     }
 

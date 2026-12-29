@@ -2397,7 +2397,6 @@ export default {
   "Stay on Legacy": "Legacy’de kal",
   "The native renderer draws straight from the game’s own data. In our 4K test it was at least as fast as Legacy, the renderer you use now, but it needs more video memory. With 8 GB or less, Legacy can be the better choice.": "Yerel işleyici doğrudan oyunun kendi verilerinden çizer. 4K testimizde şu an kullandığın Legacy kadar hızlı veya daha hızlıydı, ancak daha fazla ekran kartı belleği ister. 8 GB veya daha az bellekte Legacy daha iyi bir seçim olabilir.",
   "The first start prepares its shaders again, which takes several minutes. You can switch back at any time under Settings → Graphics → Renderer.": "İlk başlatma gölgelendiricileri yeniden hazırlar ve birkaç dakika sürer. İstediğin zaman Ayarlar → Grafikler → Oluşturucu altından geri dönebilirsin.",
-  "The benchmark measures the Legacy renderer, also when you play with Native.": "Performans testi, Yerel ile oynarken bile Legacy işleyiciyi ölçer.",
   "Multiplayer": "Çok oyunculu",
   "Play online with FasterMP, a mod by other authors. Servers are run by players, so join only those you trust.": "Başka yazarların modu FasterMP ile çevrimiçi oyna. Sunucuları oyuncular yönetir; yalnızca güvendiklerine katıl.",
   "FasterMP is available on Windows only.": "FasterMP yalnızca Windows’ta kullanılabilir.",

@@ -2397,7 +2397,6 @@ export default {
   "Stay on Legacy": "Zostań przy Legacy",
   "The native renderer draws straight from the game’s own data. In our 4K test it was at least as fast as Legacy, the renderer you use now, but it needs more video memory. With 8 GB or less, Legacy can be the better choice.": "Natywny renderer rysuje bezpośrednio z danych gry. W naszym teście w 4K był co najmniej tak szybki jak Legacy, którego teraz używasz, ale potrzebuje więcej pamięci wideo. Przy 8 GB lub mniej Legacy może być lepszym wyborem.",
   "The first start prepares its shaders again, which takes several minutes. You can switch back at any time under Settings → Graphics → Renderer.": "Pierwsze uruchomienie ponownie przygotowuje shadery, co trwa kilka minut. W każdej chwili możesz wrócić w Ustawienia → Grafika → Renderer.",
-  "The benchmark measures the Legacy renderer, also when you play with Native.": "Benchmark mierzy renderer Legacy, także gdy grasz z natywnym.",
   "Multiplayer": "Tryb wieloosobowy",
   "Play online with FasterMP, a mod by other authors. Servers are run by players, so join only those you trust.": "Graj online z FasterMP, modem innych autorów. Serwery prowadzą gracze, więc dołączaj tylko do tych, którym ufasz.",
   "FasterMP is available on Windows only.": "FasterMP jest dostępny tylko w systemie Windows.",

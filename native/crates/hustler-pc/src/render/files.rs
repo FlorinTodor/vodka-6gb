@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Also accept Normal's LARP_KEPT_MIPS_MB cache limit.
 // VODKA Continued, 2026-12-26. Account for file textures released before placement.
 //! The textures of the game's files, from their bytes to the slots that show them (`docs/PC_RENDER.md`, "The files' textures").
 //!
@@ -45,9 +46,18 @@ const UNTOLD: u64 = 1 << 30;
 /// Of textures nobody shows, no more than this is kept, however much room there is (`LARP_KEPT_TEXTURES_MB`). In a flight through the city the
 /// game was as fast with 128 MiB of them as with 2.4 GiB.
 const MOST_KEPT: u64 = 128;
+
+// Keep the original Native override and its saturating conversion. The launcher's
+// MiB limit follows Normal's checked conversion. Zero disables retention.
+pub(super) fn kept_cap(env: impl Fn(&str) -> Option<String>) -> Option<u64> {
+    let mib = |key| env(key)?.trim().parse::<u64>().ok();
+    mib("LARP_KEPT_TEXTURES_MB").map(|mb| mb.saturating_mul(1 << 20))
+        .or_else(|| mib("LARP_KEPT_MIPS_MB")?.checked_mul(1 << 20))
+}
+
 fn most_kept() -> u64 {
     static MOST: OnceLock<u64> = OnceLock::new();
-    *MOST.get_or_init(|| std::env::var("LARP_KEPT_TEXTURES_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(MOST_KEPT).saturating_mul(1 << 20))
+    *MOST.get_or_init(|| kept_cap(|key| std::env::var(key).ok()).unwrap_or(MOST_KEPT << 20))
 }
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
 const STAGED: usize = 256 << 20;
@@ -693,6 +703,16 @@ fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
 }
 
 impl Files {
+    // VODKA Continued, 2026-12-28. Counters only. Do not contend with
+    // texture creation, eviction or the file worker for a panel refresh.
+    pub(super) fn local_bytes(&self) -> u64 {
+        self.card.counts.alive_bytes.load(Relaxed)
+    }
+
+    pub(super) fn uploaded_bytes(&self) -> u64 {
+        self.card.counts.payload.load(Relaxed)
+    }
+
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
         Ok(Arc::new(Files {
             card: Card::new(device)?,

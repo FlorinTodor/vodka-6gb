@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Validate the full Native set for updates and isolated repairs.
 //! Validate the whole package before moving any installed files. Keep backups
 //! until the new launcher starts successfully, including a separate running exe.
 use super::*;
@@ -14,7 +15,22 @@ impl Package {
     }
 }
 
+enum Contents<'a> {
+    Release(Option<&'a str>),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Native,
+}
+
 pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Package> {
+    read_package(archive_file, Contents::Release(rollback))
+}
+
+#[cfg(windows)]
+pub(super) fn unpack_native(archive_file: File) -> Result<Package> {
+    read_package(archive_file, Contents::Native)
+}
+
+fn read_package(archive_file: File, contents: Contents<'_>) -> Result<Package> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut launcher_bytes: Option<Vec<u8>> = None;
@@ -31,6 +47,9 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         let Some(rel) = allowed_release_entry(&name) else {
             continue;
         };
+        if matches!(contents, Contents::Native) && !rel.starts_with("native") {
+            continue;
+        }
         ensure!(
             paths.insert(rel.to_string_lossy().to_ascii_lowercase()),
             "Duplicate release entry {}",
@@ -53,6 +72,9 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
             rel.display()
         );
         remaining -= bytes.len() as u64;
+        if rel.starts_with("native") {
+            ensure!(!bytes.is_empty(), "Empty Native file: {}", rel.display());
+        }
         if rel == Path::new("vodka-continued.exe")
             || rel == Path::new("larp.exe")
             || rel == Path::new("vodka-continued-launcher.exe")
@@ -73,6 +95,23 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         }
     }
 
+    // Releases before Native have no renderer to replace. Never mix two versions.
+    if matches!(contents, Contents::Native) || entries.iter().any(|(p, _)| p.starts_with("native")) {
+        for name in NATIVE_FILES {
+            let path = Path::new("native").join(name);
+            ensure!(
+                entries.iter().any(|(p, _)| p == &path),
+                "The release has no native/{name}"
+            );
+        }
+    }
+    let Contents::Release(rollback) = contents else {
+        return Ok(Package {
+            entries,
+            launcher: None,
+            vodka: false,
+        });
+    };
     ensure!(
         installed_vodka_exe
             || entries

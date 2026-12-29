@@ -1046,9 +1046,10 @@ pub(crate) fn check_shared(path: &Path, expected: &Source) -> Result<()> {
 }
 
 // VODKA Continued, 2026-12-27. Port the desktop controller-only switch (main 91e3fde5).
-/// Copy only the controller-only choice and icon style. An unrelated broken
+// VODKA Continued, 2026-12-29. Include hombx's controller camera choice (f6206398).
+/// Copy controller-only mode, icons and auto-center. An unrelated broken
 /// binding must not turn the keyboard back on. Never create or repair the file.
-pub(crate) fn controller_prompts(path: &Path) -> Result<Option<&'static str>> {
+pub(crate) fn controller_choices(path: &Path) -> Result<Option<(&'static str, &'static str)>> {
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -1060,18 +1061,22 @@ pub(crate) fn controller_prompts(path: &Path) -> Result<Option<&'static str>> {
     if scan_enabled(&text) != Some(false) {
         return Ok(None);
     }
-    let prompts = text.trim_start_matches('\u{FEFF}').lines().rev().find_map(|line| {
-        let (key, value) = line.split('#').next()?.split_once('=')?;
+    let mut prompts = "auto";
+    let mut center = "auto";
+    for line in text.trim_start_matches('\u{FEFF}').lines() {
+        let line = line.split('#').next().unwrap_or("");
+        let Some((key, value)) = line.split_once('=') else { continue };
         if key.trim().eq_ignore_ascii_case("Prompts") {
-            normalize_prompts(value)
-        } else {
-            None
+            if let Some(style) = normalize_prompts(value) {
+                prompts = if style == "keys" { "auto" } else { style };
+            }
+        } else if key.trim().eq_ignore_ascii_case("VehicleAutoCenter")
+            || key.trim().eq_ignore_ascii_case("vehicle_auto_center")
+        {
+            center = normalize_auto_center(value).unwrap_or(center);
         }
-    });
-    Ok(Some(match prompts {
-        Some(style @ ("xbox" | "playstation")) => style,
-        _ => "auto",
-    }))
+    }
+    Ok(Some((prompts, center)))
 }
 
 /// Lenient read of the `Enabled` switch (last valid line wins, like `parse`),

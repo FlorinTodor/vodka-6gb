@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-29. Adapt skuzadev's cinematic bars option (a5c12d3a), found by DriveLab.
 // VODKA Continued, 2026-12-28. Adapt ClemEsBot1's smooth lamp shadows (83340ca1, e4df26cc) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Adapt Sinkleberg's Native mod support from #446 (2b9d225b).
@@ -17,6 +18,7 @@
 //! The order counts. What aims the engine's instructions elsewhere comes before what copies some of them; the settings before whom they concern;
 //! the card before the renderer; and last the system, which fills in what the program asks others for.
 pub(crate) mod desktop;
+mod letterbox;
 
 use std::path::PathBuf;
 
@@ -131,6 +133,19 @@ fn texture_cache(gigabytes: u64, make: impl FnOnce() -> Result<PathBuf, String>)
     }
 }
 
+#[path = "../../../../crates/larp-game/src/manifest.rs"]
+mod manifest;
+#[path = "../../../../crates/larp-hle/src/runtime/manifest.rs"]
+mod xml;
+
+fn manifest_store_id(folder: &std::path::Path) -> String {
+    manifest::find_title_manifest(folder)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| xml::elements(&text).into_iter().find(|(path, _)| path == "Game/StoreId"))
+        .map(|(_, id)| id)
+        .unwrap_or_default()
+}
+
 /// The game as the system is told of it.
 fn game(at: &Folders) -> Result<Game, String> {
     // The engine has its settings for two consoles, and asks which of them it is on: the larger one's are the usual, `LARP_CONSOLE=series-s` asks for
@@ -142,6 +157,7 @@ fn game(at: &Folders) -> Result<Game, String> {
     let gigabytes = variable("LARP_DSTORAGE_CACHE_GB").and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(20);
     Ok(Game {
         id: title::ID,
+        store_id: manifest_store_id(&at.game),
         folder: at.game.clone(),
         temporary: at.kept("temp")?,
         unpacked: texture_cache(gigabytes, || at.made("dstorage")),
@@ -205,21 +221,31 @@ fn set_up() -> Result<Option<usize>, String> {
     if desktop::stopped() {
         return Ok(None);
     }
-    // A Stop in the interactive collector must also cancel its waiting parent.
-    if !render::only_collects() && (render::before_all(&places)? == render::Then::Ends || desktop::stopped()) {
-        tracing::info!("the player closed the game before it was prepared");
-        return Ok(None);
-    }
     if !render::only_collects() {
+        // A Stop in the interactive collector must also cancel its waiting parent.
+        let result = render::before_all(&places)?;
+        if result == render::Then::Ends || desktop::stopped() {
+            if result == render::Then::Ends {
+                desktop::cancel_preparation();
+            }
+            tracing::info!("the player closed the game before it was prepared");
+            return Ok(None);
+        }
+        if let render::Then::DeviceLost(code) = result {
+            tracing::error!("pipeline collection ended with a graphics failure ({code:#x})");
+            system::gone(code);
+        }
         render::check_drawn(&places, None)?;
         render::before_the_card(&places);
     }
     // The interactive collector also draws the game before its first restart.
+    crate::windowplace::remember_in(at.data.join("game-window.json"));
     // SAFETY: Windows mapped our verified program. No engine hooks or title threads yet.
     let ultrawide = unsafe { crate::ultrawide::start_ultrawide(&at.game, &own.info) };
     // Collection can restart the process. Leave third-party startup for play.
     if !render::only_collects() {
         mods::load_mods();
+        hustler_input::ask_devices_early();
     }
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     if let Some(started) = ultrawide {
@@ -233,10 +259,15 @@ fn set_up() -> Result<Option<usize>, String> {
     let host = hustler_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, toggle_menu: panels::toggle };
     // SAFETY: the program of this build, by the hash of the file it was made from; nothing of it has run, and this is its first thread.
     unsafe {
+        letterbox::install(&is, base, image.info().size_of_image as usize)?;
         engine::threads::recording_threads(base);
         render::card()?;
         scale::install(base)?;
-        hustler_sound::install(base, hustler_sound::Host::from_env())?;
+        let sound = hustler_sound::Host {
+            decoder_thread: Some(system::decoder_thread),
+            ..hustler_sound::Host::from_env()
+        };
+        hustler_sound::install(base, sound)?;
         engine::install(base)?;
         settings::install(base)?;
         render::install(base, &places)?;
@@ -245,7 +276,7 @@ fn set_up() -> Result<Option<usize>, String> {
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
         render::framewarp::install();
-        hustler_input::install(base, host)?;
+        hustler_input::install(title::BUILD, base, host)?;
     }
     let libraries = system::libraries();
     let programs: Vec<_> = std::iter::once((title::PROGRAM, &image)).chain(libraries.iter().map(|(name, library)| (&**name, library))).collect();
@@ -294,6 +325,25 @@ fn crashes(at: &Folders, base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_store_id_uses_the_game_element_and_prefers_config() {
+        let folder = std::env::temp_dir().join(format!("package-id-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(manifest_store_id(&folder), "");
+        let fallback = folder.join("MicrosoftGame.Config.txt");
+        std::fs::write(&fallback, "<Game><StoreId>fallback</StoreId></Game>").unwrap();
+        assert_eq!(manifest_store_id(&folder), "fallback");
+        let config = folder.join("MicrosoftGame.Config");
+        let xml = "<Game><Item><StoreId>not this</StoreId></Item><!--<StoreId>skip</StoreId>--><StoreId> X&amp;Y </StoreId></Game>";
+        std::fs::write(&config, xml).unwrap();
+        assert_eq!(manifest_store_id(&folder), "X&Y");
+        std::fs::write(&config, "<Game/>").unwrap();
+        assert_eq!(manifest_store_id(&folder), "");
+        let _ = std::fs::remove_file(config);
+        let _ = std::fs::remove_file(fallback);
+        let _ = std::fs::remove_dir(folder);
+    }
 
     #[test]
     fn texture_cache_is_optional_and_uses_binary_units() {

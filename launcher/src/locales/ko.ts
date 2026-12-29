@@ -2597,7 +2597,6 @@ export default {
   "Stay on Legacy": "Legacy 유지",
   "The native renderer draws straight from the game’s own data. In our 4K test it was at least as fast as Legacy, the renderer you use now, but it needs more video memory. With 8 GB or less, Legacy can be the better choice.": "네이티브 렌더러는 게임 자체 데이터에서 바로 그립니다. 4K 테스트에서 지금 사용 중인 Legacy만큼 빠르거나 더 빨랐지만 비디오 메모리가 더 필요합니다. 8GB 이하에서는 Legacy가 더 나을 수 있습니다.",
   "The first start prepares its shaders again, which takes several minutes. You can switch back at any time under Settings → Graphics → Renderer.": "첫 실행 때 셰이더를 다시 준비하며 몇 분이 걸립니다. 설정 → 그래픽 → 렌더러에서 언제든지 되돌릴 수 있습니다.",
-  "The benchmark measures the Legacy renderer, also when you play with Native.": "벤치마크는 네이티브로 플레이할 때도 Legacy 렌더러를 측정합니다.",
   "Multiplayer": "멀티플레이",
   "Play online with FasterMP, a mod by other authors. Servers are run by players, so join only those you trust.": "다른 제작자의 모드 FasterMP로 온라인 플레이를 하세요. 서버는 플레이어가 운영하므로 믿을 수 있는 곳에만 참가하세요.",
   "FasterMP is available on Windows only.": "FasterMP는 Windows에서만 사용할 수 있습니다.",

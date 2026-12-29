@@ -2568,7 +2568,6 @@ export default {
   "Stay on Legacy": "Giữ Legacy",
   "The native renderer draws straight from the game’s own data. In our 4K test it was at least as fast as Legacy, the renderer you use now, but it needs more video memory. With 8 GB or less, Legacy can be the better choice.": "Trình kết xuất gốc vẽ trực tiếp từ dữ liệu của game. Trong thử nghiệm 4K của chúng tôi, nó nhanh ít nhất bằng Legacy mà bạn đang dùng, nhưng cần nhiều bộ nhớ đồ họa hơn. Với 8 GB trở xuống, Legacy có thể là lựa chọn tốt hơn.",
   "The first start prepares its shaders again, which takes several minutes. You can switch back at any time under Settings → Graphics → Renderer.": "Lần khởi động đầu tiên chuẩn bị lại shader và mất vài phút. Bạn có thể đổi lại bất cứ lúc nào trong Cài đặt → Đồ họa → Trình kết xuất.",
-  "The benchmark measures the Legacy renderer, also when you play with Native.": "Bài đo hiệu năng đo trình kết xuất Legacy, kể cả khi bạn chơi bằng trình gốc.",
   "Multiplayer": "Nhiều người chơi",
   "Play online with FasterMP, a mod by other authors. Servers are run by players, so join only those you trust.": "Chơi trực tuyến với FasterMP, mod của tác giả khác. Máy chủ do người chơi vận hành, vì vậy chỉ tham gia những nơi bạn tin tưởng.",
   "FasterMP is available on Windows only.": "FasterMP chỉ có trên Windows.",

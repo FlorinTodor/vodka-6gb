@@ -86,6 +86,7 @@ pub(crate) trait Shots: Send {
 }
 
 /// What the window showed.
+#[derive(Clone)]
 pub(crate) struct Shot {
     pub(crate) size: [u32; 2],
     pub(crate) format: DXGI_FORMAT,
@@ -353,7 +354,7 @@ impl State {
                 if framewarp::wants_inputs() {
                     flight.copies = inputs.as_ref().map(|i| i.copies.clone());
                     warped = flight.warp.get_or_insert_with(Default::default).record(
-                        &self.device, &list, texture,
+                        &self.device, &self.queue, &list, texture,
                         if enhanced.is_some() { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_COMMON },
                         format_in, size, over.is_some(), inputs.as_ref(),
                         // A rejected Off request leaves the previous DLSS-G options active.
@@ -381,9 +382,12 @@ impl State {
                     flight.fsr = self.fsr.context.clone();
                 }
             }
+            let scene_shot = generated.is_none() && self.shots.wants(frame);
+            let photo = if generated.is_none() { pictures::claim_photo() } else { None };
+            let [before_panels, after_panels] = readback_passes(photo.is_some(), scene_shot, !panes.is_empty());
             // SAFETY: the submitter holds both engine planes through the two submissions.
             // Each flight retains its resources, sheets and private descriptor slots.
-            let read = unsafe {
+            let reads = unsafe {
                 if let Some(t) = &generated {
                     framegen::turn(&list, t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 }
@@ -402,21 +406,33 @@ impl State {
                 if let Some(t) = &generated {
                     framegen::turn(&list, t, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 }
+                let before = if before_panels {
+                    barrier(&list, buffer, Use::Target, Use::CopiedFrom);
+                    let read = read_back(&self.device, &list, buffer).ok();
+                    barrier(&list, buffer, Use::CopiedFrom, Use::Target);
+                    read
+                } else {
+                    None
+                };
                 for pane in &panes {
                     let sheet = Sheet::of(&mut self.sheets, &self.device, pane, self.air.fence.GetCompletedValue());
                     let laid = sheet.and_then(|at| self.pass.lay(&self.device, &list, format, pane, at, chain.white));
                     if let Err(why) = laid { note(&mut self.whys, format!("a panel: {why}")); }
                 }
                 let mut now = Use::Target;
-                let read = if generated.is_none() && self.shots.wants(frame) {
+                let after = if after_panels {
                     barrier(&list, buffer, now, Use::CopiedFrom);
                     now = Use::CopiedFrom;
-                    Some(read_back(&self.device, &list, buffer)?)
+                    match read_back(&self.device, &list, buffer) {
+                        Ok(read) => Some(read),
+                        Err(why) if scene_shot => return Err(why),
+                        Err(_) => None,
+                    }
                 } else {
                     None
                 };
                 barrier(&list, buffer, now, Use::Shown);
-                read
+                [before, after]
             };
             if let Some(amd) = &mut chain.amd {
                 let given = match (&inputs, &bare) {
@@ -425,6 +441,10 @@ impl State {
                 };
                 amd.record(&self.device, &list, given, size, format, chain.white > 0.0);
             }
+            let reading = reads.iter().any(Option::is_some);
+            // A failed Signal or wait can leave submitted copies in progress.
+            // Their destinations stay with this list until fence completion.
+            flight.readbacks = reads;
             if let Some(intel) = &mut chain.intel {
                 let tags = match (generator, &inputs, &bare) {
                     (Some(Generator::Xess(n)), Some(i), Some((t, _))) => Some((i, t, n)),
@@ -459,16 +479,36 @@ impl State {
                 shown = 2;
                 continue;
             }
-            if let Some((bytes, footprint)) = read {
+            if reading {
                 self.air.settle(&self.queue)?;
-                let shot = Shot { size, format, pitch: footprint.RowPitch as usize, rows: mapped(&bytes)?, white: chain.white };
-                self.shots.take(frame, shot);
+                let [before, after] = std::mem::take(&mut self.air.all[n].readbacks);
+                let shot = |(bytes, footprint): Readback| {
+                    mapped(&bytes).map(|rows| Shot { size, format, pitch: footprint.RowPitch as usize, rows, white: chain.white })
+                };
+                let mut composed = after.map(shot);
+                if let Some(send) = photo {
+                    let result = if before_panels {
+                        before.map(shot)
+                    } else if scene_shot {
+                        composed.clone()
+                    } else {
+                        composed.take()
+                    };
+                    if let Some(Ok(picture)) = result {
+                        let _ = send.send(picture);
+                    }
+                }
+                if let Some(picture) = composed {
+                    self.shots.take(frame, picture?);
+                }
             }
             if let Some(deadline) = due {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             }
             break n;
         };
+        // A later F10 edit cannot revoke this frame's loan to the proxy.
+        let tagged_field = warped.field.is_some();
         if dlss != 0 {
             sample = framegen::present(number, dlss, inputs, bare.map(|(t, _)| t), warped.field, size, BUFFERS);
         }
@@ -485,7 +525,7 @@ impl State {
         }
         // A tagged field can be consumed by the proxy during Present, after
         // the drawing list's signal. Retire that flight behind both uses.
-        let retired = if self.air.all[n].warp.is_some() && framegen::on() {
+        let retired = if tagged_field {
             self.air.n += 1;
             self.air.all[n].until = self.air.n;
             // SAFETY: the same queue, monotonically increasing Air fence.
@@ -519,7 +559,7 @@ impl State {
         // A failed FSR dispatch or missing inputs break the sample window.
         // A primed context is accepted even when it only showed the base frame.
         let accepted = fsr && chain.amd.as_ref().map_or_else(|| self.fsr.accepted(), |amd| amd.enabled);
-        let (each, source) = displayed(counts, generator, accepted, intel.is_some(), shown);
+        let (each, source) = displayed(counts, generator, accepted, intel.map(|g| g.accepted), shown);
         framegen::observed(framegen::Output::completed(source, dlss, accepted, intel, each));
         frames::shown(each, source);
         Ok(())
@@ -528,13 +568,13 @@ impl State {
 
 /// A failed Off leaves DLSS in control of this present, even if the
 /// requested generator has already changed. Never estimate the frame count.
-fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, intel: bool, shown: u32) -> (u32, Option<Generator>) {
+fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, intel: Option<u32>, shown: u32) -> (u32, Option<Generator>) {
     if let Some((applied, count)) = dlss && applied != 0 {
         return (count.max(1), Some(Generator::Dlss(applied)));
     }
     let source = match wanted {
         Some(Generator::Fsr) if fsr => wanted,
-        Some(Generator::Xess(_)) if intel => wanted,
+        Some(Generator::Xess(_)) => intel.filter(|&rate| rate > 1).map(|rate| Generator::Xess(rate - 1)),
         _ => None,
     };
     // The real picture counts for frame pacing. Preserve a missing driver
@@ -545,14 +585,17 @@ fn displayed(dlss: Option<(u32, u32)>, wanted: Option<Generator>, fsr: bool, int
 #[test]
 fn the_generator_that_actually_presented_wins_when_off_is_refused() {
     use Generator::*;
-    assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, false, 1), (4, Some(Dlss(3))));
-    assert_eq!(displayed(Some((3, 0)), None, false, false, 1), (1, Some(Dlss(3))));
-    assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, false, 2), (2, Some(Fsr)));
-    assert_eq!(displayed(None, Some(Fsr), false, false, 1), (1, None));
-    assert_eq!(displayed(None, Some(Fsr), true, false, 1), (1, Some(Fsr)));
-    assert_eq!(displayed(None, Some(Xess(3)), false, true, 0), (1, Some(Xess(3))));
-    assert_eq!(displayed(None, Some(Xess(3)), false, true, 3), (3, Some(Xess(3))));
-    assert_eq!(displayed(Some((0, 0)), None, false, false, 1), (1, None));
+    assert_eq!(displayed(Some((3, 4)), Some(Fsr), false, None, 1), (4, Some(Dlss(3))));
+    assert_eq!(displayed(Some((3, 0)), None, false, None, 1), (1, Some(Dlss(3))));
+    assert_eq!(displayed(Some((0, 0)), Some(Fsr), true, None, 2), (2, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Fsr), false, None, 1), (1, None));
+    assert_eq!(displayed(None, Some(Fsr), true, None, 1), (1, Some(Fsr)));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(4), 0), (1, Some(Xess(3))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(4), 3), (3, Some(Xess(3))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(2), 1), (1, Some(Xess(1))));
+    assert_eq!(displayed(None, Some(Xess(3)), false, Some(0), 1), (1, None));
+    assert_eq!(displayed(None, Some(Xess(3)), false, None, 1), (1, None));
+    assert_eq!(displayed(Some((0, 0)), None, false, None, 1), (1, None));
 }
 
 impl Drop for State {
@@ -614,6 +657,24 @@ unsafe fn barrier(list: &ID3D12GraphicsCommandList7, buffer: &ID3D12Resource, fr
     // SAFETY: the caller's.
     unsafe { list.Barrier(&group) };
 }
+
+// Title photos exclude Native panels. Scene captures include them. Without
+// panels a single readback serves both callers.
+fn readback_passes(photo: bool, scene: bool, panels: bool) -> [bool; 2] {
+    [photo && panels, scene || (photo && !panels)]
+}
+
+#[test]
+fn photo_and_scene_share_only_when_no_panels_intervene() {
+    for panels in [false, true] {
+        assert_eq!(readback_passes(false, false, panels), [false, false]);
+        assert_eq!(readback_passes(false, true, panels), [false, true]);
+        assert_eq!(readback_passes(true, false, panels), [panels, !panels]);
+        assert_eq!(readback_passes(true, true, panels), [panels, true]);
+    }
+}
+
+type Readback = (ID3D12Resource, D3D12_SUBRESOURCE_FOOTPRINT);
 
 /// Records a copy of `buffer`, which is to be copied from, into memory of the processor's.
 ///
@@ -756,6 +817,7 @@ struct Flight {
     open: bool,
     until: u64,
     pictures: Vec<Arc<Tex>>,
+    readbacks: [Option<Readback>; 2],
     inputs: Option<(Arc<framegen::Copies>, ID3D12Resource)>,
     fsr: Option<fsrfg::Held>,
     nr: Option<nr::Held>,
@@ -770,6 +832,23 @@ struct Air {
     all: Vec<Flight>,
 }
 
+// A successful wait can also mean that the device was removed. Never
+// recycle a slot or read its timestamps without a completed fence value.
+fn wait_for_present(n: u64, mut completed: impl FnMut() -> u64, wait: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let mut done = completed();
+    if done < n {
+        wait()?;
+        done = completed();
+    }
+    if done == u64::MAX {
+        return Err("device lost at present".into());
+    }
+    if done < n {
+        return Err("presentation fence did not complete".into());
+    }
+    Ok(())
+}
+
 impl Air {
     fn new(device: &ID3D12Device) -> Result<Air, String> {
         // SAFETY: a plain creation.
@@ -781,13 +860,13 @@ impl Air {
     fn wait(&self, n: u64) -> Result<(), String> {
         // SAFETY: a fence of ours. (Without an event the call itself waits.)
         unsafe {
-            if self.fence.GetCompletedValue() < n {
+            wait_for_present(n, || self.fence.GetCompletedValue(), || {
                 let since = Instant::now();
                 self.fence.SetEventOnCompletion(n, Default::default()).map_err(err("a present"))?;
                 reflex::nvapi::waited(since.elapsed().as_micros() as u64);
-            }
+                Ok(())
+            })
         }
-        Ok(())
     }
 
     /// Until the card is through with all, the last present as well: it comes after its list, and has the window's buffer until it is done.
@@ -823,7 +902,8 @@ impl Air {
                     list.Close().map_err(err("the present's list"))?;
                     (allocator, list.cast::<ID3D12GraphicsCommandList7>().map_err(err("a list that knows barriers"))?)
                 };
-                self.all.push(Flight { warp: None, copies: None, nr: None, allocator, list, open: false, until: 0, pictures: Vec::new(), inputs: None, fsr: None });
+                self.all.push(Flight { warp: None, copies: None, nr: None, allocator, list, open: false, until: 0, pictures: Vec::new(),
+                    readbacks: [None, None], inputs: None, fsr: None });
                 self.all.len() - 1
             }
         };
@@ -831,6 +911,7 @@ impl Air {
         let f = &mut self.all[i];
         f.copies = None;
         f.pictures.clear();
+        f.readbacks = [None, None];
         f.inputs = None;
         f.fsr = None;
         f.nr = None;
@@ -841,6 +922,10 @@ impl Air {
                 let _ = f.list.Close();
                 // Feature creation on an abandoned list was never executed.
                 f.warp = None;
+            } else if let Some(warp) = &mut f.warp {
+                // VODKA Continued, 2026-12-28. Only this slot's completed
+                // presentation may supply the GPU time for F9.
+                warp.completed();
             }
             f.allocator.Reset().map_err(err("the present's list again"))?;
             f.list.Reset(&f.allocator, None).map_err(err("the present's list again"))?;

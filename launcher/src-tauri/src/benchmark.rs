@@ -619,6 +619,9 @@ fn variant_config(
         config.launch.vsync = false;
         changes.insert("frame_pacing".into(), "off".into());
         changes.insert("frame_rate".into(), "unlimited".into());
+        if config.launch.renderer == "native" {
+            changes.insert("live_vsync".into(), "off".into());
+        }
     }
     if let Some(variant) = variant {
         if variant.resolution != "current" {
@@ -673,6 +676,27 @@ fn env_value<'a>(command: &'a Command, name: &str) -> Option<&'a str> {
         .and_then(OsStr::to_str)
 }
 
+// Native keeps this live option outside the launcher's settings catalog.
+// Match its last valid choice, including numeric intervals and a reset.
+fn native_interval(ini: &str) -> &'static str {
+    let choices = ["off", "on", "half", "third", "quarter"];
+    settings::entries(ini)
+        .filter(|(key, _)| *key == "live_vsync")
+        .filter_map(|(_, value)| {
+            if value.eq_ignore_ascii_case(DEFAULT) {
+                return Some("off");
+            }
+            let number = value.parse::<f64>().ok();
+            choices.iter().enumerate().find_map(|(i, &name)| {
+                (value.eq_ignore_ascii_case(name)
+                    || number.is_some_and(|n| (n - i as f64).abs() < 1e-4))
+                .then_some(name)
+            })
+        })
+        .last()
+        .unwrap_or("off")
+}
+
 /// Copy Play's environment onto the runner, apply the run's settings through
 /// their launch variables and return what the run measures.
 fn settings_for_run(
@@ -692,10 +716,18 @@ fn settings_for_run(
     // Play can request XeSS generation separately from the common multiplier.
     runner.env("LARP_XESS_FG", "0");
     let mut snapshot = Values::from([("profile".into(), config.launch.console.clone())]);
-    snapshot.insert(
-        "vsync".into(),
-        if config.launch.vsync { "on" } else { "off" }.into(),
-    );
+    snapshot.insert("renderer".into(), config.launch.renderer.clone());
+    let vsync = if overrides.contains_key("live_vsync") {
+        runner.env("LARP_VSYNC", "0");
+        "off"
+    } else if config.launch.vsync {
+        "on"
+    } else if config.launch.renderer == "native" {
+        values.get("live_vsync").map_or("off", String::as_str)
+    } else {
+        "off"
+    };
+    snapshot.insert("vsync".into(), vsync.into());
     for &key in SNAPSHOT {
         let name = env_name(key);
         let mut effective = name
@@ -869,6 +901,31 @@ fn execute_run(
     Ok(())
 }
 
+/// Normal is the program under test. Hosted Native selects and locks its
+/// prepared executable before handing that program to the same VIrage runner.
+#[cfg(windows)]
+fn benchmark_runner(
+    play: &Command,
+    native: bool,
+    package: &Path,
+    track: &Path,
+    settings: &Path,
+    dir: &Path,
+) -> Result<Command> {
+    if native {
+        ensure!(
+            env_value(play, "LARP_NO_MODS").is_none_or(|v| v.trim() != "1"),
+            "VIrage needs its benchmark mod. Native mods are disabled."
+        );
+        let mut runner = Command::new(play.get_program());
+        runner.args(play.get_args())
+            .arg("--virage").arg(package).arg(track).arg(settings).arg(dir);
+        Ok(runner)
+    } else {
+        Ok(Command::new(package.join("virage.exe")))
+    }
+}
+
 #[cfg(windows)]
 pub fn run(
     base: &Path,
@@ -930,8 +987,12 @@ pub fn run(
         let isolated = scratch.path().join(variant.to_string());
         let ini = settings::path(&isolated);
         settings::atomic_write(&ini, title_settings.as_bytes())?;
-        let values = settings::load(&isolated)?;
+        let mut values = settings::load(&isolated)?;
+        if config.launch.renderer == "native" {
+            values.insert("live_vsync".into(), native_interval(&title_settings).into());
+        }
         let play = crate::process::benchmark_command(config.clone())?;
+        let native = config.launch.renderer == "native";
         // A fixed folder: LARP_MODS_DIR is part of the pipeline warm manifest's
         // identity, so a new path for every run would make the core rebuild
         // every pipeline at startup instead of reusing the previous run's list.
@@ -941,38 +1002,51 @@ pub fn run(
             if cancel.is_cancelled() {
                 break;
             }
-            fs::create_dir_all(&mods)?;
-            clear_leftover_mod(&mods)?;
+            if !native {
+                fs::create_dir_all(&mods)?;
+                clear_leftover_mod(&mods)?;
+            }
             let dir = tempfile::Builder::new()
                 .prefix("run-")
                 .tempdir_in(&history)?
                 .keep();
-            let mut runner = Command::new(package.join("virage.exe"));
+            let settings = ini.parent().context("Missing settings directory")?;
+            let mut runner = benchmark_runner(&play, native, &package, &track, settings, &dir)?;
             let snapshot = settings_for_run(&mut runner, &play, &config, &values, &overrides);
-            isolate_mods(&mut runner, &mods);
             runner
                 .current_dir(&package)
                 .stdin(Stdio::null())
                 .stdout(File::create(dir.join("runner.log"))?)
                 .stderr(File::create(dir.join("runner-errors.log"))?)
                 .env_remove("BENCHMARK_BOOT_FALLBACK")
-                .env_remove("VIRAGE_SCOUT")
-                .arg("--track")
-                .arg(&track)
-                .arg("--executable")
-                .arg(&core)
-                .arg("--game")
-                .arg(&game)
-                .arg("--title-settings")
-                .arg(ini.parent().context("Missing settings directory")?)
-                .arg("--runs")
-                .arg(&dir)
-                .arg("--cache")
-                .arg(&config.paths.cache_dir)
-                .arg("--mods-dir")
-                .arg(&mods)
-                .args(["--env-prefix", "LARP_", "--startup-timeout", "900"])
-                .args(port_args(&play));
+                .env_remove("VIRAGE_SCOUT");
+            if native {
+                runner
+                    .env_remove("LARP_MNK_BINDINGS")
+                    .env_remove("VODKA_NATIVE_VISE")
+                    .env_remove("LARP_MODS_DIR")
+                    .env_remove("LARP_MODS_DIR_ONLY")
+                    .env("LARP_DATA_DIR", &isolated);
+            } else {
+                isolate_mods(&mut runner, &mods);
+                runner
+                    .arg("--track")
+                    .arg(&track)
+                    .arg("--executable")
+                    .arg(&core)
+                    .arg("--game")
+                    .arg(&game)
+                    .arg("--title-settings")
+                    .arg(settings)
+                    .arg("--runs")
+                    .arg(&dir)
+                    .arg("--cache")
+                    .arg(&config.paths.cache_dir)
+                    .arg("--mods-dir")
+                    .arg(&mods)
+                    .args(["--env-prefix", "LARP_", "--startup-timeout", "900"])
+                    .args(port_args(&play));
+            }
             let mut meta = Metadata {
                 batch: batch.clone(),
                 variant,
@@ -1064,6 +1138,11 @@ mod tests {
         fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
         let seen = vram(run.path()).unwrap();
         assert_eq!((seen.peak_mb, seen.median_mb, seen.budget_mb), (5930, 5363, 7168));
+        assert!(!settings::load_vram_observed(&data).unwrap().native);
+        record["native"] = true.into();
+        fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(settings::load_vram_observed(&data).unwrap().native);
+        assert_eq!(vram(run.path()).unwrap().peak_mb, 5930);
         fs::write(&file, b"{}").unwrap();
         assert!(vram(run.path()).is_none());
     }
@@ -1500,6 +1579,65 @@ mod tests {
         assert!(saved.message.is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_benchmark_delegates_the_track_and_records_the_selected_renderer() {
+        let paths = ["package", "track", "settings", "series"].map(Path::new);
+        let build = |play: &Command, native| {
+            benchmark_runner(play, native, paths[0], paths[1], paths[2], paths[3])
+        };
+        let mut play = Command::new("vodka-native.exe");
+        play.args(["play", "game", "--hosted", "--card-budget", "2048"])
+            .env("LARP_CONSOLE", "series-s")
+            .env("LARP_XESS_FG", "3");
+        let mut runner = build(&play, true).unwrap();
+        assert_eq!(runner.get_program(), play.get_program());
+        assert_eq!(runner.get_args().collect::<Vec<_>>(), [
+            "play", "game", "--hosted", "--card-budget", "2048", "--virage",
+            "package", "track", "settings", "series",
+        ].map(OsStr::new));
+        let mut config = Config::default();
+        config.launch.renderer = "native".into();
+        let (config, changes) = variant_config(&config, None, false).unwrap();
+        let snapshot = settings_for_run(&mut runner, &play, &config, &Values::new(), &changes);
+        assert_eq!(snapshot["renderer"], "native");
+        assert_eq!(env_value(&runner, "LARP_CONSOLE"), Some("series-s"));
+        assert_eq!(env_value(&runner, "LARP_FRAME_GENERATION"), Some("off"));
+        assert_eq!(env_value(&runner, "LARP_XESS_FG"), Some("0"));
+        play.env("LARP_NO_MODS", "1");
+        assert!(build(&play, true).is_err());
+        let normal = build(&Command::new("vodka-continued.exe"), false).unwrap();
+        assert_eq!(Path::new(normal.get_program()), paths[0].join("virage.exe"));
+    }
+
+    #[test]
+    fn native_benchmark_uncapped_beats_the_saved_refresh_interval() {
+        let ini = "live_vsync=3\nlive_vsync=half\nlive_vsync=unknown";
+        assert_eq!(native_interval(ini), "half");
+        assert_eq!(native_interval("live_vsync=4"), "quarter");
+        assert_eq!(native_interval("live_vsync=2\nlive_vsync=default"), "off");
+        let mut base = Config::default();
+        base.launch.renderer = "native".into();
+        let values = Values::from([("live_vsync".into(), native_interval(ini).into())]);
+        for (uncapped, launch, expected, env) in [
+            (true, false, "off", Some("0")),
+            (true, true, "off", Some("0")),
+            (false, false, "half", None),
+            (false, true, "on", Some("1")),
+        ] {
+            base.launch.vsync = launch;
+            let (config, changes) = variant_config(&base, None, uncapped).unwrap();
+            let mut play = Command::new("vodka-native.exe");
+            if config.launch.vsync {
+                play.env("LARP_VSYNC", "1");
+            }
+            let mut runner = Command::new(play.get_program());
+            let snapshot = settings_for_run(&mut runner, &play, &config, &values, &changes);
+            assert_eq!(snapshot["vsync"], expected);
+            assert_eq!(env_value(&runner, "LARP_VSYNC"), env);
+        }
+    }
+
     #[test]
     fn uncapped_runs_use_the_numeric_cap_and_never_generate_frames() {
         let mut base = Config::default();
@@ -1517,6 +1655,7 @@ mod tests {
         );
         assert_eq!(env_value(&runner, "LARP_XESS_FG"), Some("0"));
         assert_eq!(snapshot["vsync"], "off");
+        assert_eq!(snapshot["renderer"], "normal");
         assert_eq!(snapshot["frame_pacing"], "off");
         assert_eq!(env_value(&runner, "LARP_FRAME_PACING"), Some("off"));
         assert_eq!(snapshot["frame_rate"], "unlimited");

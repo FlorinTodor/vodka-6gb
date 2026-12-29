@@ -130,6 +130,7 @@ export function gameFileWarning(): string {
 }
 
 function playHeading(): [string, string] {
+  if (isPlaying() && state.process?.waitingForGame) return [t('Starting…'), '']
   if (isPlaying() && state.process?.native) {
     const key = state.process.nativeMenuKey
     return [t('Native game running'), key ? t('{0} opens the settings in the game', key) : '']

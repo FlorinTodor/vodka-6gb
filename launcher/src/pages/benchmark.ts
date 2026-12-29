@@ -124,7 +124,8 @@ function blocked(): string {
   }
   if (state.process?.active && state.process.kind === 'shaders') return t('Wait for shader preparation to finish.')
   if (isBusyProcess()) return t('Close the game before starting VIrage.')
-  const cached = page.history.cacheReady && page.historyCacheDir === state.config.paths.cacheDir
+  // Normal shader shards never qualify a prepared Native generation.
+  const cached = state.config.launch.renderer !== 'native' && page.history.cacheReady && page.historyCacheDir === state.config.paths.cacheDir
   if (!shadersReady() && !cached) return t(SHADERS_FIRST)
   return ''
 }
@@ -188,6 +189,11 @@ function summary(variant?: BenchmarkVariant): string {
 
 function variantName(index: number): string {
   return index === 0 ? t('Current settings') : t('Variant {0}', index)
+}
+
+// Runs saved before renderer selection always used Legacy.
+function rendererName(renderer?: string): string {
+  return renderer === 'native' ? t('Native') : t('Legacy')
 }
 
 function comparable(run: BenchmarkRun): run is Measured {
@@ -269,7 +275,6 @@ function renderOptions(disabled: boolean): string {
   return `<section class="card">
     <div class="card-head"><h2 class="card-title">${tx('Run options')}</h2></div>
     <div class="bench-body">
-      ${state.config.launch.renderer === 'native' ? `<p class="setting-desc">${tx('The benchmark measures the Legacy renderer, also when you play with Native.')}</p>` : ''}
       <div class="setting-row">
         <label class="setting-label" for="bench-track">${tx('Track')}</label>
         <div class="select-wrap">
@@ -349,7 +354,7 @@ function renderLatest(): string {
       <td>${peakVram(runs)}</td></tr>`
   }).join('')
   return `<section class="card">
-    <div class="card-head"><h2 class="card-title">${tx('Latest series')}</h2></div>
+    <div class="card-head"><h2 class="card-title">${tx('Latest series')} · ${esc(rendererName(latest[0].settings.renderer))}</h2></div>
     <div class="bench-table-wrap"><table class="bench-table">
       <thead><tr><th>${tx('Configuration')}</th><th>${tx('Runs')}</th><th>FPS</th><th>p95 (ms)</th><th>p99 (ms)</th><th>${tx('Peak VRAM')}</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -385,7 +390,7 @@ function renderDetail(run: BenchmarkRun): string {
       </table>`
     : ''
   return `<tr class="bench-detail" id="bench-run-${esc(run.id)}"><td colspan="8"><div class="bench-detail-body">
-    <p>${esc(run.adapter ?? t('Unknown graphics card'))} · Vodka Continued ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
+    <p>${esc(rendererName(run.settings.renderer))} · ${esc(run.adapter ?? t('Unknown graphics card'))} · Vodka Continued ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
     ${run.duration !== null ? `<p>${tx('Duration: {0} s', run.duration)}</p>` : ''}
     ${run.message ? renderFailure(run.message, '', run.busy) : ''}
     <dl class="bench-facts">${run.vram ? `<dt>${tx('Peak VRAM')}</dt><dd>${gigabytes(run.vram.peakMb)} / ${gigabytes(run.vram.budgetMb)}</dd>` : ''}${SAVED.map(([key, label]) => `<dt>${tx(label)}</dt><dd>${run.settings[key] ? esc(displayValue(key, run.settings[key])) : '—'}</dd>`).join('')}</dl>
@@ -410,7 +415,7 @@ function renderHistory(): string {
         aria-label="${esc(name)}"${can ? '' : ` disabled title="${esc(unavailableReason(run))}"`}>${icons.check}</button></td>
       <td>${esc(date(run.started))}</td>
       <td>${esc(trackName(run.track))}</td>
-      <td>${esc(variantName(run.variant))} · ${run.warmup ? tx('Warm-up') : run.repeat}</td>
+      <td>${esc(rendererName(run.settings.renderer))} · ${esc(variantName(run.variant))} · ${run.warmup ? tx('Warm-up') : run.repeat}</td>
       <td>${tx(STATUS[run.status] ?? 'Interrupted')}</td>
       <td>${run.summary ? number(run.summary.fps_mean) : '—'}</td>
       <td>${peakVram([run])}</td>
@@ -472,7 +477,7 @@ function renderBenchmark(): string {
   return `<div class="runtimes-stack bench-page">
     <div class="page-head bench-head">
       <button type="button" class="bench-brand" data-bench-link title="${brand} · GitHub · GPLv3+"><img src="${virageIcon}" alt="" width="52" height="52"></button>
-      <div><h1 id="bench-title">${tx('Benchmark')}</h1><button type="button" class="bench-link" data-bench-link>${brand} · The VIrage Team · GPLv3+</button></div>
+      <div><h1 id="bench-title">${tx('Benchmark')} · ${esc(rendererName(state.config.launch.renderer))}</h1><button type="button" class="bench-link" data-bench-link>${brand} · The VIrage Team · GPLv3+</button></div>
       <div class="bench-actions">${head}</div>
     </div>
     ${version && !busy && !page.history.virageInstalled ? `<p class="setting-desc">${tx('First run downloads VIrage (~9.5 MB) from GitHub.')}</p>` : ''}
@@ -520,6 +525,7 @@ async function generate(): Promise<void> {
       track: trackName(runs[0].track),
       metrics: [t('Average FPS'), t('FPS at p95'), t('FPS at p99')],
       name: run => variantName(run.variant) + ' · ' + run.repeat,
+      renderer: run => rendererName(run.settings.renderer),
       number,
       vram: run => (run.vram ? `VRAM  ${gigabytes(run.vram.peakMb)}` : ''),
       settings: run => SAVED.slice(0, 8).filter(([key]) => key in run.settings).map(([key, label]) =>

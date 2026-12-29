@@ -1,3 +1,6 @@
+// VODKA Continued, 2026-12-28. Use the shared panel theme and drawing during Native startup.
+// VODKA Continued, 2026-12-28. Report live cache activity on the shared shader card.
+// VODKA Continued, 2026-12-28. Use ClemEsBot1's shared progress and alert layout (6ada08ad).
 // VODKA Continued, 2026-12-28. Show Normal's Render scale when Native falls back to TAAU (ce75e9b6).
 // VODKA Continued, 2026-12-28. Explain when the game uses Sync interval (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
@@ -40,8 +43,6 @@ mod figures;
 mod fit;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-// Shared fit.rs also defines F9 and alert placements. We only call its F10 path.
-#[allow(dead_code)]
 enum PanelPosition {
     #[default]
     TopLeft, TopRight, BottomLeft, BottomRight, TopCenter, BottomCenter,
@@ -58,7 +59,6 @@ fn pane(picture: larp_overlay::Picture, at: [u32; 2]) -> Pane {
 pub(crate) mod pointer;
 mod load;
 mod menu;
-mod page;
 mod paint;
 mod progress;
 pub(crate) mod waiting;
@@ -76,7 +76,6 @@ use crate::{render, settings};
 use figures::Figures;
 use load::Load;
 use menu::{Act, Do, Is, Item, Leaf, Menu};
-use page::Page;
 
 /// A panel as it lies over a picture.
 pub(crate) struct Pane {
@@ -158,8 +157,13 @@ pub(crate) fn set_alerts(mode: u8) {
     }
 }
 
+pub(crate) fn full_overlay() -> bool {
+    FIGURES.load(Relaxed) == 2
+}
+
 pub(crate) fn set_overlay(mode: u8) {
     if FIGURES.swap(mode, Relaxed) != mode {
+        render::framewarp::reset_timing();
         tell(Event::Changed);
     }
 }
@@ -656,11 +660,10 @@ struct Panels {
     view: advisor::View,
     load: Option<Load>,
     next: Option<Instant>,
-    /// The menu, figures and notice. Only two are visible at a time.
-    painted: [Option<Arc<Pane>>; 3],
+    /// F10, F9, performance alert and shader progress.
+    painted: [Option<Arc<Pane>>; 4],
     /// The size of the picture they were painted for.
     picture: [u32; 2],
-    failed: bool,
 }
 
 impl Panels {
@@ -675,7 +678,7 @@ impl Panels {
             &std::env::var("LARP_HIDE_PIPELINE_BANNER").unwrap_or_default(),
             &std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default(),
         );
-        self.progress.start(hidden, render::pipeline_progress);
+        self.progress.start(hidden, render::shader_progress);
         loop {
             let event = if self.menu.is_some() {
                 heard.recv_timeout(Self::PADS)
@@ -697,6 +700,7 @@ impl Panels {
         let packed = PICTURE.load(Relaxed);
         let picture = [(packed >> 32) as u32, packed as u32];
         let another = std::mem::replace(&mut self.picture, picture) != picture;
+        let had_menu = self.menu.is_some();
         let mut menu_changed = another;
         if matches!(event, Some(Event::Cycle)) {
             // Refreshing the menu discards its pending edit. Finish it first,
@@ -841,9 +845,9 @@ impl Panels {
             self.progress.next = None;
             false
         } else {
-            self.progress.tick(now, render::pipeline_progress)
+            self.progress.tick(now, render::shader_progress)
         };
-        let notice_changed = another || opacity_changed || menu != self.painted[0].is_some()
+        let notice_changed = another || opacity_changed || menu != had_menu || before.position != self.style.position
             || old.banner_changed(self.view) || (!menu && progress_changed);
         let move_panel = notice_changed || menu_changed || before.position != self.style.position
             || before.scale != self.style.scale || before.panel_opacity != self.style.panel_opacity;
@@ -860,16 +864,16 @@ impl Panels {
             let opacity = (self.style.menu_opacity.unwrap_or(self.style.opacity) * 100.0).round() as u32;
             let theme = theme().for_opacity(opacity);
             let generating = render::framegen::last_output().is_some_and(|g| g.frames.shown > 1);
-            let limiter = self.view.menu_limiter(generating);
+            let limiter = self.view.with_generation(generating).menu_limiter();
             self.painted[0] = self.menu.as_mut().and_then(|menu| menu.draw(picture, self.style, &theme, limiter));
         }
-        if notice_changed {
-            self.painted[2] = if menu { None } else {
-                self.progress.notice(self.view.notice()).and_then(|page| self.paint(page, 1.0, Place(4)))
-            };
+        // Normal reserves space only for top anchors. A tall bottom panel
+        // can reach the notices, so fit it after their bounds are known.
+        let bottom = self.bottom_panel();
+        if bottom && notice_changed {
+            self.notices(fit::Room::default());
         }
-        // Only consume F11 for an actionable warning or a toggleable bar.
-        mnk::ALERT_KEY.arm(!menu && self.view.takes_key() && (self.painted[2].is_some() || mode == advisor::Mode::Always));
+        let previous = self.room();
         if figures == 0 {
             (self.painted[1], self.next, self.load) = (None, None, None);
         } else if figures_due {
@@ -883,76 +887,98 @@ impl Panels {
             if all {
                 numbers.warp = render::framewarp::status();
                 load.fill(&mut numbers, now);
+            } else {
+                load.compact();
             }
             self.painted[1] = {
                 let mut view = numbers.view(all, None);
-                view.limiter = self.view.limiter(all, presented.is_some());
+                view.limiter = self.view.panel_limiter(&view);
                 self.hud(&view)
             };
         }
-        let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
+        let room = self.room();
+        if !bottom && (notice_changed || previous != room) {
+            self.notices(room);
+        }
+        mnk::ALERT_KEY.arm(self.takes_alert_key());
+        // Normal draws the corner first, then progress, the alert and finally F10.
+        let panes: Vec<_> = [1, 3, 2, 0].into_iter().filter_map(|i| self.painted[i].clone()).collect();
         let any = !panes.is_empty();
         *lock(&PANES) = panes;
         ANY.store(any, Release);
     }
 
-    /// The figures for the picture as it is: beside the notice at the top, or below it where both do not fit.
-    fn hud(&self, view: &larp_overlay::PerfView) -> Option<Arc<Pane>> {
-        let theme = theme();
+    /// F9 owns its chosen corner. Only a collision with F10 hides it.
+    fn bottom_panel(&self) -> bool {
+        matches!(self.style.position, 2 | 3 | 5)
+    }
+
+    fn hud_fit(&self, view: &larp_overlay::PerfView) -> Option<figures::Fit> {
         let fit = |top| figures::fit(self.picture, top, view.size(), self.style.scale, self.style.position);
         let covers = |f: &figures::Fit, p: &Pane| (0..2).all(|i| f.at[i] < p.at[i] + p.size[i] && p.at[i] < f.at[i] + f.size[i]);
         let mut fitted = fit(0)?;
-        if let Some(notice) = self.painted[2].as_deref().filter(|p| covers(&fitted, p)) {
-            fitted = fit(notice.at[1] + notice.size[1])?;
+        if self.bottom_panel() {
+            let notices = self.painted[2..].iter().flatten();
+            if notices.clone().any(|p| covers(&fitted, p)) {
+                let top = notices.map(|p| p.at[1] + p.size[1]).max()?;
+                fitted = fit(top)?;
+            }
         }
         if self.painted[0].as_deref().is_some_and(|menu| covers(&fitted, menu)) {
             return None;
         }
+        Some(fitted)
+    }
+
+    fn hud(&self, view: &larp_overlay::PerfView) -> Option<Arc<Pane>> {
+        let theme = theme();
+        let fitted = self.hud_fit(view)?;
         let opacity = (self.style.panel_opacity.unwrap_or(self.style.opacity) * 100.0).round() as u32;
         let picture = view.draw_native(&theme.for_opacity(opacity), fitted.scale, opacity);
         Some(Arc::new(Pane { at: fitted.at, size: [picture.width, picture.height], texels: figures::texels(&picture) }))
     }
 
-    /// A panel for the picture as it is; `scale`: of the usual size of its text.
-    fn paint(&mut self, mut page: Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
-        page.covers = self.style.opacity;
-        let em = fit(self.picture, page.size, scale);
-        match paint::paint(&page, em) {
-            Ok((size, texels)) => {
-                let at = place.at(self.picture, size, em.round() as u32);
-                Some(Arc::new(Pane { at, size, texels }))
-            }
-            Err(why) => {
-                if !std::mem::replace(&mut self.failed, true) {
-                    tracing::warn!("panels: {why}");
-                }
-                None
-            }
+    fn room(&self) -> fit::Room {
+        let mut room = fit::Room::default();
+        if let Some(panel) = &self.painted[1] {
+            use PanelPosition::*;
+            let position = match self.style.position {
+                1 => TopRight,
+                2 => BottomLeft,
+                3 => BottomRight,
+                4 => TopCenter,
+                5 => BottomCenter,
+                _ => TopLeft,
+            };
+            let [x, y] = panel.at;
+            room.reserve(position, fit::Fit { x, y, scale: 1.0, most: 0.0 }, panel.size[0], panel.size[1]);
         }
+        room
     }
-}
 
-#[derive(Clone, Copy)]
-struct Place(u8);
-
-// Apply the minimum text size before fitting, so even small outputs contain
-// the whole panel. Text and geometry always receive the same scale.
-fn fit(picture: [u32; 2], page: [f32; 2], scale: f32) -> f32 {
-    let [width, height] = picture.map(|n| n as f32);
-    (height / 64.0 * scale).max(6.0).min(0.94 * width / page[0]).min(0.94 * height / page[1])
-}
-
-impl Place {
-    fn at(self, picture: [u32; 2], size: [u32; 2], margin: u32) -> [u32; 2] {
-        let [w, h] = [0, 1].map(|i| picture[i].saturating_sub(size[i]));
-        let position = self.0;
-        let x = match position {
-            1 | 3 => w.saturating_sub(margin),
-            4 | 5 => w / 2,
-            _ => w.min(margin),
+    fn notices(&mut self, mut room: fit::Room) {
+        if self.menu.is_some() {
+            self.painted[2] = None;
+            self.painted[3] = None;
+            return;
+        }
+        let opacity = (self.style.opacity * 100.0).round() as u32;
+        let theme = theme().for_opacity(opacity);
+        let draw = |room, view: larp_overlay::Notice| {
+            let f = fit::notice(self.picture.into(), room, &view)?;
+            let picture = view.draw_with_opacity(&theme, f.scale, f.most, opacity);
+            Some(Arc::new(pane(picture, [f.x, f.y])))
         };
-        let y = if matches!(position, 2 | 3 | 5) { h.saturating_sub(margin) } else { h.min(margin) };
-        [x, y]
+        let progress = self.progress.notice().and_then(|view| draw(room, view));
+        if let Some(p) = &progress {
+            room.top_bottom = p.at[1] + p.size[1];
+        }
+        self.painted[2] = self.view.notice(progress.is_some()).and_then(|view| draw(room, view));
+        self.painted[3] = progress;
+    }
+
+    fn takes_alert_key(&self) -> bool {
+        self.menu.is_none() && self.view.takes_key() && (self.painted[2].is_some() || self.view.always())
     }
 }
 
@@ -1040,11 +1066,12 @@ mod tests {
         let opaque = panels.hud(&view).unwrap();
         assert!(opaque.texels != shared.texels);
         assert_eq!(menu(&panels), lighter);
-        let mut page = Page::wide(12.0);
-        page.more(6.0);
-        let notice = panels.paint(page, 1.0, Place(4)).unwrap();
+        assert!(panels.progress.tick(Instant::now(), || (0, 20, Default::default())));
+        panels.notices(panels.room());
+        let notice = panels.painted[3].as_ref().unwrap();
         let [w, h] = notice.size;
-        assert_eq!(notice.texels[((h / 2) * w + w / 2) as usize] >> 24, 153);
+        assert_eq!(notice.texels.len(), (w * h) as usize);
+        assert!(notice.texels.iter().any(|pixel| pixel >> 24 == 153));
         panels.style.opacity = 1.0;
         panels.style.panel_opacity = None;
         assert_eq!(panels.hud(&view).unwrap().texels, opaque.texels);
@@ -1053,44 +1080,97 @@ mod tests {
         assert_ne!(menu(&panels), original);
     }
 
+    fn busy_panels() -> Panels {
+        let style = settings::Appearance { position: 4, opacity: 0.6, ..Default::default() };
+        let mut panels = Panels { picture: [1920, 1080], style, ..Default::default() };
+        let start = Instant::now();
+        assert!(panels.progress.tick(start, || (0, 25, Default::default())));
+        for i in 0..=8 {
+            let now = start + Duration::from_secs(i);
+            panels.advisor.update(now, advisor::Mode::Auto, false, i * 30, |fps, _| advisor::Sample {
+                fps, commit: Some(64 << 20), world: true, ..Default::default()
+            });
+        }
+        panels.view = panels.advisor.view(advisor::Mode::Auto, 0x79, false);
+        panels
+    }
+
     #[test]
-    fn the_top_notice_and_figures_never_overlap() {
-        let numbers = Figures::of_frames(&[20.0; 200]);
-        for picture in [[1080, 1920], [1280, 720], [1920, 1080], [3440, 1440]] {
-            // A notice in the middle of the top, as wide as ours.
-            let notice = Pane { at: [picture[0] / 4, 7], size: [picture[0] / 2, 60], texels: Vec::new() };
-            for (position, scale) in (0..=5).flat_map(|p| [0.5, 1.0, 2.5].map(|s| (p, s))) {
-                let style = settings::Appearance { position, scale, ..Default::default() };
-                let mut panels = Panels { picture, style, ..Default::default() };
-                let view = numbers.clone().view(false, None);
-                let alone = panels.hud(&view).unwrap();
-                assert_eq!(alone.texels.len(), alone.size.map(|n| n as usize).iter().product::<usize>());
-                panels.painted[2] = Some(Arc::new(Pane { texels: Vec::new(), ..notice }));
-                let beside = panels.hud(&view).unwrap();
-                let apart = (0..2).any(|i| beside.at[i] + beside.size[i] <= notice.at[i] || notice.at[i] + notice.size[i] <= beside.at[i]);
-                assert!(apart && (0..2).all(|i| beside.at[i] + beside.size[i] <= picture[i]), "{picture:?} {position} {scale}");
+    fn the_corner_stays_put_and_progress_takes_the_first_notice_slot() {
+        let mut panels = busy_panels();
+        let view = Figures::of_frames(&[20.0; 120]).view(false, None);
+        let corner = panels.hud(&view).unwrap();
+        panels.painted[1] = Some(corner.clone());
+        panels.notices(panels.room());
+        let progress = panels.painted[3].as_ref().unwrap();
+        let warning = panels.painted[2].as_ref().unwrap();
+        assert!(corner.at[1] + corner.size[1] < progress.at[1]);
+        assert!(progress.at[1] + progress.size[1] < warning.at[1]);
+        assert_eq!(panels.hud(&view).unwrap().at, corner.at);
+        assert!(panels.takes_alert_key());
+
+        panels.menu = Some(Menu::new(leaves()));
+        panels.notices(panels.room());
+        assert!(panels.painted[2..].iter().all(Option::is_none));
+        assert!(!panels.takes_alert_key());
+        panels.menu = None;
+        panels.notices(panels.room());
+        assert!(panels.painted[2..].iter().all(Option::is_some));
+        assert!(panels.takes_alert_key());
+    }
+
+    #[test]
+    fn a_tall_bottom_panel_only_shrinks_when_it_would_cover_a_notice() {
+        let mut panels = busy_panels();
+        panels.picture = [1280, 720];
+        panels.style.scale = 2.5;
+        let mut stats = Figures::of_frames(&[20.0; 720]);
+        stats.card = Some(96.0);
+        stats.card_memory = Some(figures::vram([7 << 30, 8 << 30, 10 << 30], None));
+        stats.memory = Some([2 << 30, 5 << 30, 16 << 30]);
+        stats.processor = Some([21.5, 35.0]);
+        stats.thread = Some(86.0);
+        stats.sizes = Some(([960, 540], [1280, 720]));
+        stats.pipelines = [200, 3, 22];
+        let view = stats.view(true, None);
+        for position in [5, 2, 3] {
+            panels.style.position = position;
+            let large = panels.hud(&view).unwrap();
+            panels.notices(panels.room());
+            let reduced = panels.hud(&view).unwrap();
+            for notice in panels.painted[2..].iter().flatten() {
+                assert!(notice.at[1] + notice.size[1] <= reduced.at[1]);
             }
+            assert!(reduced.size[1] < large.size[1]);
+            assert_eq!(large.at[1] + large.size[1], reduced.at[1] + reduced.size[1]);
+            panels.menu = Some(Menu::new(leaves()));
+            panels.notices(panels.room());
+            assert_eq!(panels.hud(&view).unwrap().size, large.size);
+            panels.menu = None;
         }
     }
 
     #[test]
-    fn panel_positions_keep_the_edges_and_centers_at_every_size() {
-        let picture = [101, 81];
-        let panel = [30, 20];
-        let expected = [[5, 5], [66, 5], [5, 56], [66, 56], [35, 5], [35, 56]];
-        for (position, at) in expected.into_iter().enumerate() {
-            let place = Place(position as u8);
-            assert_eq!(place.at(picture, panel, 5), at);
-            for output in [[1, 1], [160, 90], [1280, 720], [3840, 2160]] {
-                for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5] {
-                    let page = [24.0, 40.0];
-                    let em = fit(output, page, scale);
-                    let size = page.map(|n| (n * em).ceil() as u32);
-                    let origin = place.at(output, size, em.round() as u32);
-                    assert!((0..2).all(|i| origin[i] + size[i] <= output[i]));
-                }
-            }
-        }
+    fn f11_only_dismisses_a_visible_auto_warning_and_leaves_progress_alone() {
+        let mut panels = busy_panels();
+        panels.picture = [1, 1];
+        panels.notices(panels.room());
+        assert!(panels.painted[2..].iter().all(Option::is_none));
+        assert!(!panels.takes_alert_key());
+        panels.picture = [1280, 720];
+        panels.view = panels.advisor.view(advisor::Mode::Auto, 0x79, true);
+        panels.notices(panels.room());
+        assert!(panels.painted[2].is_some());
+        assert!(!panels.takes_alert_key());
+        panels.view = panels.advisor.view(advisor::Mode::Auto, 0x79, false);
+        panels.notices(panels.room());
+        assert!(panels.takes_alert_key());
+        panels.advisor.press(panels.view);
+        panels.view = panels.advisor.view(advisor::Mode::Auto, 0x79, false);
+        panels.notices(panels.room());
+        assert!(panels.painted[2].is_none());
+        assert!(panels.painted[3].is_some());
+        assert!(!panels.takes_alert_key());
     }
 
     #[test]

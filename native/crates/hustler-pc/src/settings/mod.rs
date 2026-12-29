@@ -1,7 +1,10 @@
+// VODKA Continued, 2026-12-28. Apply the desktop Rain Fix override on launch and after F10 reset.
 // VODKA Continued, 2026-12-28. Keep skuza-oss's restart rule (ad61e457) and tomk134's raw reflection level (3417f477).
 // VODKA Continued, 2026-12-28. Restore Normal's TAAU Render scale in F10 (ce75e9b6).
 // VODKA Continued, 2026-12-28. Respect the game's sync interval from Normal (ce75e9b6).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's frame generation choices to Native.
+// VODKA Continued, 2026-12-29. Inherit desktop picture settings on separate Play and F10 reset.
+// VODKA Continued, 2026-12-29. Keep skuza-oss's draw and density choices (225e47f8) as launch defaults.
 // VODKA Continued, 2026-12-28. Honor the desktop NVIDIA default choice for Sinkleberg's Native Ray Reconstruction (53a195d9).
 // VODKA Continued, 2026-12-28. Pass the desktop profile's Reflex and Anti-Lag 2 choices to Native.
 // VODKA Continued, 2026-12-28. Match Normal's Reflex and Anti-Lag 2 controls and live feedback in Native F10.
@@ -80,7 +83,7 @@ use larp_game::settings::{
 use crate::engine;
 use crate::render::sharpen;
 use crate::start::desktop;
-use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, STICKS, TOUCH, UNSET, WARP, neural_code};
+use crate::start::desktop::shortcuts::{CAMERA, DUALSENSE, EDGE, EFFECTS, GENERATION, HDR, IMAGE_QUALITY, KEYS, LATENCY, NEURAL, PICTURE, STICKS, TOUCH, UNSET, WARP, WORLD, neural_code};
 use crate::render::{GIVEN_UP, dlss, framegen, streamline};
 use crate::render::nr;
 
@@ -107,7 +110,7 @@ impl Opt {
     }
 
     fn usual(&self) -> String {
-        if self.def.key == crate::scale::KEY {
+        if self.def.key == crate::scale::KEY && self.profile.is_none() {
             return crate::scale::DEFAULT.into();
         }
         self.profile.map(|i| self.def.choices[i].text.to_owned())
@@ -270,21 +273,9 @@ fn percent(text: &str, low: f64, high: f64) -> Option<f64> {
     Some((fraction * 100.0).round() / 100.0)
 }
 
-/// A small bare number denotes GiB. Explicit units take precedence.
-fn vram_mib(word: &str) -> Option<f64> {
-    if matches!(word, "off" | "0" | "default" | "false" | "no") {
-        return Some(0.0);
-    }
-    let mib = if let Some(g) = word.strip_suffix("gb").or_else(|| word.strip_suffix('g')) {
-        g.trim().parse::<f64>().ok()? * 1024.0
-    } else if let Some(m) = word.strip_suffix("mib").or_else(|| word.strip_suffix("mb")).or_else(|| word.strip_suffix('m')) {
-        m.trim().parse().ok()?
-    } else {
-        let n = word.parse::<f64>().ok()?;
-        if n <= 128.0 { n * 1024.0 } else { n }
-    };
-    (512.0..=131072.0).contains(&mib).then(|| mib.round())
-}
+#[path = "../../../../../crates/larp-gpu/src/vram/limit.rs"]
+mod limit;
+use limit::vram_mib;
 
 /// What the text of an option's environment variable means.
 fn meant(of: &Setting, text: &str) -> Option<f64> {
@@ -401,6 +392,11 @@ fn native_key(key: &str) -> &str {
 
 /// The options as `file` has them. Of a key that stands there twice the last value counts that is one.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
+    let shared = std::env::var_os("VODKA_NATIVE_SHARED_SETTINGS").is_some_and(|v| v == "1");
+    options_for(path, file, shared)
+}
+
+fn options_for(path: &Path, file: &file::File, shared: bool) -> Vec<Opt> {
     let mut opts: Vec<_> = SETTINGS.iter().map(|def| Opt { def, pick: None, started: None, custom: None, profile: None, env: environment(def), own: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: no `key = value`", path.display());
@@ -433,7 +429,13 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             }
             continue;
         }
-        match choice(o.def, e.value) {
+        // Normal stores sharpness as 0/1/2. Native's original switch uses 1 for Sharp.
+        let selected = if shared && o.def.target == Target::TextureSharpness {
+            o.def.choice_index(e.value).map(Some).or_else(|| choice(o.def, e.value))
+        } else {
+            choice(o.def, e.value)
+        };
+        match selected {
             // (The size of the picture is given at the start of the program.)
             Some(pick) if o.def.at_launch() => {
                 if pick.is_some() {
@@ -492,7 +494,7 @@ fn check_shortcut(opts: &[Opt], o: &Opt, pick: Option<usize>) -> Result<(), Stri
 
 /// What `file` sets of the earlier program's options that there is nothing for here yet, as it has them.
 fn not_yet(file: &file::File) -> Vec<String> {
-    let set = file.entries().filter(|e| before::says(e.key, e.value) == before::Says::NotYet);
+    let set = file.entries().filter(|e| !controller::known(e.key) && before::says(e.key, e.value) == before::Says::NotYet);
     set.map(|e| format!("{} = {}", e.key, e.value)).collect()
 }
 
@@ -639,6 +641,8 @@ pub fn load(path: PathBuf) {
         hdr_defaults(&mut opts, keys.hdr());
         frame_rate_default(&mut opts, keys.frame_rate());
         camera_defaults(&mut opts, keys.camera());
+        scaled_defaults(&mut opts, WORLD, keys.world());
+        scaled_defaults(&mut opts, PICTURE, keys.picture());
         scaled_defaults(&mut opts, WARP, keys.warp());
         scaled_defaults(&mut opts, EFFECTS, keys.effects());
         neural_defaults(&mut opts, keys.neural());
@@ -646,6 +650,7 @@ pub fn load(path: PathBuf) {
         scaled_defaults(&mut opts, LATENCY, keys.latency());
         scaled_defaults(&mut opts, GENERATION, keys.generation());
         raw::profile(&mut opts, keys.raw_reflections());
+        rain_profile(&mut opts, keys.rain_fix());
         if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::ShadowSmoothing) {
             o.profile = keys.shadow_smoothing().map(usize::from);
         }
@@ -679,6 +684,12 @@ pub fn load(path: PathBuf) {
     let buttons = controller::Buttons::load(&file, desktop::keys().and_then(|keys| keys.buttons()));
     buttons.publish();
     *state() = Some(State { last_view: None, buttons, path, unread, opts, output: None, changed: Vec::new() });
+}
+
+fn rain_profile(opts: &mut [Opt], value: Option<bool>) {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::RainFix) {
+        o.profile = value.map(usize::from);
+    }
 }
 
 /// What the player should know of the file.
@@ -820,6 +831,39 @@ pub(crate) fn held_for_raw(key: &str) -> Option<&'static str> {
 
 fn wanted(target: Target) -> Option<f64> {
     state().as_ref()?.opts.iter().find(|o| o.def.target == target)?.value()
+}
+
+// VODKA Continued, 2026-12-29. Do not attribute a session to a pending restart choice.
+fn observed_choice(o: &Opt) -> Option<String> {
+    let value = if matches!(o.def.when, When::Start(_)) {
+        o.env.or_else(|| o.started.or(o.profile).map(|i| o.def.choices[i].value))
+    } else {
+        o.value()
+    }?;
+    Some(startup_text(o, value))
+}
+
+static VRAM_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn vram_revision() -> u64 {
+    VRAM_REVISION.load(Acquire)
+}
+
+fn affects_vram(key: &str) -> bool {
+    matches!(key, "vram_limit" | "upscaler" | "upscaler_mode" | "scaling_mode" | "ray_reconstruction"
+        | "frame_generation" | "frame_generator" | "texture_detail" | "frame_warp" | "neural_rendering"
+        | "neural_rendering_scale" | "neural_rendering_passes" | "bvh_quality" | "vehicle_max_texture_quality")
+}
+
+pub(crate) fn vram_choices(revision: u64) -> Option<(PathBuf, (u32, u32), std::collections::BTreeMap<&'static str, String>)> {
+    let guard = STATE.try_lock().ok()?;
+    let s = guard.as_ref()?;
+    if revision != vram_revision() {
+        return None;
+    }
+    let output = s.output?;
+    let values = s.opts.iter().filter_map(|o| Some((o.def.key, observed_choice(o)?))).collect();
+    Some((s.path.with_file_name("vram-observed.json"), output, values))
 }
 
 // AMD can prepare pipelines before the settings manager starts. Freeze just
@@ -1191,11 +1235,15 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         check_shortcut(&s.opts, o, pick)?;
     }
     let o = &mut s.opts[index];
+    let changed = affects_vram(key) && (o.pick != pick || o.custom.is_some());
     o.pick = pick;
     o.custom = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
+    if changed {
+        VRAM_REVISION.fetch_add(1, Release);
+    }
     if matches!(key, "frame_rate" | "sync_interval") {
         apply_interval(&s.opts, crate::system::window::refresh());
     }
@@ -1625,6 +1673,17 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt as _;
 
     #[test]
+    fn active_controller_bindings_are_not_reported_as_unsupported() {
+        let mut text = String::new();
+        for key in desktop::shortcuts::BUTTON_KEYS.into_iter().flatten() {
+            text.push_str(&format!("{key} = 4\n"));
+        }
+        assert!(not_yet(&file::File::parse(&text)).is_empty());
+        text.push_str("f10_menu_style = dock_right\n");
+        assert_eq!(not_yet(&file::File::parse(&text)), ["f10_menu_style = dock_right"]);
+    }
+
+    #[test]
     fn dualsense_profile_preserves_every_level_and_lets_native_override_it() {
         let mut all = opts("controller_haptics_boost = off\ncontroller_speaker = off\n");
         for (index, (key, unit)) in DUALSENSE.into_iter().enumerate() {
@@ -1681,6 +1740,117 @@ mod tests {
             assert_eq!(opt(&mut opts(&reset), def.key).value(), None, "{}", def.key);
         }
         assert_eq!(count, 19);
+    }
+
+    #[test]
+    fn desktop_picture_defaults_match_normal_and_yield_to_native_choices() {
+        let mut all = opts("");
+        for (index, (key, unit)) in PICTURE.into_iter().enumerate() {
+            let normal = larp_game::normal::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let def = setting(key);
+            for c in normal.choices {
+                let pick = choice(def, c.text).flatten().unwrap();
+                let mut values = [UNSET; PICTURE.len()];
+                let factor = if key == "anisotropic_filtering" { 16 } else { unit };
+                values[index] = (c.value * f64::from(factor)) as u8;
+                scaled_defaults(&mut all, PICTURE, values);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick), "{key} = {}", c.text);
+                assert_eq!(o.usual(), def.choices[pick].text);
+                let saved = (pick + 1) % def.choices.len();
+                o.pick = Some(saved);
+                o.env = Some(0.0);
+                assert_eq!(o.value(), Some(0.0));
+                o.env = None;
+                assert_eq!(o.value(), Some(def.choices[saved].value));
+                o.pick = None;
+                assert_eq!(o.value(), Some(def.choices[pick].value));
+            }
+        }
+        for invalid in [254, UNSET] {
+            scaled_defaults(&mut all, PICTURE, [invalid; PICTURE.len()]);
+            assert!(PICTURE.iter().all(|&(key, _)| opt(&mut all, key).profile.is_none()));
+            assert_eq!(opt(&mut all, "scaling_mode").usual(), crate::scale::DEFAULT);
+        }
+    }
+
+    #[test]
+    fn desktop_picture_defaults_preserve_custom_filter_and_sync_interval() {
+        let mut all = opts("frame_rate=sync\nsync_interval=3\ncolor_filter=37.5%\nanisotropic_filtering=4x\n");
+        scaled_defaults(&mut all, PICTURE, [0, 30, 0, 2, 1, 16, 0, 75, 1, 3, 24, 10, 0, 4]);
+        assert_eq!(interval_rate(&all, Some(120)), Some(40));
+        assert_eq!(opt(&mut all, "color_filter").value(), Some(37.5));
+        assert_eq!(opt(&mut all, "anisotropic_filtering").value(), Some(4.0));
+        opt(&mut all, "sync_interval").pick = None;
+        opt(&mut all, "color_filter").custom = None;
+        opt(&mut all, "anisotropic_filtering").pick = None;
+        assert_eq!(interval_rate(&all, Some(120)), Some(30));
+        assert_eq!(opt(&mut all, "color_filter").value(), Some(75.0));
+        assert_eq!(opt(&mut all, "anisotropic_filtering").value(), Some(16.0));
+        assert_eq!(opt(&mut all, "motion_blur_scale").block_value(None, None, false), Some(0.75));
+        assert_eq!(opt(&mut all, "taa").block_value(None, None, true), Some(1.0));
+    }
+
+    #[test]
+    fn draw_and_density_preserve_zero_and_recover_the_profile_after_reset() {
+        let mut all = opts("");
+        let mut count = 0;
+        for (index, (key, unit)) in WORLD.into_iter().enumerate() {
+            let def = setting(key);
+            for (pick, choice) in def.choices.iter().enumerate() {
+                let mut defaults = [UNSET; WORLD.len()];
+                defaults[index] = (choice.value * f64::from(unit)).round() as u8;
+                scaled_defaults(&mut all, WORLD, defaults);
+                let o = opt(&mut all, key);
+                assert_eq!(o.profile, Some(pick), "{key}");
+                assert_eq!(o.usual(), choice.text);
+                assert_eq!(o.value(), Some(choice.value));
+                let saved = (pick + 1) % def.choices.len();
+                o.pick = Some(saved);
+                o.env = Some(1.0);
+                assert_eq!(o.value(), Some(1.0));
+                o.env = None;
+                assert_eq!(o.value(), Some(def.choices[saved].value));
+                o.pick = None;
+                assert_eq!(o.value(), Some(choice.value));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 33);
+        for byte in [55, 151, 254, UNSET] {
+            scaled_defaults(&mut all, WORLD, [byte; WORLD.len()]);
+            assert!(WORLD.iter().all(|&(key, _)| opt(&mut all, key).profile.is_none()));
+        }
+    }
+
+    #[test]
+    fn draw_and_density_defaults_reach_the_settings_block_and_startup_report() {
+        let _guard = crate::d3d::tests::one_at_a_time();
+        let mut s = State {
+            last_view: None, buttons: Default::default(), path: PathBuf::new(), unread: None,
+            opts: opts("traffic_density = 50%\n"), output: None, changed: Vec::new(),
+        };
+        scaled_defaults(&mut s.opts, WORLD, [50, 0, 150]);
+        let mut report = crate::session::Settings::default();
+        desktop_report(&mut report, &s.opts);
+        assert_eq!(report.desktop, ["draw_scale=50%", "crowd_density=0%"]);
+        assert_eq!(opt(&mut s.opts, "traffic_density").value(), Some(0.5));
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let block = Block(bytes.as_mut_ptr());
+        let lod = setting("lod_scale").target;
+        // SAFETY: a private settings block and synthetic display rate.
+        unsafe {
+            block.takes(lod, 1.0);
+            apply_for_display(&mut s, block, &hdr_refresh::Refresh::new(), false, Some(120));
+            assert_eq!(block.has(lod), Some(0.5));
+            let saved = setting("draw_scale").choice_index("125%").unwrap();
+            for (choice, expected) in [(Some(saved), 1.25), (None, 0.5)] {
+                opt(&mut s.opts, "draw_scale").pick = choice;
+                s.changed.push("draw_scale");
+                change_for_display(&mut s, block, false, Some(120));
+                assert_eq!(block.has(lod), Some(expected));
+            }
+        }
     }
 
     #[test]
@@ -2064,6 +2234,22 @@ mod tests {
             }
         }
         assert_eq!(count, 38);
+    }
+
+    #[test]
+    fn rain_reset_restores_the_desktop_override_or_the_launcher() {
+        for value in [None, Some(true), Some(false)] {
+            for (file, pick) in [("", None), ("rain_fix = off", Some(0.0)), ("rain_fix = on", Some(1.0))] {
+                let mut all = opts(file);
+                rain_profile(&mut all, value);
+                let o = opt(&mut all, "rain_fix");
+                let profile = value.map(|on| f64::from(u8::from(on)));
+                assert_eq!(o.value(), pick.or(profile));
+                assert_eq!(o.usual(), value.map_or("launcher", |on| if on { "on" } else { "off" }));
+                o.pick = None;
+                assert_eq!(o.value(), profile);
+            }
+        }
     }
 
     #[test]
@@ -2810,6 +2996,20 @@ mod tests {
     }
 
     #[test]
+    fn observed_choices_follow_live_values_and_the_launch_preset() {
+        let mut all = opts("ray_reconstruction_preset = F\ntexture_detail = full\n");
+        let rr = opt(&mut all, "ray_reconstruction_preset");
+        rr.started = rr.def.choice_index("E");
+        assert_eq!(observed_choice(rr).as_deref(), Some("E"));
+        rr.env = Some(4.0);
+        assert_eq!(observed_choice(rr).as_deref(), Some("D"));
+        let textures = opt(&mut all, "texture_detail");
+        assert_eq!(observed_choice(textures).as_deref(), Some("full"));
+        textures.pick = textures.def.choice_index("1 level down");
+        assert_eq!(observed_choice(textures).as_deref(), Some("1 level down"));
+    }
+
+    #[test]
     fn rr_nvidia_default_is_distinct_from_auto_and_reset() {
         use larp_game::settings::RR_NVIDIA_DEFAULT;
         let key = "ray_reconstruction_preset";
@@ -2844,6 +3044,26 @@ mod tests {
         let value = |key| options.iter().find(|o| o.def.key == key).unwrap().value();
         assert_eq!(value("ray_reconstruction"), Some(1.0));
         assert_eq!(value("ray_reconstruction_preset"), Some(6.0));
+    }
+
+    #[test]
+    fn shared_sharpness_uses_normal_numbers_without_changing_native_aliases() {
+        let key = "texture_sharpness";
+        let pick = |text: &str, shared| {
+            let file = file::File::parse(text);
+            let mut all = options_for(Path::new("settings.ini"), &file, shared);
+            let o = opt(&mut all, key);
+            o.pick.map(|i| o.def.choices[i].text)
+        };
+        for (value, normal, native) in [
+            ("0", "sharp", Some("off")), ("1", "soft", Some("sharp")), ("2", "off", None),
+            ("sharp", "sharp", Some("sharp")), ("soft", "soft", Some("soft")), ("off", "off", Some("off")),
+        ] {
+            let text = format!("{key} = {value}\n{key} = bad\n");
+            assert_eq!(pick(&text, true), Some(normal), "{value}");
+            assert_eq!(pick(&text, false), native, "{value}");
+            assert_eq!(pick(&format!("{text}{key} = default\n"), true), None);
+        }
     }
 
     #[test]

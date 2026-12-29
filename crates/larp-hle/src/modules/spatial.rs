@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-28. Share S3RAPH-1M's stereo bridge with Native (086ac7e1).
 //! The title's spatial-audio output, turned into an ordinary shared-mode
 //! WASAPI stream.
 //!
@@ -7,11 +8,9 @@
 //! with a static channel bed and no dynamic objects. It never initialises an
 //! `IAudioClient` for output, so the endpoint's effects chain never sees it.
 //!
-//! Off by default, as it leaves two channels of surround sound
-//! (`LARP_STEREO_AUDIO=1` turns it on): the title's `CoCreateInstance`
-//! (the `api-ms-win-core-com` import, which nothing else overrides) wraps the
-//! enumerator it returns. The wrapper hands every call to the host's own
-//! objects except `IMMDevice::Activate(ISpatialAudioClient)`, which answers
+//! Both runtimes wrap the output device only with `LARP_STEREO_AUDIO=1`,
+//! since this reduces surround sound to two channels. The wrapper delegates every
+//! call to the Windows endpoint except `IMMDevice::Activate(ISpatialAudioClient)`, which answers
 //! with ours. Our stream takes the bed channels the title writes each pass,
 //! mixes them to stereo, optionally applies a low shelf, and plays the result
 //! through an event-driven shared-mode `IAudioClient` on the default render
@@ -32,36 +31,37 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, ISpatialAudioClient,
+    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, ISpatialAudioClient,
     ISpatialAudioObject, ISpatialAudioObjectBase, ISpatialAudioObjectRenderStream,
     ISpatialAudioObjectRenderStreamBase, MMDeviceEnumerator, WAVEFORMATEX, eConsole, eRender,
 };
-use windows::Win32::Media::Audio::{DEVICE_STATE, EDataFlow, ERole, IAudioFormatEnumerator};
+use windows::Win32::Media::Audio::IAudioFormatEnumerator;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
+use windows_sys::Win32::Foundation::DuplicateHandle;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::spatial_core::{
     Biquad, Config, RATE, StereoRing, bed_gains, bed_types, is_object_format, mix_object,
     parse_activation, soft_clip, wants_pass, OBJ_BED_MASK, OBJ_FRONT_LEFT, OBJ_FRONT_RIGHT,
 };
-use crate::{HleModule, hle_export};
 
 const S_OK: HRESULT = HRESULT(0);
 const S_FALSE: HRESULT = HRESULT(1);
 const E_NOTIMPL: HRESULT = HRESULT(0x8000_4001_u32 as i32);
 const E_NOINTERFACE: HRESULT = HRESULT(0x8000_4002_u32 as i32);
-const E_POINTER: HRESULT = HRESULT(0x8000_4003_u32 as i32);
-const E_FAIL: HRESULT = HRESULT(0x8000_4005_u32 as i32);
+pub(super) const E_POINTER: HRESULT = HRESULT(0x8000_4003_u32 as i32);
+pub(super) const E_FAIL: HRESULT = HRESULT(0x8000_4005_u32 as i32);
 const E_INVALIDARG: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 const AUDCLNT_E_UNSUPPORTED_FORMAT: HRESULT = HRESULT(0x8889_0008_u32 as i32);
 
@@ -88,7 +88,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // COM object plumbing.
 
 #[repr(C)]
-struct Unknown {
+pub(super) struct Unknown {
     query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
@@ -101,14 +101,14 @@ struct Com<V: 'static, T> {
     data: T,
 }
 
-trait Object {
+pub(super) trait Object {
     fn answers(iid: &GUID) -> bool;
     fn forward(&self, _iid: &GUID, _out: *mut *mut c_void) -> Option<HRESULT> {
         None
     }
 }
 
-fn create<V: 'static, T>(vtbl: &'static V, data: T) -> *mut c_void {
+pub(super) fn create<V: 'static, T>(vtbl: &'static V, data: T) -> *mut c_void {
     Box::into_raw(Box::new(Com {
         vtbl,
         refs: AtomicU32::new(1),
@@ -117,7 +117,7 @@ fn create<V: 'static, T>(vtbl: &'static V, data: T) -> *mut c_void {
     .cast()
 }
 
-unsafe fn data<'a, V: 'static, T>(this: *mut c_void) -> &'a T {
+pub(super) unsafe fn data<'a, V: 'static, T>(this: *mut c_void) -> &'a T {
     // SAFETY: `this` is one of our `Com<V, T>` objects, alive while the caller holds a reference.
     unsafe { &(*this.cast::<Com<V, T>>()).data }
 }
@@ -165,7 +165,7 @@ unsafe extern "system" fn release<V: 'static, T>(this: *mut c_void) -> u32 {
     }
 }
 
-const fn unknown<V: 'static, T: Object>() -> Unknown {
+pub(super) const fn unknown<V: 'static, T: Object>() -> Unknown {
     Unknown {
         query_interface: query_interface::<V, T>,
         add_ref: add_ref::<V, T>,
@@ -192,94 +192,7 @@ static OBJECT_FORMAT: WAVEFORMATEX = WAVEFORMATEX {
     cbSize: 0,
 };
 
-// The enumerator and device wrappers.
-
-#[repr(C)]
-struct EnumeratorVtbl {
-    base: Unknown,
-    EnumAudioEndpoints: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void) -> HRESULT,
-    GetDefaultAudioEndpoint: unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> HRESULT,
-    GetDevice: unsafe extern "system" fn(*mut c_void, *const u16, *mut *mut c_void) -> HRESULT,
-    RegisterEndpointNotificationCallback: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
-    UnregisterEndpointNotificationCallback: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
-}
-
-struct Enumerator {
-    inner: IMMDeviceEnumerator,
-}
-
-impl Object for Enumerator {
-    fn answers(iid: &GUID) -> bool {
-        *iid == IMMDeviceEnumerator::IID
-    }
-    fn forward(&self, iid: &GUID, out: *mut *mut c_void) -> Option<HRESULT> {
-        // SAFETY: `out` was checked by the caller.
-        Some(unsafe { (Interface::vtable(&self.inner).base__.QueryInterface)(self.inner.as_raw(), iid, out) })
-    }
-}
-
-static ENUMERATOR_VTBL: EnumeratorVtbl = EnumeratorVtbl {
-    base: unknown::<EnumeratorVtbl, Enumerator>(),
-    EnumAudioEndpoints: enumerator_enum,
-    GetDefaultAudioEndpoint: enumerator_default,
-    GetDevice: enumerator_device,
-    RegisterEndpointNotificationCallback: enumerator_register,
-    UnregisterEndpointNotificationCallback: enumerator_unregister,
-};
-
-unsafe extern "system" fn enumerator_enum(this: *mut c_void, flow: i32, state: u32, out: *mut *mut c_void) -> HRESULT {
-    // SAFETY: our object; the host's method gets the title's own arguments.
-    unsafe {
-        let e = data::<EnumeratorVtbl, Enumerator>(this);
-        (Interface::vtable(&e.inner).EnumAudioEndpoints)(e.inner.as_raw(), EDataFlow(flow), DEVICE_STATE(state), out)
-    }
-}
-
-unsafe extern "system" fn enumerator_default(this: *mut c_void, flow: i32, role: i32, out: *mut *mut c_void) -> HRESULT {
-    if out.is_null() {
-        return E_POINTER;
-    }
-    // SAFETY: our object; `out` checked above.
-    unsafe {
-        let e = data::<EnumeratorVtbl, Enumerator>(this);
-        let hr = (Interface::vtable(&e.inner).GetDefaultAudioEndpoint)(e.inner.as_raw(), EDataFlow(flow), ERole(role), out);
-        wrap_device(hr, out)
-    }
-}
-
-unsafe extern "system" fn enumerator_device(this: *mut c_void, id: *const u16, out: *mut *mut c_void) -> HRESULT {
-    if out.is_null() {
-        return E_POINTER;
-    }
-    // SAFETY: our object; `out` checked above.
-    unsafe {
-        let e = data::<EnumeratorVtbl, Enumerator>(this);
-        let hr = (Interface::vtable(&e.inner).GetDevice)(e.inner.as_raw(), windows::core::PCWSTR(id), out);
-        wrap_device(hr, out)
-    }
-}
-
-unsafe extern "system" fn enumerator_register(this: *mut c_void, client: *mut c_void) -> HRESULT {
-    // SAFETY: our object; the title's callback object goes to the host unchanged.
-    unsafe {
-        let e = data::<EnumeratorVtbl, Enumerator>(this);
-        match IMMNotificationClient::from_raw_borrowed(&client) {
-            Some(c) => e.inner.RegisterEndpointNotificationCallback(c).into(),
-            None => E_POINTER,
-        }
-    }
-}
-
-unsafe extern "system" fn enumerator_unregister(this: *mut c_void, client: *mut c_void) -> HRESULT {
-    // SAFETY: as above.
-    unsafe {
-        let e = data::<EnumeratorVtbl, Enumerator>(this);
-        match IMMNotificationClient::from_raw_borrowed(&client) {
-            Some(c) => e.inner.UnregisterEndpointNotificationCallback(c).into(),
-            None => E_POINTER,
-        }
-    }
-}
+// The output device wrapper.
 
 #[repr(C)]
 struct DeviceVtbl {
@@ -312,15 +225,13 @@ static DEVICE_VTBL: DeviceVtbl = DeviceVtbl {
     GetState: device_state,
 };
 
-unsafe fn wrap_device(hr: HRESULT, out: *mut *mut c_void) -> HRESULT {
-    // SAFETY: on success `*out` is the host's new IMMDevice, which we take over.
-    unsafe {
-        if hr.is_ok() && !(*out).is_null() {
-            let inner = IMMDevice::from_raw(*out);
-            *out = create(&DEVICE_VTBL, Device { inner });
-        }
-    }
-    hr
+pub(super) fn enabled() -> bool {
+    CONFIG.enabled
+}
+
+pub(super) fn stereo_device(inner: IMMDevice) -> IMMDevice {
+    // SAFETY: the new wrapper has one reference and owns its inner device.
+    unsafe { IMMDevice::from_raw(create(&DEVICE_VTBL, Device { inner })) }
 }
 
 unsafe extern "system" fn device_activate(
@@ -370,25 +281,58 @@ unsafe extern "system" fn device_state(this: *mut c_void, out: *mut u32) -> HRES
 
 struct StreamState {
     ring: StereoRing,
-    event: usize,
+    event: OwnedHandle,
     frames: u32,
-    running: AtomicBool,
+    running: Mutex<bool>,
     objects: Mutex<Vec<Arc<ObjectState>>>,
     overflow: AtomicU64,
 }
 
 impl StreamState {
-    fn signal(&self) {
-        if self.event != 0 {
-            // SAFETY: the title's own event handle; a stale one only fails.
-            unsafe { SetEvent(self.event as *mut c_void) };
+    fn new(event: usize, cfg: &Config) -> Option<Self> {
+        // A worker snapshot can outlive the stream and the caller's handle.
+        if event == 0 || (event as isize) < 0 {
+            return None;
         }
+        let mut duplicate = std::ptr::null_mut();
+        // SAFETY: same process, writable output, retain only the right to signal.
+        let event = unsafe {
+            let process = GetCurrentProcess();
+            if DuplicateHandle(process, event as *mut c_void, process, &mut duplicate, EVENT_MODIFY_STATE, 0, 0) == 0 {
+                return None;
+            }
+            OwnedHandle::from_raw_handle(duplicate)
+        };
+        Some(Self {
+            ring: StereoRing::new((cfg.target_frames() * 4).next_power_of_two()),
+            event,
+            frames: cfg.frames,
+            running: Mutex::new(false),
+            objects: Mutex::new(Vec::new()),
+            overflow: AtomicU64::new(0),
+        })
+    }
+
+    fn signal(&self) {
+        // SAFETY: this reference keeps the duplicate alive until SetEvent returns.
+        unsafe { SetEvent(self.event.as_raw_handle()) };
     }
 
     fn wake_if_low(&self, target: usize) {
-        if self.running.load(Ordering::Acquire) && wants_pass(self.ring.len(), target) {
+        if *lock(&self.running) && wants_pass(self.ring.len(), target) {
             self.signal();
         }
+    }
+
+    fn take(&self, out: &mut [[f32; 2]]) -> usize {
+        let running = lock(&self.running);
+        if *running { self.ring.pop(out) } else { 0 }
+    }
+
+    fn reset(&self) {
+        let _running = lock(&self.running);
+        self.ring.clear();
+        self.signal();
     }
 }
 
@@ -417,17 +361,21 @@ impl Sink {
         }
     }
 
-    fn add(&self, stream: Arc<StreamState>) {
-        lock(&self.shared.streams).push(stream);
-        if !cfg!(test) && !self.shared.started.swap(true, Ordering::AcqRel) {
-            let shared = self.shared.clone();
-            if let Err(e) = std::thread::Builder::new()
-                .name("larp spatial audio".into())
-                .spawn(move || sink_main(shared))
-            {
-                tracing::warn!(error = %e, "spatial audio: output thread not started");
-            }
+    fn add(&self, stream: Arc<StreamState>, start: impl FnOnce(Arc<Shared>) -> std::io::Result<()>) -> bool {
+        // A successful activation promises that somebody will keep the engine's clock running.
+        let mut streams = lock(&self.shared.streams);
+        if self.shared.stop_event == 0 {
+            return false;
         }
+        if !self.shared.started.load(Ordering::Relaxed) {
+            if let Err(e) = start(self.shared.clone()) {
+                tracing::warn!(error = %e, "spatial audio: output thread not started");
+                return false;
+            }
+            self.shared.started.store(true, Ordering::Relaxed);
+        }
+        streams.push(stream);
+        true
     }
 
     fn remove(&self, stream: &Arc<StreamState>) {
@@ -439,14 +387,32 @@ impl Drop for Sink {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         if self.shared.stop_event != 0 {
-            // SAFETY: our event; the thread holds its own `Arc<Shared>` and closes it on exit.
+            // SAFETY: our reference keeps the event open until after this signal.
             unsafe { SetEvent(self.shared.stop_event as *mut c_void) };
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if self.stop_event != 0 {
+            // SAFETY: the last owner closes it even if no output thread was started.
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.stop_event as *mut c_void) };
         }
     }
 }
 
 fn snapshot(shared: &Shared) -> Vec<Arc<StreamState>> {
     lock(&shared.streams).clone()
+}
+
+fn start_output(shared: Arc<Shared>) -> std::io::Result<()> {
+    if !cfg!(test) {
+        std::thread::Builder::new()
+            .name("larp spatial audio".into())
+            .spawn(move || sink_main(shared))?;
+    }
+    Ok(())
 }
 
 fn sink_main(shared: Arc<Shared>) {
@@ -466,8 +432,6 @@ fn sink_main(shared: Arc<Shared>) {
         // SAFETY: balances the `CoInitializeEx` above.
         unsafe { windows::Win32::System::Com::CoUninitialize() };
     }
-    // SAFETY: the sink's event, no longer waited on by anyone.
-    unsafe { windows_sys::Win32::Foundation::CloseHandle(shared.stop_event as *mut c_void) };
 }
 
 fn drain_silently(shared: &Shared, how_long: Duration) {
@@ -475,18 +439,21 @@ fn drain_silently(shared: &Shared, how_long: Duration) {
     let target = cfg.target_frames();
     let pass = Duration::from_micros(cfg.frames as u64 * 1_000_000 / RATE as u64);
     let end = Instant::now() + how_long;
-    let mut scratch = vec![[0f32; 2]; cfg.frames as usize * 4];
+    let mut scratch = vec![[0f32; 2]; cfg.frames as usize];
     let mut next = Instant::now();
     while Instant::now() < end && !shared.stop.load(Ordering::Acquire) {
-        let streams = snapshot(shared);
-        for s in &streams {
-            while s.ring.pop(&mut scratch) == scratch.len() {}
-            s.wake_if_low(target);
-        }
+        drain_pass(shared, target, &mut scratch);
         next += pass;
         let wait = next.saturating_duration_since(Instant::now());
         // SAFETY: waits on our own event.
         unsafe { WaitForSingleObject(shared.stop_event as *mut c_void, wait.as_millis().max(1) as u32) };
+    }
+}
+
+fn drain_pass(shared: &Shared, target: usize, scratch: &mut [[f32; 2]]) {
+    for s in snapshot(shared) {
+        s.take(&mut scratch[..s.frames as usize]);
+        s.wake_if_low(target);
     }
 }
 
@@ -525,9 +492,11 @@ unsafe fn play(shared: &Shared) -> windows::core::Result<()> {
         if ready.is_null() {
             return Err(windows::core::Error::from_hresult(E_FAIL));
         }
-        let result = render(shared, &client, ready);
-        windows_sys::Win32::Foundation::CloseHandle(ready);
+        let ready = OwnedHandle::from_raw_handle(ready);
+        let result = render(shared, &client, ready.as_raw_handle());
         let _ = client.Stop();
+        drop(client);
+        drop(ready);
         result
     }
 }
@@ -565,7 +534,7 @@ unsafe fn render(shared: &Shared, client: &IAudioClient, ready: *mut c_void) -> 
             mixed[..free].fill([0.0; 2]);
             let mut got_any = 0;
             for s in &streams {
-                let got = s.ring.pop(&mut part[..free]);
+                let got = s.take(&mut part[..free]);
                 got_any = got_any.max(got);
                 for (m, p) in mixed[..got].iter_mut().zip(&part[..got]) {
                     m[0] += p[0];
@@ -739,7 +708,7 @@ impl Object for SpatialStream {
 
 impl Drop for SpatialStream {
     fn drop(&mut self) {
-        self.state.running.store(false, Ordering::Release);
+        *lock(&self.state.running) = false;
         self.sink.remove(&self.state);
     }
 }
@@ -776,22 +745,22 @@ unsafe extern "system" fn stream_service(_this: *mut c_void, _iid: *const GUID, 
 unsafe extern "system" fn stream_start(this: *mut c_void) -> HRESULT {
     // SAFETY: our object.
     let s = unsafe { data::<StreamVtbl, SpatialStream>(this) };
-    s.state.running.store(true, Ordering::Release);
+    *lock(&s.state.running) = true;
     s.state.signal();
     S_OK
 }
 
 unsafe extern "system" fn stream_stop(this: *mut c_void) -> HRESULT {
     // SAFETY: our object.
-    unsafe { data::<StreamVtbl, SpatialStream>(this).state.running.store(false, Ordering::Release) };
+    let s = unsafe { data::<StreamVtbl, SpatialStream>(this) };
+    *lock(&s.state.running) = false;
     S_OK
 }
 
 unsafe extern "system" fn stream_reset(this: *mut c_void) -> HRESULT {
     // SAFETY: our object.
     let s = unsafe { data::<StreamVtbl, SpatialStream>(this) };
-    s.state.ring.request_flush();
-    s.state.signal();
+    s.state.reset();
     S_OK
 }
 
@@ -1010,15 +979,11 @@ unsafe extern "system" fn client_activate(
             return E_INVALIDARG;
         }
         let cfg = &*CONFIG;
-        let state = Arc::new(StreamState {
-            ring: StereoRing::new((cfg.target_frames() * 4).next_power_of_two()),
-            event: a.event,
-            frames: cfg.frames,
-            running: AtomicBool::new(false),
-            objects: Mutex::new(Vec::new()),
-            overflow: AtomicU64::new(0),
-        });
-        client.sink.add(state.clone());
+        let Some(state) = StreamState::new(a.event, cfg) else { return E_INVALIDARG };
+        let state = Arc::new(state);
+        if !client.sink.add(state.clone(), start_output) {
+            return E_FAIL;
+        }
         tracing::info!(
             bed = ?bed_types(a.static_mask),
             category = a.category,
@@ -1081,54 +1046,6 @@ unsafe extern "system" fn formats_get(_this: *mut c_void, index: u32, out: *mut 
     S_OK
 }
 
-// The hook.
-
-type CoCreateInstanceFn =
-    unsafe extern "system" fn(*const GUID, *mut c_void, u32, *const GUID, *mut *mut c_void) -> HRESULT;
-
-fn host_create_instance() -> Option<CoCreateInstanceFn> {
-    static REAL: OnceLock<Option<usize>> = OnceLock::new();
-    let found = *REAL.get_or_init(|| crate::host::function("api-ms-win-core-com-l1-1-0.dll", "CoCreateInstance"));
-    // SAFETY: the host's `CoCreateInstance` has exactly this signature.
-    found.map(|p| unsafe { std::mem::transmute::<usize, CoCreateInstanceFn>(p) })
-}
-
-/// The title's `CoCreateInstance`: the host's, with the device enumerator it
-/// returns wrapped when the bridge is on.
-extern "system" fn CoCreateInstance(
-    clsid: *const GUID,
-    outer: *mut c_void,
-    context: u32,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
-    let Some(real) = host_create_instance() else {
-        return E_FAIL;
-    };
-    // SAFETY: the title's own arguments go to the host unchanged.
-    let hr = unsafe { real(clsid, outer, context, iid, out) };
-    if !hr.is_ok() || out.is_null() || clsid.is_null() || iid.is_null() || !CONFIG.enabled {
-        return hr;
-    }
-    // SAFETY: valid pointers on success; the new interface is the host's enumerator, which we take over.
-    unsafe {
-        if *clsid == MMDeviceEnumerator && *iid == IMMDeviceEnumerator::IID && !(*out).is_null() {
-            let inner = IMMDeviceEnumerator::from_raw(*out);
-            *out = create(&ENUMERATOR_VTBL, Enumerator { inner });
-            tracing::debug!("spatial audio: MMDeviceEnumerator wrapped");
-        }
-    }
-    hr
-}
-
-pub(crate) fn module() -> HleModule {
-    HleModule {
-        name: "spatial",
-        dlls: &["api-ms-win-core-com-*", "ole32.dll"],
-        exports: vec![hle_export!(CoCreateInstance)],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,6 +1063,81 @@ mod tests {
     fn signalled(event: *mut c_void) -> bool {
         // SAFETY: waits on our own event without blocking.
         unsafe { WaitForSingleObject(event, 0) == 0 }
+    }
+
+    fn test_event() -> OwnedHandle {
+        // SAFETY: a fresh, unnamed event. The test owns the returned handle.
+        unsafe {
+            let raw = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+            assert!(!raw.is_null());
+            OwnedHandle::from_raw_handle(raw)
+        }
+    }
+
+    fn test_stream(event: &OwnedHandle) -> Arc<StreamState> {
+        Arc::new(StreamState::new(event.as_raw_handle() as usize, &Config::default()).unwrap())
+    }
+
+    #[test]
+    fn the_last_snapshot_can_signal_after_the_caller_releases_its_event() {
+        assert!(StreamState::new(0, &Config::default()).is_none());
+        assert!(StreamState::new(usize::MAX, &Config::default()).is_none());
+        let original = test_event();
+        let observer = original.try_clone().unwrap();
+        let sink = Sink::new();
+        let stream = test_stream(&original);
+        assert_ne!(original.as_raw_handle(), stream.event.as_raw_handle());
+        assert!(sink.add(stream.clone(), |_| Ok(())));
+        let worker = snapshot(&sink.shared);
+        sink.remove(&stream);
+        drop(stream);
+        drop(original);
+        assert!(!signalled(observer.as_raw_handle()));
+        worker[0].signal();
+        assert!(signalled(observer.as_raw_handle()));
+    }
+
+    #[test]
+    fn silent_recovery_drains_one_pass_and_stop_preserves_the_queue() {
+        let sink = Sink::new();
+        let event = test_event();
+        let stream = test_stream(&event);
+        assert!(sink.add(stream.clone(), |_| Ok(())));
+        let target = Config::default().target_frames();
+        let pass = stream.frames as usize;
+        let mut scratch = vec![[0.0; 2]; target];
+        assert_eq!(stream.ring.push(&vec![[0.25; 2]; target]), target);
+        assert_eq!(stream.take(&mut scratch), 0);
+        drain_pass(&sink.shared, target, &mut scratch);
+        assert_eq!(stream.ring.len(), target);
+        assert!(scratch.iter().all(|v| *v == [0.0; 2]));
+        assert!(!signalled(event.as_raw_handle()));
+        *lock(&stream.running) = true;
+        for _ in 0..200 {
+            drain_pass(&sink.shared, target, &mut scratch);
+            assert_eq!(stream.ring.len(), target - pass);
+            assert!(signalled(event.as_raw_handle()));
+            assert_eq!(stream.ring.push(&scratch[..pass]), pass);
+        }
+        *lock(&stream.running) = false;
+        stream.reset();
+        assert_eq!(stream.ring.push(&[[0.5, 0.75]]), 1);
+        assert_eq!(stream.take(&mut scratch), 0);
+        *lock(&stream.running) = true;
+        assert_eq!(stream.take(&mut scratch), 1);
+        assert_eq!(scratch[0], [0.5, 0.75]);
+    }
+
+    #[test]
+    fn a_failed_worker_does_not_leave_a_stream_waiting_or_prevent_retry() {
+        let sink = Sink::new();
+        let stream = test_stream(&test_event());
+        assert!(!sink.add(stream.clone(), |_| Err(std::io::Error::other("simulated failure"))));
+        assert!(snapshot(&sink.shared).is_empty());
+        assert!(sink.add(stream.clone(), |_| Ok(())));
+        assert!(sink.add(stream.clone(), |_| panic!("already running")));
+        sink.remove(&stream);
+        assert!(snapshot(&sink.shared).is_empty());
     }
 
     #[test]
@@ -1223,7 +1215,8 @@ mod tests {
                 assert_eq!(signalled(event), low, "event after {pushed} of {target}");
             }
             let s = data::<StreamVtbl, SpatialStream>(stream.as_raw());
-            assert_eq!(s.state.ring.len(), target);
+            assert_eq!(s.state.ring.len(), pushed);
+            assert!((target..target + cfg.frames as usize).contains(&pushed));
             let mut out = [[0f32; 2]; 4];
             assert_eq!(s.state.ring.pop(&mut out), 4);
             assert_eq!(out[0], [0.5, 0.125]);
@@ -1235,28 +1228,6 @@ mod tests {
             stream.Stop().unwrap();
             drop(stream);
             windows_sys::Win32::Foundation::CloseHandle(event);
-        }
-    }
-
-    #[test]
-    #[ignore = "uses the machine's audio service (read-only: activates, never plays)"]
-    fn the_enumerator_wrapper_swaps_only_the_spatial_client() {
-        // SAFETY: COM on the test thread; the host's enumerator is wrapped like the hook does.
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let real: IMMDeviceEnumerator =
-                windows::Win32::System::Com::CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
-            let wrapped = IMMDeviceEnumerator::from_raw(create(&ENUMERATOR_VTBL, Enumerator { inner: real }));
-            let device = wrapped.GetDefaultAudioEndpoint(eRender, eConsole).unwrap();
-            let id = device.GetId().unwrap().to_string().unwrap();
-            assert!(id.starts_with("{0.0.0.00000000}"), "{id}");
-            let audio: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
-            let mix = audio.GetMixFormat().unwrap();
-            assert!((*mix).nChannels >= 1);
-            windows::Win32::System::Com::CoTaskMemFree(Some(mix as *const _));
-            let spatial: ISpatialAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
-            assert_eq!(spatial.GetMaxDynamicObjectCount().unwrap(), 0);
-            assert!(wrapped.EnumAudioEndpoints(eRender, windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE).unwrap().GetCount().unwrap() >= 1);
         }
     }
 
@@ -1307,20 +1278,6 @@ mod tests {
             drop(c);
             thread.join().unwrap();
             windows_sys::Win32::Foundation::CloseHandle(event);
-        }
-    }
-
-    #[test]
-    fn only_cocreateinstance_is_taken_from_the_com_api_set() {
-        use larp_loader::Provenance;
-        use larp_pe::ImportSymbol;
-        let resolver = crate::HleResolver::default();
-        let name = |n: &str| ImportSymbol::Name { hint: 0, name: n.into() };
-        for dll in ["api-ms-win-core-com-l1-1-0.dll", "ole32.dll"] {
-            assert_eq!(resolver.classify(dll, &name("CoCreateInstance")), Some(Provenance::Hle), "{dll}");
-        }
-        for n in ["CoInitializeEx", "CoTaskMemFree", "PropVariantClear", "CoCreateGuid"] {
-            assert_eq!(resolver.classify("api-ms-win-core-com-l1-1-0.dll", &name(n)), Some(Provenance::Host), "{n}");
         }
     }
 }

@@ -1,4 +1,6 @@
+// VODKA Continued, 2026-12-29. Respect Normal's thread overrides (skuza-oss, b7669275 and a89d025b).
 //! The game's threads and the process they run in (docs/PC_SYSTEM.md, "Threads").
+//! The default placement described below can be overridden with `LARP_CORES=title`.
 //!
 //! The engine numbers fourteen console processors. Windows places its threads within a preferred set of host cores where one stands out.
 //! What its arithmetic counts on is kept: numbers next to nothing are nothing.
@@ -15,14 +17,31 @@ use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, 
 
 use super::imports::Ours;
 
+pub(super) mod affinity;
+mod audio;
+
+#[path = "../../../../../crates/larp-hle/src/modules/placement/boost.rs"]
+mod boost;
+
 pub(super) fn imports() -> Vec<Ours> {
     const THREADS: &str = "api-ms-win-core-processthreads-l1-1-0.dll";
     vec![
         (THREADS, "CreateThread", create as *const () as usize),
         (THREADS, "SetThreadPriority", priority as *const () as usize),
-        ("api-ms-win-core-processthreads-l1-1-2.dll", "SetProcessPriorityBoost", boost as *const () as usize),
+        ("api-ms-win-core-processthreads-l1-1-2.dll", "SetProcessPriorityBoost", process_boost as *const () as usize),
         ("api-ms-win-core-processtopology-l1-1-0.dll", "SetThreadGroupAffinity", place as *const () as usize),
     ]
+}
+
+pub(super) fn entry(name: &str) -> Option<(&'static str, usize)> {
+    let address = match name {
+        "CreateThread" => create as *const (),
+        "SetThreadPriority" => priority as *const (),
+        "SetProcessPriorityBoost" => process_boost as *const (),
+        "SetThreadGroupAffinity" => return Some(("api-ms-win-core-processtopology-", place as *const () as usize)),
+        _ => return None,
+    };
+    Some(("api-ms-win-core-processthreads-", address as usize))
 }
 
 /// What the process asks of Windows for as long as the game runs. On its first thread, before there is a window.
@@ -41,6 +60,10 @@ pub(super) fn process() {
         timeBeginPeriod(1);
         // The screen stays on. (Somebody with a gamepad touches neither keys nor mouse.)
         SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    }
+    if boost::title_only() {
+        // SAFETY: the main game thread registers itself before game code starts.
+        boost::track_title_thread(unsafe { GetCurrentThread() });
     }
     near_nothing_is_nothing();
     place_engine_thread();
@@ -214,9 +237,15 @@ fn bind_current(mask: usize) -> usize {
 }
 
 /// On this thread numbers too small to be written in the usual way count as zero, as in every thread of the game's on the console.
-fn near_nothing_is_nothing() {
+pub(super) fn near_nothing_is_nothing() {
     const RESULTS: u32 = 0x8000;
     const OPERANDS: u32 = 0x0040;
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    if *KEEP.get_or_init(|| {
+        std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"))
+    }) {
+        return;
+    }
     let mut control = 0u32;
     // SAFETY: the thread's own control word for such arithmetic.
     unsafe {
@@ -234,10 +263,14 @@ struct Begins {
 unsafe extern "system" fn begins(at: *mut c_void) -> u32 {
     // SAFETY: made by `create` for this thread alone.
     let Begins { routine, own } = *unsafe { Box::from_raw(at.cast::<Begins>()) };
+    audio::begin();
     near_nothing_is_nothing();
     place_engine_thread();
     // SAFETY: the engine's routine, with what it wants to have there.
-    routine.map_or(0, |routine| unsafe { routine(own) })
+    let result = routine.map_or(0, |routine| unsafe { routine(own) });
+    audio::finish();
+    boost::finished();
+    result
 }
 
 unsafe extern "system" fn create(
@@ -249,42 +282,66 @@ unsafe extern "system" fn create(
     number: *mut u32,
 ) -> HANDLE {
     let at = Box::into_raw(Box::new(Begins { routine, own }));
-    // SAFETY: as the engine asked, with ours in front.
+    let track = boost::title_only();
+    let start_flags = if track { flags | CREATE_SUSPENDED } else { flags };
+    // SAFETY: register a newly created thread before the game can run or close its handle.
     unsafe {
-        let thread = CreateThread(security, stack, Some(begins), at.cast(), flags, number);
+        let thread = CreateThread(security, stack, Some(begins), at.cast(), start_flags, number);
         if thread.is_null() {
             drop(Box::from_raw(at));
+        } else if track {
+            boost::track_title_thread(thread);
+            if flags & CREATE_SUSPENDED == 0 {
+                ResumeThread(thread);
+            }
         }
         thread
     }
 }
 
-/// How high a thread may stand where there are few processors: the engine's many threads far above the rest would leave the driver's none.
-fn at_most(wish: i32, processors: usize) -> i32 {
-    const FEW: usize = 12;
-    if processors <= FEW && (THREAD_PRIORITY_ABOVE_NORMAL + 1..THREAD_PRIORITY_TIME_CRITICAL).contains(&wish) {
-        THREAD_PRIORITY_ABOVE_NORMAL
-    } else {
+/// Keep the small-pool default unless the player asks for a particular cap or turns it off.
+fn priority_limit(setting: Option<&str>, processors: usize) -> Option<i32> {
+    if let Some(value) = setting.map(str::trim) {
+        if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        if let Ok(limit) = value.parse::<i32>() {
+            return Some(limit.clamp(THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_TIME_CRITICAL));
+        }
+    }
+    (processors <= 12).then_some(THREAD_PRIORITY_ABOVE_NORMAL)
+}
+
+fn at_most(wish: i32, limit: Option<i32>) -> i32 {
+    if wish >= THREAD_PRIORITY_TIME_CRITICAL {
         wish
+    } else {
+        limit.map_or(wish, |cap| wish.min(cap))
     }
 }
 
 extern "system" fn priority(thread: HANDLE, wish: i32) -> i32 {
-    static PROCESSORS: OnceLock<usize> = OnceLock::new();
-    let processors = *PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    // SAFETY: the engine's thread.
-    unsafe { SetThreadPriority(thread, at_most(wish, processors)) }
+    static LIMIT: OnceLock<Option<i32>> = OnceLock::new();
+    let limit = *LIMIT.get_or_init(|| {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+        priority_limit(
+            std::env::var("LARP_TITLE_PRIORITY_MAX").ok().as_deref(),
+            processors,
+        )
+    });
+    audio::set_priority(thread, at_most(wish, limit))
 }
 
-/// (Windows lifts a thread that was just woken a little. The console's games do without.)
-extern "system" fn boost(_process: HANDLE, _off: i32) -> i32 {
-    1
+extern "system" fn process_boost(process: HANDLE, off: i32) -> i32 {
+    boost::request(off, || {
+        // SAFETY: forward the original handle and flag when the game controls process policy.
+        unsafe { SetProcessPriorityBoost(process, off) }
+    })
 }
 
-/// The thread stays where Windows puts it.
-extern "system" fn place(thread: HANDLE, _wish: *const GROUP_AFFINITY, before: *mut GROUP_AFFINITY) -> i32 {
-    // SAFETY: the engine's thread, and its room for the answer.
-    if before.is_null() { 1 } else { unsafe { GetThreadGroupAffinity(thread, before) } }
+extern "system" fn place(thread: HANDLE, wish: *const GROUP_AFFINITY, before: *mut GROUP_AFFINITY) -> i32 {
+    // SAFETY: the game supplies a GROUP_AFFINITY and optional room for the previous one.
+    unsafe { affinity::place(thread, wish, before) }
 }
 
 #[cfg(test)]
@@ -433,27 +490,94 @@ mod tests {
             assert!(!thread.is_null());
             WaitForSingleObject(thread, INFINITE);
             let mut code = 0;
-            assert!(GetExitCodeThread(thread, &mut code) != 0 && code == 41);
+            let received = GetExitCodeThread(thread, &mut code);
+            windows_sys::Win32::Foundation::CloseHandle(thread);
+            assert!(received != 0 && code == 41);
         }
-        assert_eq!((seen, control()), (0x8040, 0));
+        let keep =
+            std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"));
+        assert_eq!((seen, control()), (if keep { 0 } else { 0x8040 }, 0));
     }
 
     #[test]
     fn few_processors_hold_priorities_down() {
         let all = [-15, -1, 0, 1, 2, 15];
-        assert_eq!(all.map(|wish| at_most(wish, 8)), [-15, -1, 0, 1, 1, 15]);
-        assert_eq!(all.map(|wish| at_most(wish, 16)), all);
+        for setting in [None, Some(""), Some("bad"), Some("2147483648")] {
+            assert_eq!(
+                all.map(|wish| at_most(wish, priority_limit(setting, 12))),
+                [-15, -1, 0, 1, 1, 15]
+            );
+            assert_eq!(
+                all.map(|wish| at_most(wish, priority_limit(setting, 13))),
+                all
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_limits_spare_time_critical_threads_and_never_raise_a_priority() {
+        for value in [" OFF ", "none", "NoNe"] {
+            assert_eq!(priority_limit(Some(value), 8), None);
+        }
+        assert_eq!(priority_limit(Some("19"), 8), Some(15));
+        assert_eq!(priority_limit(Some(" +2 "), 8), Some(2));
+        assert_eq!(priority_limit(Some("-3"), 20), Some(-2));
+        let cap = priority_limit(Some(" -1 "), 20);
+        let all = [-15, -2, -1, 0, 1, 2, 14, 15, 16];
+        assert_eq!(
+            all.map(|wish| at_most(wish, cap)),
+            [-15, -2, -1, -1, -1, -1, -1, 15, 16]
+        );
+    }
+
+    #[test]
+    fn title_tracking_precedes_the_game_routine_and_preserves_suspension() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        const CHILD: &str = "VODKA_TEST_WAKE_THREADS";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "system::threads::tests::title_tracking_precedes_the_game_routine_and_preserves_suspension"])
+                .env(CHILD, "1")
+                .env("LARP_PRIORITY_BOOST", "title")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        unsafe extern "system" fn routine(_: *mut c_void) -> u32 {
+            boost::snapshot().1 as u32
+        }
+        // SAFETY: the child owns both worker handles. No request changes the host's boost policy.
+        unsafe {
+            boost::track_title_thread(GetCurrentThread());
+            for flags in [CREATE_SUSPENDED, 0] {
+                let worker = create(null(), 0, Some(routine), null_mut(), flags, null_mut());
+                assert!(!worker.is_null());
+                if flags == CREATE_SUSPENDED {
+                    assert_eq!(boost::snapshot(), (None, 2));
+                    assert_eq!(WaitForSingleObject(worker, 0), WAIT_TIMEOUT);
+                    assert_eq!(ResumeThread(worker), 1);
+                }
+                assert_eq!(WaitForSingleObject(worker, 5000), WAIT_OBJECT_0);
+                let mut seen = 0;
+                assert_ne!(GetExitCodeThread(worker, &mut seen), 0);
+                CloseHandle(worker);
+                assert_eq!(seen, 2);
+                assert_eq!(boost::snapshot(), (None, 1));
+            }
+        }
+        boost::finished();
+        assert_eq!(boost::snapshot(), (None, 0));
     }
 
     #[test]
     fn places_are_asked_for_and_not_taken() {
-        // SAFETY: this thread, and room for the answer.
-        unsafe {
-            let (mut now, mut before): (GROUP_AFFINITY, GROUP_AFFINITY) = (std::mem::zeroed(), std::mem::zeroed());
-            let wish = GROUP_AFFINITY { Mask: 1, Group: 0, Reserved: [0; 3] };
-            assert_eq!(place(GetCurrentThread(), &wish, &mut before), 1);
-            assert!(GetThreadGroupAffinity(GetCurrentThread(), &mut now) != 0);
-            assert!(before.Mask == now.Mask && now.Mask.count_ones() > 1);
-        }
+        let wish = GROUP_AFFINITY { Mask: 1, Group: 0, Reserved: [0; 3] };
+        let result = affinity::request(false, Some(wish), || panic!(), |_| panic!(), || 7);
+        assert_eq!(result, 7);
     }
 }

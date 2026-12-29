@@ -113,6 +113,7 @@ function statusText(): [string, string] {
 function activityText(): string {
   if (state.stopping) return t('Stopping…')
   if (state.process?.active) {
+    if (state.process.waitingForGame && !state.process.preparing) return t('Starting…')
     if (state.process.native) return t('Native game running')
     if (state.process.kind === 'profile') return t('NV Profile…')
     if (preparesShaders(state.process)) return t('Preparing shaders')

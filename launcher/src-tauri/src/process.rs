@@ -80,6 +80,8 @@ struct Status {
     total: Option<u64>,
     /// The game is to start in this run, but shaders are being prepared for it first.
     preparing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting_for_game: bool,
     failed: bool,
     cancelled: bool,
     startup_error: Option<StartupError>,

@@ -1151,6 +1151,26 @@ fn restart_child() {
 
 #[cfg(windows)]
 #[test]
+fn start_signal_requires_verified_files_and_a_successful_spawn() {
+    let dir = Folder::new("failed-start");
+    for hosted in [false, true] {
+        for valid in [false, true] {
+            let mut started = false;
+            let log = (!hosted).then(|| play_log(&dir.0).unwrap());
+            let result = play(
+                |_| Command::new(dir.0.join("absent.exe")),
+                log,
+                || if valid { Ok(()) } else { Err(io::Error::other("changed")) },
+                || started = true,
+            );
+            assert!(result.is_err());
+            assert!(!started, "hosted={hosted}, verified={valid}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn native_replacements_report_their_own_exit_and_keep_one_log() {
     for (actions, success) in [
         (&["ok"][..], true),
@@ -1164,6 +1184,7 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
         let folder = Folder::new("restart");
         let (name, log) = play_log(&folder.0).unwrap();
         let mut calls = 0usize;
+        let mut started = false;
         let result = play(
             |args| {
                 assert_eq!(args, calls.checked_sub(1).map(|i| actions[i]));
@@ -1175,7 +1196,9 @@ fn native_replacements_report_their_own_exit_and_keep_one_log() {
             },
             Some((name.clone(), log)),
             || Ok(()),
+            || started = true,
         );
+        assert!(started);
         assert_eq!(calls, actions.len());
         assert_eq!(result.is_ok(), success, "{actions:?}: {result:?}");
         let contents = fs::read_to_string(folder.0.join(name)).unwrap();
@@ -1685,6 +1708,7 @@ fn changed_helper_stops_a_supervised_replacement_before_spawn() {
             }
             Ok(())
         },
+        || {},
     ).unwrap_err();
     assert_eq!(checks, 2);
     assert_eq!(err.to_string(), "changed helper");
@@ -1834,6 +1858,7 @@ fn vise_is_rechecked_before_a_supervised_replacement() {
         },
         Some((name.clone(), log)),
         || session.verify_play(),
+        || {},
     ).unwrap_err();
     assert!(err.to_string().contains("VISE changed"));
     let contents = fs::read_to_string(dir.0.join(name)).unwrap();

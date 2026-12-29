@@ -111,6 +111,7 @@ impl Status {
             done: None,
             total: None,
             preparing: false,
+            waiting_for_game: false,
             failed: false,
             cancelled: false,
             startup_error: None,
@@ -124,6 +125,7 @@ impl Operation {
     // Keep the slot reserved until that event has been published.
     fn finish(self, mut status: Status, message: String, emit: impl FnOnce(&Status)) {
         status.active = false;
+        status.waiting_for_game = false;
         status.message = message;
         emit(&status);
     }
@@ -315,6 +317,10 @@ impl Runner {
         }
         let runner = self.clone();
         let operation = slot.take().expect("start reserved the operation");
+        #[cfg(windows)]
+        {
+            output.status.waiting_for_game = kind == Kind::Play && hosted::chosen(&config, kind);
+        }
         output.message(format!("Starting {}", kind.label()));
         let ends = EndOnPanic {
             history: self.history.clone(),
@@ -686,14 +692,16 @@ impl Runner {
                     }
                 }
                 #[cfg(windows)]
-                if native && output.status.kind == Kind::Play {
+                if native && !guest_started && exit.is_none() && output.status.kind == Kind::Play {
                     match hosted::stage(line) {
                         Some(hosted::Stage::Preparing) => {
                             output.status.preparing = true;
                             update = Some("Preparing shaders".into());
                         }
                         Some(hosted::Stage::Started) => {
+                            guest_started = true;
                             output.status.preparing = false;
+                            output.status.waiting_for_game = false;
                             output.status.done = None;
                             output.status.total = None;
                             update = Some("Game running".into());

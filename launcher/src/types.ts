@@ -237,6 +237,7 @@ export interface ProcessStatus {
   total: number | null
   /** The game is to start in this run, but shaders are being prepared for it first. */
   preparing?: boolean
+  waitingForGame?: boolean
   failed: boolean
   cancelled: boolean
   startupError: 'agility' | 'gameBuild' | 'enhancedBarriers' | { d3d12: number } | null

@@ -329,6 +329,60 @@ fn menu_label(vk: u8) -> Option<String> {
     Some(choice.text.to_ascii_uppercase())
 }
 
+// Keep the helper's output private. Only the first game start changes the
+// desktop clock and window, even if the game asks its helper to restart.
+#[derive(Default)]
+struct DesktopPlay {
+    started: bool,
+    last_key_check: Option<Instant>,
+    clock: Option<crate::playtime::Session>,
+}
+
+impl DesktopPlay {
+    fn confirmed(&mut self, line: Option<&Line>, runner: &Runner, base: &Path, now: Instant) -> bool {
+        if self.started {
+            return false;
+        }
+        if line.and_then(hosted::stage) != Some(hosted::Stage::Started) {
+            // Older separate helpers are silent. Only the game writes the live key.
+            if self.last_key_check.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+                return false;
+            }
+            self.last_key_check = Some(now);
+            if runner.native_menu_key().is_none() {
+                return false;
+            }
+        }
+        self.started = true;
+        self.clock = crate::playtime::Session::start(base, Kind::Play, false, now);
+        true
+    }
+
+    fn observe(&mut self, now: Instant, poll: &Result<Option<ExitStatus>>) -> bool {
+        self.clock.as_mut().is_some_and(|clock| clock.observe(now, poll))
+    }
+}
+
+fn native_outcome(status: &mut Status, stopped: bool, result: &Result<ExitStatus>) -> crate::diagnostics::Outcome {
+    use crate::diagnostics::Outcome;
+    status.cancelled = stopped && result.is_ok();
+    status.failed = !status.cancelled && !result.as_ref().is_ok_and(|exit| exit.success());
+    if status.cancelled {
+        Outcome::Stopped
+    } else if status.failed {
+        Outcome::Failed("Native play failed.".into())
+    } else {
+        Outcome::Finished
+    }
+}
+
+fn failure_output(mut stderr: impl Read) -> Vec<u8> {
+    let mut prefix = Vec::new();
+    let _ = (&mut stderr).take(2048).read_to_end(&mut prefix);
+    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+    prefix
+}
+
 impl Runner {
     pub fn native_menu_key(&self) -> Option<String> {
         let active = self.active.lock().unwrap();
@@ -339,13 +393,48 @@ impl Runner {
     pub fn start_native(
         &self, app: AppHandle, base: &Path, config: Config, shared: Option<&crate::bindings::Source>,
     ) -> Result<()> {
+        self.native_attempt(|slot| self.launch_native(slot, app, base, config, shared))
+    }
+
+    fn native_attempt(
+        &self, launch: impl FnOnce(&mut Option<(EndOnPanic, Operation)>) -> Result<()>,
+    ) -> Result<()> {
+        let operation = self.reserve(Kind::Play)?;
+        let attempt = self.history.lock().unwrap().begin(Kind::Play);
+        let ends = EndOnPanic { history: self.history.clone(), attempt };
+        let mut slot = Some((ends, operation));
+        self.history.lock().unwrap().adjusted(attempt, "Play native (Series X), desktop defaults only");
+        let result = launch(&mut slot);
+        if let Err(error) = &result {
+            // A path error may contain player data. Keep the original error local.
+            let outcome = if error.is::<Cancelled>() {
+                crate::diagnostics::Outcome::Stopped
+            } else {
+                crate::diagnostics::Outcome::Failed("Native play could not start.".into())
+            };
+            self.history.lock().unwrap().end(attempt, outcome);
+        }
+        result
+    }
+
+    // Sample Stop with the nonblocking poll, before final writes and UI events.
+    fn native_poll(
+        &self, poll: impl FnOnce() -> std::io::Result<Option<ExitStatus>>,
+    ) -> (Result<Option<ExitStatus>>, bool) {
+        let active = self.active.lock().unwrap();
+        (poll().map_err(anyhow::Error::from), active.cancelled)
+    }
+
+    fn launch_native(
+        &self, slot: &mut Option<(EndOnPanic, Operation)>, app: AppHandle, base: &Path,
+        config: Config, shared: Option<&crate::bindings::Source>,
+    ) -> Result<()> {
         // The separate play button must respect the same startup limits as Renderer.
         let hardware = crate::hardware::detect();
         // Standalone play does not forward the hosted launcher’s custom environment.
         if let Some(why) = super::hosted::refused(&hardware.arch, &hardware.os, false) {
             anyhow::bail!(why);
         }
-        let operation = self.reserve(Kind::Play)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let root = launcher.parent().context("Missing launcher folder")?;
         let mut installation = crate::instance::lock_runner(&app, root, &launcher)?;
@@ -365,13 +454,19 @@ impl Runner {
         config::validate_path("gameDir", &saved.paths.game_dir)?;
         // As for hosted play, ignore NVIDIA choices on other adapters for this run only.
         configure_for_vendor(&mut saved, Kind::Play, hardware.vendor_id)?;
+        // The separate button always starts Native, even from a Normal profile.
+        let mut defaults = saved.launch.clone();
+        defaults.renderer = "native".into();
+        defaults.console = "series-x".into();
+        let attempt = slot.as_ref().unwrap().0.attempt;
+        self.history.lock().unwrap().snapshot(attempt, &defaults, None);
         let (id, stop) = stop_event()?;
         let shortcuts = Channel::connect(&id, Some(launch_defaults(&saved))).ok();
         let mut cmd = play_command(&helper, &saved, &id, base, shared)?;
         desktop_packages(&mut cmd, &saved.launch, &hardware.arch);
         cmd.current_dir(helper.parent().unwrap())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         {
             let mut active = self.active.lock().unwrap();
@@ -380,26 +475,73 @@ impl Runner {
             active.native_shortcuts = shortcuts;
         }
         let since = SystemTime::now();
-        let child = installation.spawn(cmd)?;
+        let mut child = installation.spawn(cmd)?;
         let pid = child.id();
+        let (ends, operation) = slot.take().expect("reserved native play");
+        let base = base.to_owned();
+        let auto_minimize = saved.launch.auto_minimize;
         let mut status = Status::starting(Kind::Play);
+        status.waiting_for_game = true;
         emit_native(&app, &status);
         tauri::async_runtime::spawn_blocking(move || {
-            let result = child.wait_with_output();
+            let guard = ends;
+            let stdout = child.stdout.take().unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (send, receive) = mpsc::sync_channel(32);
+            thread::spawn(move || read_lines(stdout, "stdout", send));
+            let errors = thread::spawn(move || failure_output(stderr));
+            let mut play = DesktopPlay::default();
+            let mut minimized = None;
+            let interval = Duration::from_millis(60);
+            let (result, stopped) = loop {
+                let line = match receive.recv_timeout(interval) {
+                    Ok(line) => Some(line),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        thread::sleep(interval);
+                        None
+                    }
+                };
+                let (poll, cancelled) = operation.0.native_poll(|| child.try_wait());
+                let now = Instant::now();
+                if matches!(poll, Ok(None))
+                    && !cancelled
+                    && play.confirmed(line.as_ref(), &operation.0, &base, now)
+                {
+                    status.waiting_for_game = false;
+                    emit_native(&app, &status);
+                    if auto_minimize && let Some(window) = app.get_webview_window("main")
+                        && !window.is_minimized().unwrap_or(true) && window.minimize().is_ok()
+                    {
+                        minimized = Some(window);
+                    }
+                }
+                if play.observe(now, &poll) {
+                    let _ = app.emit("playtime-changed", ());
+                }
+                match poll {
+                    Ok(None) => continue,
+                    Ok(Some(exit)) => break (Ok(exit), cancelled),
+                    Err(error) => break (Err(error), cancelled),
+                }
+            };
+            if let Some(window) = minimized {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
             if result.is_ok() {
                 installation.reaped();
+            } else {
+                thread::spawn(move || { let _ = child.wait(); });
             }
             drop(installation);
-            status.failed = !matches!(&result, Ok(output) if output.status.success());
-            let message = match result {
-                Ok(output) if status.failed => play_failure(
-                    &output.stderr,
-                    pid,
-                    since,
-                    crate::native_log_folder().as_deref(),
-                ),
-                _ => String::new(),
+            let outcome = native_outcome(&mut status, stopped, &result);
+            let message = if status.failed && result.is_ok() {
+                play_failure(&errors.join().unwrap_or_default(), pid, since, crate::native_log_folder().as_deref())
+            } else {
+                String::new()
             };
+            guard.history.lock().unwrap().end(guard.attempt, outcome);
             operation.finish(status, message, |event| emit_native(&app, event));
         });
         Ok(())
@@ -409,6 +551,123 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_helpers_can_confirm_start_only_through_the_live_menu_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (id, _stop) = stop_event().unwrap();
+        let desktop = Channel::connect(&id, Some(Defaults::default())).unwrap();
+        runner.active.lock().unwrap().native_shortcuts = Some(desktop);
+        let mut play = DesktopPlay::default();
+        let at = Instant::now();
+        assert!(!play.confirmed(None, &runner, dir.path(), at));
+        let game = Channel::connect(&id, None).unwrap();
+        game.report(0x79).unwrap();
+        assert!(!play.confirmed(None, &runner, dir.path(), at));
+        assert!(play.confirmed(None, &runner, dir.path(), at + Duration::from_secs(1)));
+        assert!(!play.confirmed(None, &runner, dir.path(), at + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn helper_startup_does_not_count_and_restarts_keep_one_clock() {
+        use std::os::windows::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("playtime.json");
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let line = |source, value: &str| Line { source, text: value.into() };
+        let runner = Runner::default();
+        let mut play = DesktopPlay::default();
+        for event in [
+            line("stdout", "Preparing now."),
+            line("stderr", "Starting the game."),
+            line("stdout", "log: Starting the game."),
+        ] {
+            assert!(!play.confirmed(Some(&event), &runner, dir.path(), at(0)));
+        }
+        assert!(!play.observe(at(120), &Ok(Some(ExitStatus::from_raw(1)))));
+        assert!(!path.exists());
+        let started = line("stdout", "Starting the game.");
+        assert!(play.confirmed(Some(&started), &runner, dir.path(), at(200)));
+        assert!(!play.confirmed(Some(&started), &runner, dir.path(), at(214)));
+        for sec in [220, 240] {
+            assert!(!play.observe(at(sec), &Ok(None)));
+        }
+        assert!(play.observe(at(260), &Ok(None)));
+        let record = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record()["totalSeconds"], 60);
+        assert!(play.observe(at(268), &Ok(Some(ExitStatus::from_raw(1)))));
+        assert_eq!(record()["lastSessionSeconds"], 68);
+        assert!(!play.observe(at(269), &Ok(None)));
+    }
+
+    #[test]
+    fn native_attempts_preserve_the_previous_failure_without_private_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::default();
+        let report = || crate::diagnostics::report_for_tests(
+            &Config::default(), dir.path(), &runner.history.lock().unwrap()
+        );
+        let failure = runner.native_attempt(|_| anyhow::bail!("private folder")).unwrap_err();
+        assert_eq!(failure.to_string(), "private folder");
+        assert!(!runner.busy());
+        runner.native_attempt(|_| {
+            runner.stop()?;
+            runner.check_cancelled()
+        }).unwrap_err();
+        let text = report();
+        assert!(text.contains("Latest attempt: #2 Play, "));
+        assert!(text.contains(", stopped from the launcher"));
+        assert!(text.contains("Last failed attempt: #1 Play, "));
+        assert!(text.contains("failed: Native play could not start."));
+        assert!(text.contains("Play native (Series X)"));
+        assert!(!text.contains("private folder"));
+        let panicked = runner.clone();
+        assert!(thread::spawn(move || panicked.native_attempt(|_| panic!("private panic"))).join().is_err());
+        assert!(!runner.busy());
+        let text = report();
+        assert!(text.contains("Latest attempt: #3 Play, "));
+        assert!(text.contains("The launcher stopped this operation after an internal error."));
+        assert!(!text.contains("private panic") && !text.contains("still running"));
+    }
+
+    #[test]
+    fn stop_during_final_playtime_save_cannot_hide_an_observed_failure() {
+        use std::os::windows::process::ExitStatusExt;
+        let runner = Runner::default();
+        let _operation = runner.reserve(Kind::Play).unwrap();
+        let (poll, stopped) = runner.native_poll(|| Ok(Some(ExitStatus::from_raw(7))));
+        runner.stop().unwrap();
+        let mut status = Status::starting(Kind::Play);
+        let outcome = native_outcome(&mut status, stopped, &poll.map(Option::unwrap));
+        assert!(matches!(outcome, crate::diagnostics::Outcome::Failed(_)));
+        assert!(!status.cancelled && status.failed);
+    }
+
+    #[test]
+    fn native_stop_preserves_wait_errors_and_bounds_private_output() {
+        use std::os::windows::process::ExitStatusExt;
+        use crate::diagnostics::Outcome;
+        for stopped in [false, true] {
+            let mut status = Status::starting(Kind::Play);
+            for code in [0, 1] {
+                let outcome = native_outcome(&mut status, stopped, &Ok(ExitStatus::from_raw(code)));
+                assert_eq!(matches!(outcome, Outcome::Stopped), stopped);
+                assert_eq!(status.cancelled, stopped);
+                assert_eq!(status.failed, !stopped && code != 0);
+                assert_eq!(matches!(outcome, Outcome::Finished), !stopped && code == 0);
+            }
+            let result = Err(anyhow::anyhow!("private wait failure"));
+            let outcome = native_outcome(&mut status, stopped, &result);
+            assert!(status.failed && !status.cancelled);
+            assert!(matches!(outcome, Outcome::Failed(why) if why == "Native play failed."));
+        }
+        let mut input = std::io::Cursor::new(vec![b'x'; 200_000]);
+        assert_eq!(failure_output(&mut input).len(), 2048);
+        assert_eq!(input.position(), 200_000);
+    }
 
     #[test]
     fn native_failures_do_not_forward_stderr() {

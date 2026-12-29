@@ -267,6 +267,7 @@ fn startup_recovery_is_separate_from_the_original_process_message() {
             done: None,
             total: None,
             preparing: false,
+            waiting_for_game: false,
             startup_error: error,
             crash: None,
         })

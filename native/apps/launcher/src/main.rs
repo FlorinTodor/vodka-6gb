@@ -497,14 +497,25 @@ fn play(
     command: impl FnMut(Option<&str>) -> Command,
     mut log: Option<(String, File)>,
     mut verify: impl FnMut() -> io::Result<()>,
+    started: impl FnOnce(),
 ) -> Result<()> {
+    let mut started = Some(started);
     let mut log_error = None;
     let status = restart::supervise(command, |mut cmd| {
         // A replacement uses the same selection, but its files can change while the game runs.
         verify()?;
+        let mut announce = || {
+            if let Some(started) = started.take() {
+                started();
+            }
+        };
         match log.as_mut() {
-            Some((_, log)) => play_once(cmd, log, &mut log_error),
-            None => cmd.status(),
+            Some((_, log)) => play_once(cmd, log, &mut log_error, announce),
+            None => {
+                let mut game = cmd.spawn()?;
+                announce();
+                game.wait()
+            }
         }
     });
     // A failed game can still have useful output. Check the open file even
@@ -535,9 +546,11 @@ fn play_once(
     mut cmd: Command,
     log: &mut File,
     log_error: &mut Option<io::Error>,
+    announce: impl FnOnce(),
 ) -> io::Result<std::process::ExitStatus> {
     let (mut reader, writer) = io::pipe()?;
     let mut game = cmd.stdout(writer.try_clone()?).stderr(writer).spawn()?;
+    announce();
     // Drain descendants too, including games with the older restart path.
     drop(cmd);
     if log_error.is_none() {
@@ -1466,7 +1479,6 @@ impl Session {
         }
         // The desktop reads the hosted output. Standalone launches keep one log across restarts.
         let log = if self.hosted {
-            println!("{STARTING}");
             None
         } else {
             Some(play_log(&self.root)?)
@@ -1492,6 +1504,12 @@ impl Session {
             },
             log,
             || self.verify_play(),
+            || {
+                if self.hosted || self.desktop_stop.is_some() {
+                    use std::io::Write;
+                    let _ = writeln!(io::stdout(), "{STARTING}");
+                }
+            },
         );
         #[cfg(windows)]
         if let Some(family) = family::ours() {

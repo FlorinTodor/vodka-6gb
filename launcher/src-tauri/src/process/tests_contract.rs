@@ -627,6 +627,7 @@ fn process_status_and_batched_log_payloads() {
         done: Some(1),
         total: Some(4),
         preparing: false,
+        waiting_for_game: false,
         failed: false,
         cancelled: false,
         startup_error: None,
@@ -640,6 +641,9 @@ fn process_status_and_batched_log_payloads() {
         })
     );
     status.kind = Kind::Play;
+    status.waiting_for_game = true;
+    assert_eq!(to_value(&status).unwrap()["waitingForGame"], true);
+    status.waiting_for_game = false;
     status.active = false;
     status.message = "Failed".into();
     status.done = None;

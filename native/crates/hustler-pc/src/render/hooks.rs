@@ -73,6 +73,39 @@ mod place {
     pub(super) const DESCRIBE_DRAW_CALL: [u8; 5] = [0xE8, 0x08, 0x01, 0x59, 0x03];
 }
 
+/// The timestamp claims the only write, so neither other hooks nor a report wait for the site.
+struct First {
+    ms: AtomicU64,
+    site: OnceLock<&'static str>,
+}
+
+impl First {
+    fn new() -> Self {
+        Self { ms: AtomicU64::new(u64::MAX), site: OnceLock::new() }
+    }
+
+    fn note(&self, site: &'static str, ms: u64) {
+        if self.ms.compare_exchange(u64::MAX, ms, Relaxed, Relaxed).is_ok() {
+            let _ = self.site.set(site);
+        }
+    }
+
+    fn line(&self, kind: &str) -> String {
+        self.site.get().map_or_else(String::new, |site| {
+            format!("; first {kind} in {site} at {} ms", self.ms.load(Relaxed))
+        })
+    }
+}
+
+#[test]
+fn first_hook_failure_keeps_its_site_and_time() {
+    let first = First::new();
+    assert_eq!(first.line("error"), "");
+    first.note("the arena", 0);
+    first.note("a wait for a queue", 12);
+    assert_eq!(first.line("error"), "; first error in the arena at 0 ms");
+}
+
 struct State {
     base: usize,
     r: Arc<Renderer>,
@@ -91,6 +124,8 @@ struct State {
     unsaid: Mutex<String>,
     sheets: Mutex<Sheets>,
     panics: AtomicU64,
+    first_panic: First,
+    first_error: First,
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
@@ -178,9 +213,15 @@ impl State {
         Some(c)
     }
 
-    fn panicked(&self, what: &str) {
+    fn panicked(&self, what: &'static str) {
+        self.first_panic.note(what, self.frame_end.elapsed_ms());
         self.panics.fetch_add(1, Relaxed);
         self.r.why(&format!("a panic in {what}"));
+    }
+
+    fn error(&self, what: &'static str, why: &str) {
+        self.first_error.note(what, self.frame_end.elapsed_ms());
+        self.r.why(why);
     }
 }
 
@@ -189,7 +230,7 @@ fn with(ctx: usize, compute: bool, what: &'static str, f: impl FnOnce(&mut Recor
     let Some(s) = STATE.get() else { return };
     let Some(c) = s.context(ctx) else { return };
     if c.busy.replace(true) {
-        s.r.why(&format!("{what} inside another command of its context"));
+        s.error(what, &format!("{what} inside another command of its context"));
         return;
     }
     let done = catch_unwind(AssertUnwindSafe(|| {
@@ -198,7 +239,7 @@ fn with(ctx: usize, compute: bool, what: &'static str, f: impl FnOnce(&mut Recor
         if cell.is_none() {
             match Recorder::new(s.r.clone(), ctx, compute, c.inbox.clone()) {
                 Ok(r) => *cell = Some(r),
-                Err(why) => return s.r.why(&why),
+                Err(why) => return s.error(what, &why),
             }
         }
         if let Some(r) = cell {
@@ -226,7 +267,7 @@ pub(super) fn upscale(list: usize, objects: [usize; 7], rr: Option<super::rr::Re
 }
 
 /// Runs `f` for a hook that is not about a context.
-fn listening(what: &str, f: impl FnOnce(&State)) {
+fn listening(what: &'static str, f: impl FnOnce(&State)) {
     if let Some(s) = STATE.get()
         && catch_unwind(AssertUnwindSafe(|| f(s))).is_err()
     {
@@ -579,10 +620,11 @@ extern "system" fn frame_done() -> u64 {
 /// A thread of the engine's wants a queue to be as far as `word` says: a count of 56 bits, the queue's number above it. On the console it
 /// watched the memory; here it sleeps.
 extern "system" fn queue_awaited(fence: usize, word: u64, _how: u64) {
-    listening("a wait for a queue", |s| {
+    const SITE: &str = "a wait for a queue";
+    listening(SITE, |s| {
         // SAFETY: the queue's fence, which the engine has from its device.
         if !unsafe { objects::wait(fence, word & (1 << 56) - 1) } {
-            s.r.why("a wait for a queue whose fence is none of ours");
+            s.error(SITE, "a wait for a queue whose fence is none of ours");
         }
     });
 }
@@ -651,7 +693,7 @@ impl State {
         // SAFETY: a variable of the engine's, set before it writes a record.
         let slot = record.wrapping_sub(unsafe { get::<usize>(self.base + place::VIEWS) }) / 32;
         if slot >= TITLE as usize {
-            self.r.why("a view's record outside the engine's heap");
+            self.error("a view's record", "a view's record outside the engine's heap");
             return None;
         }
         Some(slot as u32)
@@ -675,11 +717,12 @@ impl State {
 
 /// The engine is about to lay the frames' own data out, by the sizes in its settings: larger, for the materials' constants ([`Pool`]).
 extern "system" fn frames_laid_out() -> u64 {
-    listening("the size of the frames' data", |s| {
+    const SITE: &str = "the size of the frames' data";
+    listening(SITE, |s| {
         // SAFETY: the engine reads its settings in the function this stands before.
         match unsafe { engine::more_frames(s.base, MORE) } {
             Ok(()) => s.pool.larger.store(true, Relaxed),
-            Err(why) => s.r.why(&why),
+            Err(why) => s.error(SITE, &why),
         }
     });
     original!(O_FRAMES_LAID_OUT, fn() -> u64,)
@@ -731,7 +774,8 @@ extern "system" fn heaps_turn() {
 /// The memory of the frames' own data is set up: the processor writes right into the card's.
 extern "system" fn arena(base: usize, pages: u32, bytes: u32) -> u64 {
     let mut to = base;
-    listening("the arena", |s| {
+    const SITE: &str = "the arena";
+    listening(SITE, |s| {
         // SAFETY: the engine calls this as the last step of setting the block up.
         match unsafe { engine::move_frames(s.base, base, |address, len, named, read| s.r.space.arena(address, len, named, read)) } {
             Ok((new, len)) => {
@@ -740,7 +784,7 @@ extern "system" fn arena(base: usize, pages: u32, bytes: u32) -> u64 {
             }
             Err(why) => {
                 tracing::error!(why, "PC renderer: the frames' data stays in the title's memory, and the card does not see it");
-                s.r.why("no arena in the card's memory");
+                s.error(SITE, "no arena in the card's memory");
             }
         }
     });
@@ -802,7 +846,7 @@ extern "system" fn material_room(to: *mut [u64; 2], bytes: u64) -> u64 {
         if let Some(room) = s.pool.take(s.base, bytes, &mut next) {
             to.write([room.address, 0]);
             if room.shared {
-                s.r.why("the materials' constants are full: some lie on top of each other");
+                s.error("material constants", "the materials' constants are full: some lie on top of each other");
             }
             return room.address;
         }
@@ -977,7 +1021,7 @@ extern "system" fn frame_ends() -> u64 {
             });
         }
         // SAFETY: the engine's image, which is past the end of a frame.
-        unsafe { s.left.look() };
+        unsafe { s.left.look_at(super::frames::now(), s.frame_end.elapsed_ms()) };
         if let Some(clock) = clock::running() {
             clock.frame();
         }
@@ -1037,7 +1081,14 @@ impl State {
             tracing::info!("PC renderer: who said it is done with memory since the last line: {}", who.join(", "));
         }
         let panics = self.panics.load(Relaxed);
-        tracing::info!("PC renderer: {}; {contexts} contexts, {panics} panics; {}", self.frame_end.line(), r.ends.line());
+        tracing::info!(
+            "PC renderer: {}; {contexts} contexts, {panics} panics; {}; {}{}{}",
+            self.frame_end.line(),
+            r.ends.line(),
+            self.frame_end.cadence(),
+            self.first_panic.line("panic"),
+            self.first_error.line("error"),
+        );
     }
 }
 
@@ -1213,7 +1264,26 @@ pub(super) unsafe fn install(base: usize, r: Arc<Renderer>, lists: Arc<Submissio
     }
     let moved = |address, len| listening("a buffer's views", |s| s.r.views.moved(address, len));
     let buffers = Buffers::new(r.space.clone(), Box::new(|record| listening("constants' record", |s| s.view(record, 0))), Box::new(moved));
-    let state = State { base, r, lists, screen, device, buffers, pool: Pool::default(), left: Left::new(base), given_back: GivenBack::new(base + rva::VIEW_POOL), stock: Stock::new(base), turns: Turns::new(base), contexts: RwLock::default(), frame_end: FrameEnd::new(), unsaid: Mutex::default(), sheets: Mutex::default(), panics: AtomicU64::new(0) };
+    let state = State {
+        base,
+        r,
+        lists,
+        screen,
+        device,
+        buffers,
+        pool: Pool::default(),
+        left: Left::new(base),
+        given_back: GivenBack::new(base + rva::VIEW_POOL),
+        stock: Stock::new(base),
+        turns: Turns::new(base),
+        contexts: RwLock::default(),
+        frame_end: FrameEnd::new(),
+        unsaid: Mutex::default(),
+        sheets: Mutex::default(),
+        panics: AtomicU64::new(0),
+        first_panic: First::new(),
+        first_error: First::new(),
+    };
     if STATE.set(state).is_err() {
         return Err("the PC renderer is installed already".into());
     }

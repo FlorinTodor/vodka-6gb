@@ -3342,14 +3342,56 @@ impl State {
     }
 }
 
-/// Whether `LARP_SDL` (its value, if set) lets pads come from `SDL3.dll`:
-/// `0`, `off`, `false` or `no` (any case) keep SDL unloaded, so a pad fault
-/// can be ruled in or out of SDL without deleting files. Unset, empty or any
-/// other value keeps SDL.
-fn sdl_allowed(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
-    })
+use sdl::allowed as sdl_allowed;
+
+impl sdl::Shared {
+    fn source(self: &std::sync::Arc<Self>) -> Box<dyn Source> {
+        Box::new(Sdl { shared: self.clone(), packets: Packets::default() })
+    }
+}
+
+/// The source: SDL's pads, the keyboard as with XInput.
+struct Sdl {
+    shared: std::sync::Arc<sdl::Shared>,
+    packets: Packets,
+}
+
+impl Source for Sdl {
+    fn pad(&mut self, slot: usize) -> Option<(PadState, u32)> {
+        let Some(pad) = self.shared.slots()[slot] else {
+            self.packets.gone(slot);
+            return None;
+        };
+        self.packets.read(slot, pad.changes, pad.down);
+        Some((pad.state, pad.id))
+    }
+
+    fn pad_is_playstation(&self, slot: usize) -> bool {
+        self.shared.slots()[slot].is_some_and(|p| p.is_playstation)
+    }
+
+    fn keys(&mut self) -> Vec<KeyState> {
+        host::keys()
+    }
+
+    fn focused(&self) -> bool {
+        host::focused()
+    }
+
+    fn trigger_rumble(&self) -> bool {
+        true
+    }
+
+    /// Leaves the speeds for the thread, which owns SDL.
+    fn rumbler(&self) -> Rumbler {
+        let shared = self.shared.clone();
+        Box::new(move |slot, request| {
+            let target = shared.slots()[slot].map(|pad| pad.id);
+            if let Some(id) = target {
+                shared.request(slot, id, request);
+            }
+        })
+    }
 }
 
 // Auto can need the base movie before GameInputCreate. Share the SDL
@@ -3365,7 +3407,7 @@ static SDL: LazyLock<Option<std::sync::Arc<sdl::Shared>>> = LazyLock::new(|| {
         );
         return None;
     }
-    match sdl::start() {
+    match sdl::start(|| larp_tracy::thread_name("gameinput: sdl"), Some(Motors::triggers)) {
         Ok(shared) => Some(shared),
         Err(why) => {
             tracing::warn!("host pads: from XInput, which sees no DualShock 4 or DualSense: {why}");
@@ -4323,6 +4365,37 @@ mod pad_look_tests {
 #[cfg(test)]
 mod sdl_switch_tests {
     use super::sdl_allowed;
+
+    #[test]
+    fn trigger_rumble_does_not_follow_a_reused_slot() {
+        use super::sdl::request_for;
+        let request = super::Feedback::default().rumble([0.0, 0.0, 1.0, 0.5]);
+        let queued = Some((42, request));
+        assert_eq!(request_for(42, queued), Some(request));
+        assert_eq!(request_for(43, queued), None);
+        assert_eq!(request_for(43, None), None);
+    }
+
+    #[test]
+    fn mapped_pads_are_visible_at_rest_and_follow_hotplug() {
+        use super::{LastInput, PadState, sdl::{Shared, Snapshot}};
+        let shared = std::sync::Arc::new(Shared::default());
+        let idle = Snapshot { id: 7, state: PadState::default(), down: 0, changes: 1, is_playstation: false };
+        assert_eq!(shared.prompt_pad(), None);
+        shared.slots()[2] = Some(idle);
+        assert_eq!(shared.prompt_pad(), Some(LastInput::Pad));
+        let mut source = shared.source();
+        let (pad, id) = source.pad(2).unwrap();
+        assert_eq!(id, 7);
+        assert!(!pad.pressed());
+        shared.slots()[3] = Some(Snapshot { id: 8, is_playstation: true, ..idle });
+        assert_eq!(shared.prompt_pad(), Some(LastInput::PlayStationPad));
+        shared.slots()[3] = None;
+        assert_eq!(shared.prompt_pad(), Some(LastInput::Pad));
+        shared.slots()[2] = None;
+        assert_eq!(shared.prompt_pad(), None);
+        assert!(source.pad(2).is_none());
+    }
 
     #[test]
     fn larp_sdl_off_values_skip_sdl_and_anything_else_keeps_it() {

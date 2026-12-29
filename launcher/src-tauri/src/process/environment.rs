@@ -228,6 +228,26 @@ pub(super) fn dlss_presets(child: &mut Command, launch: &config::LaunchOptions) 
     }
 }
 
+pub(super) fn playstation_input(child: &mut Command, launch: &config::LaunchOptions) {
+    // Auto inherits both overrides, including a disabled HID reader. Native
+    // wins over SDL in the runtime, so reset that preference when requesting
+    // SDL. Auto mode still allows HID fallback if SDL cannot open the pad.
+    // `LARP_SDL` (`0` keeps SDL3.dll unloaded, for triage of a pad crash) is
+    // set by hand and never set or cleared here, as with `LARP_SDL_PATH`:
+    // managing it would clear it before every launch.
+    match launch.ds_input {
+        PlayStationInput::Auto => {}
+        PlayStationInput::Native => {
+            child
+                .env("LARP_DUALSENSE", "native")
+                .env("LARP_DS_SDL", "0");
+        }
+        PlayStationInput::Sdl => {
+            child.env("LARP_DUALSENSE", "auto").env("LARP_DS_SDL", "1");
+        }
+    }
+}
+
 pub(super) fn dualsense_output(child: &mut Command, launch: &config::LaunchOptions) {
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
@@ -534,23 +554,7 @@ fn build_for_adapter(
         .map(ToOwned::to_owned)
         .or_else(|| std::env::var_os(gpu_details::SWITCH));
     gpu_details::apply_full(&mut child, launch, user_details.as_deref());
-    // Auto inherits both overrides, including a disabled HID reader. Native
-    // wins over SDL in the runtime, so reset that preference when requesting
-    // SDL. Auto mode still allows HID fallback if SDL cannot open the pad.
-    // `LARP_SDL` (`0` keeps SDL3.dll unloaded, for triage of a pad crash) is
-    // set by hand and never set or cleared here, as with `LARP_SDL_PATH`:
-    // managing it would clear it before every launch.
-    match launch.ds_input {
-        PlayStationInput::Auto => {}
-        PlayStationInput::Native => {
-            child
-                .env("LARP_DUALSENSE", "native")
-                .env("LARP_DS_SDL", "0");
-        }
-        PlayStationInput::Sdl => {
-            child.env("LARP_DUALSENSE", "auto").env("LARP_DS_SDL", "1");
-        }
-    }
+    playstation_input(&mut child, launch);
     if !crate::platform::WRAPPED && kind == Kind::Shaders {
         return Ok(child);
     }

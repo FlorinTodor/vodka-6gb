@@ -200,6 +200,13 @@ pub(crate) struct AutoHid {
 }
 
 impl AutoHid {
+    pub(super) fn forget_host(&mut self, slot: usize) {
+        self.slots[slot] = HostOverlap::default();
+        if self.host == Some(slot) {
+            self.host = None;
+        }
+    }
+
     /// What the PlayStation pads read (`reports`, by pad) beside the Windows pads `pads` at `now` (microseconds).
     pub(crate) fn sample(
         &mut self,
@@ -292,18 +299,14 @@ pub(crate) fn joined_input(mode: playstation::Mode, pads: &[Option<PadState>; PA
     }
 }
 
-/// Whether one of the pads has something pressed.
-pub(crate) fn any_pressed(pads: &[Option<PadState>; PADS]) -> bool {
-    pads.iter().flatten().any(PadState::pressed)
-}
 
 /// Select both state and activity. An idle HID pad still owns input in
 /// Native mode, so a virtual counterpart cannot take over the menu cursor.
-/// `active`: a Windows pad has something pressed.
+/// `active` names the family of the active host controller.
 pub(crate) fn select_host_pads(
     mode: playstation::Mode,
     pads: &mut [Option<PadState>; PADS],
-    active: bool,
+    active: Option<LastInput>,
     hid: Option<PadState>,
 ) -> Option<LastInput> {
     let native = mode == playstation::Mode::Native && hid.is_some();
@@ -313,13 +316,14 @@ pub(crate) fn select_host_pads(
     if hid.is_some_and(|pad| pad.pressed()) {
         return Some(LastInput::PlayStationPad);
     }
-    (active && !native).then_some(LastInput::Pad)
+    if native { None } else { active }
 }
 
 /// A pad whose motors turn: a Windows pad by its place, a PlayStation pad by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MotorTarget {
     Host(usize),
+    Sdl(usize, u32),
     Hid(u64),
 }
 
@@ -935,7 +939,7 @@ mod tests {
         host[2] = Some(PadState { buttons: B, ..Default::default() });
         let read = |mode, hid| {
             let mut pads = host;
-            let active = any_pressed(&pads);
+            let active = pads.iter().flatten().any(PadState::pressed).then_some(LastInput::Pad);
             let selected = select_host_pads(mode, &mut pads, active, hid);
             let input = joined_input(mode, &pads, hid);
             (input.buttons, selected)

@@ -19,12 +19,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host_pads};
+use crate::joined::{AutoHid, MotorTarget, joined_input, select_host_pads};
 use crate::keys::{self, Kept, Keys};
 use crate::native_actions::{self, StickContext};
 use crate::pad::{LastInput, PADS, PadState, fallback, merged, note_input};
 use crate::script::Scripted;
-use crate::{aircraft, mouselook, vehicle, menumouse, mnk, playstation, rumble, xinput};
+use crate::{aircraft, mouselook, vehicle, menumouse, mapped, mnk, playstation, rumble};
 
 /// The game's window is in front. Until a frame has looked it counts as if it were.
 static FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -168,8 +168,10 @@ struct Reader {
     began: Instant,
     script: Option<Scripted>,
     auto: AutoHid,
-    /// What the Xbox pads read, by their places.
+    /// States and instance ids from one host poll.
     pads: [Option<PadState>; PADS],
+    devices: mapped::Devices,
+    hid_owner: bool,
     /// Host buttons after device selection, before combining the controllers.
     host_buttons: [u32; PADS],
     remaps: crate::remap::Routing,
@@ -207,6 +209,8 @@ impl Reader {
             script,
             auto: AutoHid::default(),
             pads: [None; PADS],
+            devices: mapped::Devices::default(),
+            hid_owner: true,
             host_buttons: [0; PADS],
             remaps: crate::remap::Routing::default(),
             aircraft: aircraft::Routing::default(),
@@ -222,7 +226,18 @@ impl Reader {
         }
     }
 
-    /// The pads' part of a frame, after the Xbox pads were read; `read` reads the PlayStation pads.
+    fn set_devices(&mut self, devices: mapped::Devices) {
+        for slot in 0..PADS {
+            if self.devices.id(slot) != devices.id(slot) {
+                self.auto.forget_host(slot);
+                self.aircraft.forget_host(slot);
+                self.remaps.forget_host(slot);
+            }
+        }
+        self.devices = devices;
+    }
+
+    /// Combine host pads with any PlayStation pads not already read through SDL.
     fn pads(
         &mut self,
         mode: playstation::Mode,
@@ -230,17 +245,25 @@ impl Reader {
         now: u64,
         read: impl FnOnce(&mut Vec<(u64, PadState)>, &mut crate::touchpad::Poll),
     ) -> Pads {
-        self.auto.sample(mode, &self.pads, now, &mut self.reports, read);
+        let devices = self.devices;
+        self.auto.sample(mode, &self.pads, now, &mut self.reports, |reports, touch| {
+            if devices.sample_hid(mode) {
+                read(reports, touch);
+            }
+        });
+        // Losing focus clears the input, not the physical reader's ownership.
+        self.hid_owner = !devices.has_sony() || (mode == playstation::Mode::Native && !self.reports.is_empty());
         let mut pads = self.pads;
         if focused {
             self.auto.motor_targets(mode, &pads, &self.reports, &mut self.motors);
+            devices.bind(&mut self.motors);
         } else {
             // Everything is let go, and no motor turns, until the player is back.
             pads.fill(None);
             self.reports.clear();
             self.motors.clear();
         }
-        let active = any_pressed(&pads);
+        let active = devices.activity(&pads);
         // The script plays on the first pad, for runs nobody plays: without the focus too, and it is no player's hand.
         if let Some(script) = &self.script {
             pads[0] = Some(script.over(pads[0].unwrap_or_default()));
@@ -285,10 +308,12 @@ pub(crate) fn next() -> Keys {
     if let Some(script) = &mut reader.script {
         script.advance(Instant::now(), made, world);
     }
-    xinput::read(&mut reader.pads);
+    let devices = mapped::read(&mut reader.pads);
+    reader.set_devices(devices);
     let now = reader.began.elapsed().as_micros() as u64;
     let pads = reader.pads(playstation::mode(), focused, now, playstation::pads_into);
     let native = pads.mode == playstation::Mode::Native && !reader.reports.is_empty();
+    playstation::select_reader(reader.hid_owner);
     let hosts = reader.pads.iter().flatten().filter(|_| !native).map(|p| p.buttons);
     let hid = reader.reports.iter().map(|(_, p)| p.buttons);
     let pressed = reader.chord.press(focused, hosts.chain(hid));
@@ -448,6 +473,52 @@ mod tests {
 
     fn frame(reader: &mut Reader, focused: bool, now: u64, reports: &[(u64, PadState)]) -> PadState {
         reader.pads(Mode::Auto, focused, now, |out, _| out.extend_from_slice(reports)).all
+    }
+
+    #[test]
+    fn sdl_replacement_does_not_inherit_a_held_aircraft_wheel() {
+        let mut reader = Reader::new(None);
+        let mut read = |id, open| {
+            reader.set_devices(mapped::Devices::fake(0, id, false));
+            reader.pads[0] = Some(PadState { buttons: X, ..PadState::REST });
+            let mut pad = frame(&mut reader, true, 0, &[]);
+            reader.aircraft.route(&mut pad, &reader.host_buttons, &[], Some(open), false);
+            pad.buttons
+        };
+        assert_eq!(read(7, false), crate::pad::LEFT_SHOULDER);
+        assert_eq!(read(7, true), crate::pad::LEFT_SHOULDER);
+        assert_eq!(read(8, true), X);
+    }
+
+    #[test]
+    fn sdl_sony_reads_once_and_native_only_takes_over_while_reporting() {
+        for mode in [Mode::Auto, Mode::Both, Mode::Off, Mode::Native] {
+            let mut reader = Reader::new(None);
+            reader.set_devices(mapped::Devices::fake(1, 17, true));
+            reader.pads[1] = Some(PRESSED);
+            let mut reads = 0;
+            for (tick, hid) in [None, Some(PadState::REST), Some(PadState { buttons: B, ..PadState::REST }), None].into_iter().enumerate() {
+                let got = reader.pads(mode, true, tick as u64 * 20_000, |reports, _| {
+                    reads += 1;
+                    reports.extend(hid.map(|pad| (7, pad)));
+                });
+                let native = mode == Mode::Native && hid.is_some();
+                let expected = if native { hid.unwrap() } else { PRESSED };
+                assert_eq!(got.all, expected);
+                assert_eq!(got.used, expected.pressed().then_some(LastInput::PlayStationPad));
+                let target = if native { MotorTarget::Hid(7) } else { MotorTarget::Sdl(1, 17) };
+                assert_eq!(reader.motors, [target]);
+            }
+            assert_eq!(reads, if mode == Mode::Native { 4 } else { 0 });
+            let lost = reader.pads(mode, false, 90_000, |reports, _| reports.push((7, PRESSED)));
+            assert_eq!(reader.hid_owner, mode == Mode::Native);
+            assert_eq!((lost.all, lost.used), (PadState::REST, None));
+            assert!(reader.motors.is_empty());
+            reader.set_devices(mapped::Devices::fake(1, 99, false));
+            let back = reader.pads(mode, true, 100_000, |_, _| {});
+            assert_eq!((back.all, back.used), (PRESSED, Some(LastInput::Pad)));
+            assert_eq!(reader.motors, [MotorTarget::Sdl(1, 99)]);
+        }
     }
 
     #[test]
@@ -690,7 +761,7 @@ mod tests {
             return;
         }
         begin(None);
-        xinput::start();
+        crate::xinput::start();
         rumble::start();
         let mut times: Vec<_> = (0..1000)
             .map(|_| {

@@ -107,6 +107,7 @@ fn play_command(
     for (key, value) in config::custom_env(&launch.custom_env)? {
         match key.as_str() {
             "LARP_DRIVER_CACHE_WARM" | "LARP_DRIVER_CACHE_TRIM" => cmd.env(key, value),
+            "LARP_SDL" | "LARP_SDL_PATH" => cmd.env(key, value),
             "LARP_AUDIO_BUFFER_MS" | "LARP_AUDIO_MMCSS" | "LARP_STEREO_AUDIO"
             | "LARP_SPATIAL_FRAMES" | "LARP_SPATIAL_LATENCY_MS" | "LARP_SPATIAL_LOG"
             | "LARP_SPATIAL_GAIN_DB" | "LARP_SPATIAL_BASS_DB" | "LARP_SPATIAL_BASS_HZ"
@@ -138,6 +139,7 @@ fn play_command(
     for key in ["LARP_DS_HAPTICS", "LARP_DS_TRIGGERS", "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_LIGHTBAR"] {
         cmd.env_remove(key);
     }
+    crate::process::environment::playstation_input(&mut cmd, launch);
     crate::process::environment::dualsense_output(&mut cmd, launch);
     // Do not inherit stale overrides when the active profile asks for Auto.
     cmd.env_remove("LARP_RR_PRESET").env_remove("LARP_DLSS_PRESET");
@@ -1477,6 +1479,28 @@ mod tests {
             ("LARP_DS_LIGHTBAR", "amber"),
         ] {
             assert_eq!(env[OsStr::new(key)], Some(OsStr::new(value)));
+        }
+    }
+
+    #[test]
+    fn controller_input_follows_the_active_profile_and_keeps_the_sdl_opt_out() {
+        use crate::config::PlayStationInput::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.paths.game_dir = dir.path().join("game");
+        c.paths.data_dir = dir.path().join("data");
+        std::fs::create_dir(&c.paths.game_dir).unwrap();
+        std::fs::create_dir(&c.paths.data_dir).unwrap();
+        c.launch.custom_env = format!("LARP_SDL=off; LARP_SDL_PATH={}; LARP_OTHER=ignored", dir.path().display());
+        for (mode, hid, sdl) in [(Auto, None, None), (Native, Some("native"), Some("0")), (Sdl, Some("auto"), Some("1"))] {
+            c.launch.ds_input = mode;
+            let cmd = play_command(Path::new("helper"), &c, "id", dir.path(), None).unwrap();
+            let value = |name: &str| cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(name)).and_then(|(_, v)| v);
+            assert_eq!(value("LARP_DUALSENSE"), hid.map(std::ffi::OsStr::new));
+            assert_eq!(value("LARP_DS_SDL"), sdl.map(std::ffi::OsStr::new));
+            assert_eq!(value("LARP_SDL"), Some(std::ffi::OsStr::new("off")));
+            assert_eq!(value("LARP_SDL_PATH"), Some(dir.path().as_os_str()));
+            assert_eq!(value("LARP_OTHER"), None);
         }
     }
 

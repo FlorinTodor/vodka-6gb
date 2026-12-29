@@ -893,7 +893,8 @@ fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
     let read = |session: &Session, check| {
         session.runtime(&dir.0, check).get_envs().filter_map(|(key, value)| {
             let key = key.to_str()?;
-            key.starts_with("LARP_DS_").then_some((key.to_owned(), value?.to_str()?.to_owned()))
+            (key.starts_with("LARP_DS_") && key != "LARP_DS_SDL")
+                .then_some((key.to_owned(), value?.to_str()?.to_owned()))
         }).collect::<std::collections::BTreeMap<_, _>>()
     };
     let config = ["--launcher-config", path.to_str().unwrap()];
@@ -913,6 +914,73 @@ fn controller_feedback_only_reaches_play_from_explicit_desktop_choices() {
     assert!(read(&session, false).is_empty());
     fs::write(&path, r#"{"launch":{"dsTriggers":true,"dsHaptics":true,"dsTriggerStrength":"bad","dsLightbar":"dynamic"}}"#).unwrap();
     assert!(read(&dir.session("plan", &config).unwrap(), false).is_empty());
+}
+
+#[test]
+fn controller_input_migrates_and_survives_restarts_only_for_play() {
+    let dir = Folder::new("mapped pads");
+    let path = dir.0.join("launcher-config.json");
+    let file = ["--launcher-config", path.to_str().unwrap()];
+    for (launch, hid, sdl) in [
+        (r#"{"dsPreferNative":true}"#, Some("native"), Some("0")),
+        (r#"{"dsInput":"sdl","dsPreferNative":true}"#, Some("auto"), Some("1")),
+        (r#"{"dsInput":"native"}"#, Some("native"), Some("0")),
+        (r#"{"dsInput":"auto","dsPreferNative":true}"#, None, None),
+        (r#"{"dsInput":"unknown"}"#, None, None),
+        ("{}", None, None),
+    ] {
+        fs::write(&path, format!(r#"{{"launch":{launch}}}"#)).unwrap();
+        let session = dir.session("play", &file).unwrap();
+        for check in [false, true, false] {
+            let cmd = session.runtime(&dir.0, check);
+            for (key, asked) in [("LARP_DUALSENSE", hid), ("LARP_DS_SDL", sdl)] {
+                let expected = if check { None } else { asked };
+                assert_eq!(preset_request(&cmd, key), expected.map(OsStr::new), "{launch}");
+            }
+        }
+    }
+}
+
+#[test]
+fn controller_input_direct_profile_can_disable_sdl_but_cannot_redirect_it() {
+    let dir = Folder::new("mapped opt out");
+    let file = dir.0.join("launcher-config.json");
+    fs::write(&file, r#"{"launch":{"customEnv":"LARP_SDL_PATH=untrusted; larp_sdl = FALSE"}}"#).unwrap();
+    let play = dir.session("play", &["--launcher-config", file.to_str().unwrap()]).unwrap();
+    let cmd = play.runtime(&dir.0, false);
+    assert_eq!(preset_request(&cmd, "LARP_SDL"), Some(OsStr::new("0")));
+    assert_eq!(preset_request(&cmd, "LARP_SDL_PATH"), Some(dir.0.as_os_str()));
+}
+
+#[test]
+fn controller_input_uses_the_install_folder_and_isolates_direct_launches() {
+    const CHILD: &str = "VODKA_TEST_MAPPED";
+    let dir = Folder::new("controller runtime");
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::controller_input_uses_the_install_folder_and_isolates_direct_launches"])
+            .env(CHILD, "1").env("LARP_SDL_PATH", &dir.0).env("LARP_SDL", "off")
+            .env("LARP_DUALSENSE", "auto").env("LARP_DS_SDL", "1").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let folder = env::var_os("LARP_SDL_PATH").unwrap();
+    for args in [&[][..], &["--desktop-stop", "0123456789abcdef0123456789abcdef"], &["--hosted"]] {
+        let session = dir.session("play", args).unwrap();
+        let cmd = session.runtime(&dir.0, false);
+        let path = if args.is_empty() { dir.0.as_os_str() } else { folder.as_os_str() };
+        assert_eq!(preset_request(&cmd, "LARP_SDL_PATH"), Some(path));
+        assert_eq!(preset_request(&cmd, "LARP_SDL"), Some(OsStr::new("off")));
+        if !session.hosted {
+            assert_eq!(preset_request(&cmd, "LARP_DS_SDL"), (!args.is_empty()).then(|| OsStr::new("1")));
+            assert_eq!(preset_request(&cmd, "LARP_DUALSENSE"), (!args.is_empty()).then(|| OsStr::new("auto")));
+        }
+        let check = session.runtime(&dir.0, true);
+        assert_eq!(preset_request(&check, "LARP_SDL"), Some(OsStr::new("0")));
+        for key in ["LARP_DS_SDL", "LARP_DUALSENSE", "LARP_SDL_PATH"] {
+            assert_eq!(preset_request(&check, key), None);
+        }
+    }
 }
 
 #[test]

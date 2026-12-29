@@ -315,11 +315,17 @@ fn audio_options(saved: &Launch, inherited: impl Fn(&str) -> Option<OsString>) -
     Ok(options)
 }
 
-// Direct --launcher-config accepts these four saved fields. The separate
-// desktop button supplies the same values to this helper for this play only.
+// Direct --launcher-config reads saved options. Only the desktop launch
+// can pass a live pair of reader overrides, including an explicit opt-out.
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct PadOutput {
+    ds_input: Option<String>,
+    ds_prefer_native: bool,
+    #[serde(skip)]
+    reader: Option<(Option<String>, Option<String>)>,
+    #[serde(skip)]
+    skip_sdl: bool,
     ds_triggers: Option<bool>,
     ds_haptics: Option<bool>,
     ds_trigger_strength: Option<String>,
@@ -329,14 +335,35 @@ struct PadOutput {
 impl PadOutput {
     fn from_desktop(get: impl Fn(&str) -> Option<String>) -> Self {
         Self {
+            reader: Some((get("LARP_DUALSENSE"), get("LARP_DS_SDL"))),
             ds_triggers: (get("LARP_DS_TRIGGERS").as_deref() == Some("0")).then_some(false),
             ds_haptics: (get("LARP_DS_HAPTICS").as_deref() == Some("0")).then_some(false),
             ds_trigger_strength: get("LARP_DS_TRIGGER_STRENGTH"),
             ds_lightbar: get("LARP_DS_LIGHTBAR"),
+            ..Self::default()
         }
     }
 
     fn apply(&self, cmd: &mut Command) {
+        if let Some((hid, sdl)) = &self.reader {
+            if let Some(value) = hid.as_deref().map(str::trim)
+                && matches!(value.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "1" | "native" | "auto") {
+                cmd.env("LARP_DUALSENSE", value);
+            }
+            if let Some(value @ ("0" | "1")) = sdl.as_deref().map(str::trim) {
+                cmd.env("LARP_DS_SDL", value);
+            }
+        } else {
+            let legacy = self.ds_prefer_native.then_some("native");
+            match self.ds_input.as_deref().or(legacy) {
+                Some("native") => { cmd.env("LARP_DUALSENSE", "native").env("LARP_DS_SDL", "0"); }
+                Some("sdl") => { cmd.env("LARP_DUALSENSE", "auto").env("LARP_DS_SDL", "1"); }
+                _ => {}
+            }
+        }
+        if self.skip_sdl {
+            cmd.env("LARP_SDL", "0");
+        }
         // As in Normal, enabled means Auto. Force-on would affect Xbox pads.
         if self.ds_triggers == Some(false) {
             cmd.env("LARP_DS_TRIGGERS", "0");
@@ -861,6 +888,15 @@ impl Session {
         // Merge once so explicit options always win, in either order. Apply
         // the same native range checks to saved and command-line values.
         let mut saved = config.map(desktop_launch).transpose()?.unwrap_or_default();
+        // A direct profile may opt out of SDL. It cannot name a DLL directory.
+        if config.is_some() {
+            saved.pad_output.skip_sdl = saved.custom_env.as_str().unwrap_or_default().split(';').any(|entry| {
+                entry.split_once('=').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("LARP_SDL")
+                        && matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+                })
+            });
+        }
         let audio = if hosted || action == Action::Prepare {
             Default::default()
         } else {
@@ -1107,7 +1143,22 @@ impl Session {
             .and_then(|_| env::var_os("VODKA_NATIVE_INSTALL_DIR"))
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute());
-        if let Some(dir) = installation.or(shortcut.as_deref()) {
+        let install = installation.or(shortcut.as_deref());
+        if check || self.action == Action::Prepare {
+            cmd.env("LARP_SDL", "0").env_remove("LARP_SDL_PATH")
+                .env_remove("LARP_DUALSENSE").env_remove("LARP_DS_SDL");
+        } else {
+            // larp.exe runs from a disposable generation. Use the runtime
+            // beside the selected core, or beside the standalone helper.
+            let folder = env::var_os("LARP_SDL_PATH")
+                .filter(|_| self.hosted || self.desktop_stop.is_some())
+                .map(PathBuf::from).filter(|p| p.is_absolute());
+            cmd.env("LARP_SDL_PATH", folder.as_deref().or(install).unwrap_or(&self.bin));
+            if let Some(value) = env::var_os("LARP_SDL") {
+                cmd.env("LARP_SDL", value);
+            }
+        }
+        if let Some(dir) = install {
             cmd.env("VODKA_NATIVE_INSTALL_DIR", dir);
             if !check && self.action == Action::Play {
                 if let Some(identity) = env::var_os("VODKA_NATIVE_VISE") {

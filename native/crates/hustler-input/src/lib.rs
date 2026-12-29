@@ -12,7 +12,7 @@
 //!
 //! The engine read its pads and its keyboard through the console's library. Here the engine's functions that did so are ours ([`engine`]): they
 //! give it one pad, which all pads, keys and mouse are together, and the keyboard's keys, all read once as a frame begins ([`frame`]). Pads
-//! are read through XInput ([`xinput`]) or, Sony's, directly ([`playstation`]); keys and mouse become a pad by the player's `bindings.ini`
+//! are read through SDL3 or XInput ([`mapped`]) or directly ([`playstation`]); keys and mouse become a pad by the player's `bindings.ini`
 //! ([`mnk`]), and where the game can take them as they are it gets them so: the camera ([`mouselook`]), the menus and the map
 //! ([`menumouse`]), driving ([`vehicle`]), and actions that no pad has a button for ([`native_actions`]).
 //!
@@ -34,6 +34,7 @@ mod joined;
 mod keys;
 #[path = "../../../../crates/larp-hle/src/mapmark.rs"]
 mod mapmark;
+mod mapped;
 mod menumouse;
 pub mod mnk;
 mod mouselook;
@@ -148,7 +149,7 @@ fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> 
 fn playstation_aside() -> bool {
     match pad::last_input() {
         Some(pad::LastInput::KeyboardMouse) => true,
-        Some(pad::LastInput::Pad) => xinput::connected(),
+        Some(pad::LastInput::Pad) => mapped::connected().1,
         _ => false,
     }
 }
@@ -178,7 +179,7 @@ pub unsafe fn install(build: &str, base: usize, host: Host) -> Result<(), String
     // The engine's functions being ours now, this is the first time.
     let _ = HOST.set(host);
     frame::begin(script::load());
-    xinput::start();
+    mapped::start();
     rumble::start();
     // SAFETY: the caller's promise; each compares the program's code before it changes any.
     unsafe {
@@ -280,6 +281,7 @@ pub fn shut_down() {
     frame::suspend_warp();
     haptics::stop();
     rumble::stop();
+    mapped::stop();
     playstation::stop_rumble();
 }
 

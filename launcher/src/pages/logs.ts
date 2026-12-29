@@ -176,13 +176,7 @@ function refineFailureNotice({ kind, message: raw, startupError, total }: Proces
 function showProcessResult(status: DiagnosticStatus): void {
   // Every hosted Play exit comes through here, including crashes. A run
   // can publish several active statuses, so status identity is not a run ID.
-  if (status.kind === 'play') {
-    if (modTimer !== undefined) window.clearTimeout(modTimer)
-    modTimer = undefined
-    modSummary = new ModLoadSummary()
-    modToast?.remove()
-    modToast = undefined
-  }
+  if (status.kind === 'play') resetModSummary()
   // Guided setup renders the same diagnosis and recovery inside its shader step.
   if (status.crash) return
   if (status.kind === 'shaders' && status.failed && state.firstRunPending &&
@@ -210,6 +204,14 @@ let pendingFrame: number | undefined
 let modSummary: ModLoadSummary | undefined = new ModLoadSummary()
 let modTimer: number | undefined
 let modToast: HTMLElement | undefined
+
+function resetModSummary(): void {
+  if (modTimer !== undefined) window.clearTimeout(modTimer)
+  modTimer = undefined
+  modSummary = new ModLoadSummary()
+  modToast?.remove()
+  modToast = undefined
+}
 
 function playing(): boolean {
   const run = state.process

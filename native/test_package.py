@@ -80,6 +80,7 @@ class BuildIdentity(unittest.TestCase):
                                "crates/larp-hle/src/modules/speech.rs", "crates/larp-hle/src/modules/xgame_abi.rs",
                                "crates/larp-hle/src/modules/xgameui.rs",
                                "crates/larp-hle/src/modules/media/resolver.rs",
+                               "crates/larp-hle/src/modules/files/mount.rs",
                                "crates/larp-hle/src/modules/xgame/objects.rs", "crates/larp-hle/src/modules/xsystem/objects.rs",
                                "crates/larp-hle/src/modules/xnetworking.rs",
                                "crates/larp-hle/src/modules/xuser.rs",

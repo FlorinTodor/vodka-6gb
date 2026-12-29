@@ -158,6 +158,113 @@ fn storage_avoids_occupied_drives_and_stays_under_its_root() {
     assert!(mount(&super::super::game().saves).is_none());
 }
 
+#[test]
+fn virtual_tails_keep_parents_inside_the_mount() {
+    let drives = [
+        Drive::new(b'g', Path::new(r"D:\game")),
+        Drive::new(b't', Path::new(r"\\server\share\temp")),
+    ];
+    let resolve = |path: &str| String::from_utf16(&real(&drives, &spelled(path))).unwrap();
+    assert_eq!(resolve("G:/a/./b/../file"), r"D:\game\a\file");
+    assert_eq!(resolve("xg:/../../file"), r"D:\game\file");
+    assert_eq!(resolve(r"\??\T:\a\..\..\file"), r"\\server\share\temp\file");
+    assert_eq!(resolve("G:/a/../"), r"D:\game\");
+    assert_eq!(resolve("G:/a/.."), r"D:\game");
+    assert_eq!(resolve("G:/a/.. /lost"), "");
+    assert_eq!(resolve("T:/a/.. /lost"), "");
+    let long = "a/../".repeat(60);
+    assert_eq!(resolve(&format!("g:/{long}file")), r"\\?\D:\game\file");
+    assert_eq!(resolve(&format!("t:/{long}file")), r"\\?\UNC\server\share\temp\file");
+}
+
+#[test]
+fn virtual_tails_recognize_previously_translated_roots() {
+    let drives = [
+        Drive::new(b'g', Path::new(r"\\?\G:\Games\Title")),
+        Drive::new(b't', Path::new(r"T:\scratch")),
+        Drive::new(b'z', Path::new(r"G:\Games\Title\storage")),
+    ];
+    let resolve = |path: &str| String::from_utf16(&real(&drives, &spelled(path))).unwrap();
+    let game = resolve("G:/movie");
+    assert_eq!(game, r"\\?\G:\Games\Title\movie");
+    assert_eq!(resolve(&game), game);
+    assert_eq!(resolve(r"\\?\G:\Games\Title\..\movie"), game);
+    assert_eq!(resolve(r"T:\scratch\..\movie"), r"T:\scratch\movie");
+    assert_eq!(resolve(r"G:\Games\Title\storage\..\movie"), "");
+    let roots = [Drive::new(b'g', Path::new(r"D:\"))];
+    assert_eq!(String::from_utf16(&real(&roots, r"g:\a\..")).unwrap(), r"D:\");
+}
+
+#[test]
+fn virtual_tails_stop_scanning_at_the_path_limit() {
+    let mut narrow = vec![b'x'; 32_768];
+    narrow.push(0);
+    let mut long = vec![b'x' as u16; 32_768];
+    long.push(0);
+    // SAFETY: the test arrays have a terminator one unit beyond the permitted scan.
+    unsafe {
+        assert!(path_of(narrow.as_ptr().cast()).is_none());
+        assert!(wide(long.as_ptr()).is_empty());
+        assert_eq!(path_of(narrow.as_ptr().add(1).cast()).unwrap().len(), 32_767);
+        assert_eq!(wide(long.as_ptr().add(1)).len(), 32_767);
+    }
+}
+
+#[test]
+fn translated_mounts_use_absolute_roots_for_long_and_short_names() {
+    for root in [r"game", r"other\..\game"] {
+        let drives = [Drive::new(b'g', Path::new(root))];
+        let resolve = |name: &str| String::from_utf16(&real(&drives, &spelled(name))).unwrap();
+        let expected = std::path::absolute("game").unwrap().join("clip");
+        let short = resolve("g:/clip");
+        let long = resolve(&format!("g:/{}clip", "a/../".repeat(60)));
+        assert_eq!(Path::new(&short), expected);
+        assert_eq!(long.strip_prefix(r"\\?\"), Some(short.as_str()));
+    }
+}
+
+#[test]
+fn translated_mounts_check_storage_tails_in_both_spellings() {
+    let drives = [Drive::new(b'g', Path::new(r"G:\data")), Drive::new(b'x', Path::new(r"G:\data\storage"))];
+    for root in [r"X:", r"G:\data\storage", r"\\?\G:\data\storage"] {
+        for name in ["nested:stream", "../outside", "path/.. /outside"] {
+            assert!(real(&drives, &spelled(&format!("{root}/{name}"))).is_empty(), "{root} {name}");
+        }
+        let path = real(&drives, &spelled(&format!("{root}/tmp/../clip")));
+        assert_eq!(String::from_utf16(&path).unwrap(), r"G:\data\storage\clip");
+    }
+}
+
+#[test]
+fn virtual_tails_leave_the_fixed_buffer_for_the_engine_name() {
+    let root = mapped(drives(), r"g:\", true);
+    let n = ROOM.checked_sub(root.len() + 1).unwrap();
+    for (length, fits) in [(n, true), (n + 1, false)] {
+        let name = format!("g:/{}", "x".repeat(length));
+        let guest = std::ffi::CString::new(name.as_bytes()).unwrap();
+        let mut out = [0xffffu16; ROOM + 1];
+        assert_eq!(path(out.as_mut_ptr(), guest.as_ptr()), out.as_mut_ptr());
+        assert_eq!(out[ROOM], 0xffff);
+        if fits {
+            assert_eq!(out[..root.len()], root);
+            assert!(out[root.len()..ROOM - 1].iter().all(|&c| c == u16::from(b'x')));
+            assert_eq!(out[ROOM - 1], 0);
+        } else {
+            assert_eq!(&out[..2], &[0, 0xffff]);
+        }
+        let direct = there(&name);
+        assert!(direct.starts_with(&VERBATIM));
+        assert_eq!(direct.last(), Some(&0));
+    }
+
+    let drives = [Drive::new(b'g', Path::new("G:/games/title"))];
+    let long = "x".repeat(250);
+    let file = format!(r"g:\games\title\{long}");
+    let direct = String::from_utf16(&real(&drives, &file)).unwrap();
+    assert_eq!(direct, format!(r"\\?\G:\games\title\{long}"));
+    assert_eq!(real(&drives, &direct), direct.encode_utf16().collect::<Vec<_>>());
+}
+
 pub(in crate::system) fn engine_path(name: &CStr) -> PathBuf {
     let mut out = [0u16; ROOM];
     path(out.as_mut_ptr(), name.as_ptr());

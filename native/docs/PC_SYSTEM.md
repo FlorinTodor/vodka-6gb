@@ -466,7 +466,10 @@ never asked for.
 
 - **Paths** go through the engine's path translator. The game uses `g:` for its files and `t:` for temporary files.
   Persistent storage gets the highest unused letter from D through Z, excluding those two drives. If none is available,
-  the path query fails. The files stay under `storage`, separate from saves. Already translated paths stay as they are.
+  the path query fails. The files stay under `storage`, separate from saves. A translated name stays on its original mount.
+  Game and temporary names use [Selene0623's path handling](https://github.com/skuza-oss/vodka/pull/4044) from Normal.
+  A parent component stops at the mount root. Storage and media reject attempts to go above it. The engine has room
+  for 256 UTF-16 units including the terminator. Direct host file calls can use extended paths for longer names.
 - **Files** stay open once opened. Each reader waits directly for its bytes. Concurrent readers reuse synchronous handles to the same file,
   with at most six spare handles retained per file. When Windows refuses another handle the readers share the original with explicit offsets.
   VODKA Continued, 2026-12-26. Adapted from [relaymlg's Darner PR #1207](https://git.gtahub.st/TrustNo1/Darner/pulls/1207) at [4fa35c61f298b21fb2f7bee75aee009f78431f94](https://git.gtahub.st/TrustNo1/Darner/src/commit/4fa35c61f298b21fb2f7bee75aee009f78431f94).

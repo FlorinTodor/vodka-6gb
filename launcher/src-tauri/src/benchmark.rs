@@ -1037,6 +1037,11 @@ mod tests {
         fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
         let seen = vram(run.path()).unwrap();
         assert_eq!((seen.peak_mb, seen.median_mb, seen.budget_mb), (5930, 5363, 7168));
+        assert!(!settings::load_vram_observed(&data).unwrap().native);
+        record["native"] = true.into();
+        fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(settings::load_vram_observed(&data).unwrap().native);
+        assert_eq!(vram(run.path()).unwrap().peak_mb, 5930);
         fs::write(&file, b"{}").unwrap();
         assert!(vram(run.path()).is_none());
     }

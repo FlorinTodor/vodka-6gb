@@ -39,10 +39,14 @@ export interface ConfigFit {
 }
 
 function signatureFields(hw: Hardware | undefined, launch: LaunchOptions, v: Values) {
+  const native = launch.renderer === 'native'
+  const saved = Number(v.vram_limit)
+  const cardBudget = native && Number.isInteger(saved) && saved >= 512 && saved <= 131072
+    ? Math.min(saved, launch.cardBudget || saved) : launch.cardBudget ?? 0
   return {
     console: launch.console, resolution: outputSize(launch.console, launch.resolution, hw, launch.ultrawide),
     dlssPreset: launch.dlssPreset, rrPreset: launch.rrPreset, dlssInt8: launch.dlssInt8,
-    streamBudget: launch.streamBudget ?? 0, cardBudget: launch.cardBudget ?? 0, keptMipsMb: launch.keptMipsMb ?? 0,
+    streamBudget: launch.streamBudget ?? 0, cardBudget, keptMipsMb: native ? 0 : launch.keptMipsMb ?? 0,
     upscaler: v.upscaler ?? 'default', upscalerMode: v.upscaler_mode ?? 'default', scalingMode: v.scaling_mode ?? 'default',
     rayReconstruction: v.ray_reconstruction ?? 'default', frameGeneration: v.frame_generation ?? 'default',
     frameGenerator: v.frame_generator ?? 'default', textureDetail: v.texture_detail ?? 'default',
@@ -56,7 +60,7 @@ function signatureFields(hw: Hardware | undefined, launch: LaunchOptions, v: Val
 }
 
 export type VramObserved = ReturnType<typeof signatureFields> & {
-  schema: number; gpu: string; driverVersion: string; windows: number
+  schema: number; native?: boolean; gpu: string; driverVersion: string; windows: number
   peakUsedMb: number; medianUsedMb: number; medianBudgetMb: number
   maxPressureLevel: number; overTargetSamples: number; totalSamples: number
 }
@@ -66,7 +70,7 @@ export function fitHardware(hw: Hardware | undefined) {
 }
 
 export function fitSignature(hw: Hardware | undefined, config: Config, values: Values): string {
-  return JSON.stringify([...fitHardware(hw),
+  return JSON.stringify([...fitHardware(hw), config.launch.renderer === 'native',
     signatureFields(hw, config.launch, { ...values, ...config.linux?.pins })])
 }
 
@@ -90,9 +94,9 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
   const total = Math.round((hw?.vramBytes ?? 0) / 2 ** 20)
   const reserve = clamp(Math.floor(total * m.reserve_percent / 100), m.reserve_min, m.reserve_max)
   let budget = observedBudget > 0 ? observedBudget : Math.max(0, total - reserve)
-  if (launch.cardBudget && launch.cardBudget > 0) budget = Math.min(launch.cardBudget, budget)
-  const tier = budget < m.split ? 0 : 1
   const s = signatureFields(hw, launch, values)
+  if (s.cardBudget > 0) budget = Math.min(s.cardBudget, budget)
+  const tier = budget < m.split ? 0 : 1
   const x = s.console === 'series-x'
   const nvidia = hw?.vendorId === 0x10de || ['turing', 'ampere', 'ada', 'blackwell'].includes(arch)
   const amd = hw?.vendorId === 0x1002 || arch.startsWith('rdna')
@@ -211,6 +215,7 @@ export function evaluateConfigFit(hw: Hardware | undefined, config: Config, sett
   const launch = { ...config.launch }
   const values: Values = { ...settings, ...config.linux?.pins }
   const observed = last?.schema === 1 && last.windows >= 3 && last.gpu && last.gpu === hw?.gpu
+    && (last.native ?? false) === (launch.renderer === 'native')
     && last.driverVersion && last.driverVersion === hw.driverVersion ? last : undefined
   const correction = observedCorrection(hw, observed, !!config.linux)
   const measureCurrent = (pressured = false) =>

@@ -743,6 +743,17 @@ exclusive benchmark mod folder. It skips automatic collection and driver prepara
 restart ends the run. If Native mods are disabled the run stops. Existing runs
 without a renderer label were measured on Normal.
 
+Native shares [Normal's session record](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/15449c1f329a8106851c0be2d878bac516f67a2d)
+by skuzadev. During play it samples local memory after the world first appears. Every 900 frames it
+passes a summary to a worker. Samples below 3500 MiB or without a usable budget do not count.
+After three qualifying intervals with the same settings the worker writes `vram-observed.json`
+beside `settings.ini`. Short benchmarks may have no memory result.
+
+The record keeps the Windows budget before caps. Pressure counts frames with less than 768 MiB
+free under the effective limit and flags reaching that limit. The launcher uses the last record for
+advice only when the renderer, adapter and driver match. Older records belong to Normal. Each
+benchmark keeps its own record in its run folder.
+
 ## Checks
 
 | | |

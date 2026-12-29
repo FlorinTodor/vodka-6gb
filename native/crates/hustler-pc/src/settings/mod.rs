@@ -272,21 +272,9 @@ fn percent(text: &str, low: f64, high: f64) -> Option<f64> {
     Some((fraction * 100.0).round() / 100.0)
 }
 
-/// A small bare number denotes GiB. Explicit units take precedence.
-fn vram_mib(word: &str) -> Option<f64> {
-    if matches!(word, "off" | "0" | "default" | "false" | "no") {
-        return Some(0.0);
-    }
-    let mib = if let Some(g) = word.strip_suffix("gb").or_else(|| word.strip_suffix('g')) {
-        g.trim().parse::<f64>().ok()? * 1024.0
-    } else if let Some(m) = word.strip_suffix("mib").or_else(|| word.strip_suffix("mb")).or_else(|| word.strip_suffix('m')) {
-        m.trim().parse().ok()?
-    } else {
-        let n = word.parse::<f64>().ok()?;
-        if n <= 128.0 { n * 1024.0 } else { n }
-    };
-    (512.0..=131072.0).contains(&mib).then(|| mib.round())
-}
+#[path = "../../../../../crates/larp-gpu/src/vram/limit.rs"]
+mod limit;
+use limit::vram_mib;
 
 /// What the text of an option's environment variable means.
 fn meant(of: &Setting, text: &str) -> Option<f64> {
@@ -832,6 +820,39 @@ fn wanted(target: Target) -> Option<f64> {
     state().as_ref()?.opts.iter().find(|o| o.def.target == target)?.value()
 }
 
+// VODKA Continued, 2026-12-29. Do not attribute a session to a pending restart choice.
+fn observed_choice(o: &Opt) -> Option<String> {
+    let value = if matches!(o.def.when, When::Start(_)) {
+        o.env.or_else(|| o.started.or(o.profile).map(|i| o.def.choices[i].value))
+    } else {
+        o.value()
+    }?;
+    Some(startup_text(o, value))
+}
+
+static VRAM_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn vram_revision() -> u64 {
+    VRAM_REVISION.load(Acquire)
+}
+
+fn affects_vram(key: &str) -> bool {
+    matches!(key, "vram_limit" | "upscaler" | "upscaler_mode" | "scaling_mode" | "ray_reconstruction"
+        | "frame_generation" | "frame_generator" | "texture_detail" | "frame_warp" | "neural_rendering"
+        | "neural_rendering_scale" | "neural_rendering_passes" | "bvh_quality" | "vehicle_max_texture_quality")
+}
+
+pub(crate) fn vram_choices(revision: u64) -> Option<(PathBuf, (u32, u32), std::collections::BTreeMap<&'static str, String>)> {
+    let guard = STATE.try_lock().ok()?;
+    let s = guard.as_ref()?;
+    if revision != vram_revision() {
+        return None;
+    }
+    let output = s.output?;
+    let values = s.opts.iter().filter_map(|o| Some((o.def.key, observed_choice(o)?))).collect();
+    Some((s.path.with_file_name("vram-observed.json"), output, values))
+}
+
 // AMD can prepare pipelines before the settings manager starts. Freeze just
 // this preference first, so the worker and the game choose the same program.
 static SMOOTH: OnceLock<bool> = OnceLock::new();
@@ -1201,11 +1222,15 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         check_shortcut(&s.opts, o, pick)?;
     }
     let o = &mut s.opts[index];
+    let changed = affects_vram(key) && (o.pick != pick || o.custom.is_some());
     o.pick = pick;
     o.custom = None;
     let def = o.def;
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
+    if changed {
+        VRAM_REVISION.fetch_add(1, Release);
+    }
     if matches!(key, "frame_rate" | "sync_interval") {
         apply_interval(&s.opts, crate::system::window::refresh());
     }
@@ -2895,6 +2920,20 @@ mod tests {
         for (key, text, want) in all {
             assert_eq!(meant(setting(key), text), want, "{key}={text}");
         }
+    }
+
+    #[test]
+    fn observed_choices_follow_live_values_and_the_launch_preset() {
+        let mut all = opts("ray_reconstruction_preset = F\ntexture_detail = full\n");
+        let rr = opt(&mut all, "ray_reconstruction_preset");
+        rr.started = rr.def.choice_index("E");
+        assert_eq!(observed_choice(rr).as_deref(), Some("E"));
+        rr.env = Some(4.0);
+        assert_eq!(observed_choice(rr).as_deref(), Some("D"));
+        let textures = opt(&mut all, "texture_detail");
+        assert_eq!(observed_choice(textures).as_deref(), Some("full"));
+        textures.pick = textures.def.choice_index("1 level down");
+        assert_eq!(observed_choice(textures).as_deref(), Some("1 level down"));
     }
 
     #[test]

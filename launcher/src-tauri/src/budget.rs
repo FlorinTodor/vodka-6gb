@@ -63,7 +63,13 @@ fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> Co
     s.dlss_int8.clone_from(&opt.dlss_int8);
     s.stream_budget = opt.stream_budget.unwrap_or_default();
     s.card_budget = opt.card_budget.unwrap_or_default();
-    s.kept_mips_mb = opt.kept_mips_mb.unwrap_or_default();
+    if opt.renderer == "native" {
+        if let Some(saved) = values.get("vram_limit").and_then(|v| v.parse::<u64>().ok()).filter(|v| (512..=131072).contains(v)) {
+            s.card_budget = opt.card_budget.map_or(saved, |mb| saved.min(mb));
+        }
+    } else {
+        s.kept_mips_mb = opt.kept_mips_mb.unwrap_or_default();
+    }
     let total = (hw.vram_bytes.unwrap_or_default() as f64 / 1048576.0).round() as i64;
     let model = vram::model();
     let budget = model.budget(total, observed, s.card_budget);
@@ -176,6 +182,7 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
         .filter(|o| {
             Some(o.gpu.as_str()) == hw.gpu.as_deref()
                 && Some(o.driver_version.as_str()) == hw.driver_version.as_deref()
+                && o.native == (config.launch.renderer == "native")
         })
         .map_or(0, |o| i64::from(o.median_budget_mb));
     evaluate(hw, config, settings, observed)
@@ -272,6 +279,30 @@ mod tests {
             additional_adapters: vec![],
             memory_modules: vec![],
         }
+    }
+
+    #[test]
+    fn native_budget_respects_the_saved_limit_and_ignores_the_normal_mip_cache() {
+        let hw = adapter("GeForce RTX 3080", 10.0);
+        let mut config = Config::default();
+        config.launch.renderer = "native".into();
+        let values = settings::parse("vram_limit = 4GB\nvram_limit = invalid\n");
+        assert_eq!(values["vram_limit"], "4096");
+        assert!(!settings::in_profiles("vram_limit"));
+        let fit = evaluate(&hw, &config, &values, 8500);
+        assert_eq!(fit.budget_gb, 4.0);
+        config.launch.kept_mips_mb = Some(512);
+        assert_eq!(fit, evaluate(&hw, &config, &values, 8500));
+        config.launch.card_budget = Some(6144);
+        assert_eq!(evaluate(&hw, &config, &values, 8500).budget_gb, 4.0);
+        config.launch.card_budget = Some(3072);
+        assert_eq!(evaluate(&hw, &config, &values, 8500).budget_gb, 3.0);
+        config.launch.card_budget = None;
+        let cleared = settings::parse("vram_limit = 4096\nvram_limit = off\n");
+        assert!(!cleared.contains_key("vram_limit"));
+        assert_eq!(evaluate(&hw, &config, &cleared, 8192).budget_gb, 8.0);
+        config.launch.renderer = "normal".into();
+        assert_eq!(evaluate(&hw, &config, &values, 8192).budget_gb, 8.0);
     }
 
     #[test]

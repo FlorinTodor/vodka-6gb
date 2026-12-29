@@ -68,9 +68,22 @@ pub(crate) fn entries(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.trim_start_matches('\u{feff}').lines().filter_map(entry)
 }
 
+#[path = "../../../crates/larp-gpu/src/vram/limit.rs"]
+mod limit;
+
 pub(crate) fn parse(text: &str) -> Values {
     let mut values = Values::new();
     for (key, value) in entries(text) {
+        // Read Native's F10 limit for advice only. It stays out of the
+        // launcher's editable catalog, profile exports and setting writes.
+        if key == "vram_limit" {
+            match limit::vram_mib(&value.to_ascii_lowercase()) {
+                Some(0.0) => { values.remove(key); }
+                Some(mib) => { values.insert(key.into(), mib.to_string()); }
+                None => {}
+            }
+            continue;
+        }
         if let Some(def) = launcher_settings().find(|def| !def.at_launch() && def.key == key)
             && let Some(value) = parse_value(def, value)
         {
@@ -356,7 +369,7 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
 
 /// Whether profiles carry the setting of this key: see `Setting::in_profiles`.
 pub(crate) fn in_profiles(key: &str) -> bool {
-    SETTINGS.iter().find(|def| def.key == key).is_none_or(|def| def.in_profiles())
+    key != "vram_limit" && SETTINGS.iter().find(|def| def.key == key).is_none_or(|def| def.in_profiles())
 }
 
 pub(crate) fn apply_profile(text: &str, values: &Values) -> Result<String> {

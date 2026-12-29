@@ -80,6 +80,29 @@ test('trim and undo contain only affected controls and skip inactive features an
   assert.ok(!disabled.segments.some(s => s.id === 'frame_warp'))
 })
 
+test('Native history uses the lower saved or desktop cap and ignores the Normal mip cache', () => {
+  const hw = { ...ampere, gpu: 'RTX 3070', driverVersion: '1.2' }
+  const cfg = config({ renderer: 'native', keptMipsMb: 512 })
+  const saved = { vram_limit: '4096' }
+  const fields = JSON.parse(fitSignature(hw, cfg, saved)).at(-1)
+  assert.equal(fields.keptMipsMb, 0)
+  assert.equal(fields.cardBudget, 4096)
+  const last = { ...fields, schema: 1, native: true, gpu: hw.gpu, driverVersion: hw.driverVersion,
+    windows: 3, medianBudgetMb: 7168, peakUsedMb: 5100, overTargetSamples: 3, totalSamples: 900 }
+  const fit = () => evaluateConfigFit(hw, cfg, saved, last)
+  assert.equal(fit().observed, last)
+  assert.equal(fit().budget_gb, 4)
+  assert.deepEqual(fit(), evaluateConfigFit(hw, config({ renderer: 'native' }), saved, last))
+  cfg.launch.cardBudget = 6144
+  assert.equal(fit().observed, last)
+  cfg.launch.cardBudget = 3072
+  assert.equal(fit().budget_gb, 3)
+  assert.equal(fit().observed, undefined)
+  cfg.launch.renderer = 'normal'
+  cfg.launch.cardBudget = 6144
+  assert.equal(fit().budget_gb, 6)
+})
+
 test('VRAM observations follow the requested RR model and treat old observations as Auto', () => {
   const hw = { ...ampere, gpu: 'RTX 3070', driverVersion: '1.2' }
   const saved = { ray_reconstruction: 'on' }
@@ -473,6 +496,15 @@ test('only a matching run narrows the range and reports pressure', () => {
     peakUsedMb: 6144, medianBudgetMb: 6900, maxPressureLevel: 1, overTargetSamples: 1, totalSamples: 100 }
   assert.match(bar(), /About 5\.4-5\.7 GB of ~6\.7 GB/)
   assert.match(bar(), /Last run: 6\.0 GB peak of 6\.7 GB \(no memory slowdowns\)/)
+  const normal = fitSignature(app.hardware, app.config, {})
+  app.config.launch.renderer = 'native'
+  assert.notEqual(fitSignature(app.hardware, app.config, {}), normal)
+  assert.equal(app.currentFit().observed, undefined)
+  app.vramObserved.native = true
+  assert.match(bar(), /Last run/)
+  app.config.launch.renderer = 'normal'
+  assert.equal(app.currentFit().observed, undefined)
+  delete app.vramObserved.native
   delete app.vramObserved.neuralRenderingPasses
   assert.match(bar(), /Last run/)
   app.values.neural_rendering_passes = '2x'

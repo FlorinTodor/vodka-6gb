@@ -105,6 +105,10 @@ def source_revision():
                      "crates/larp-gpu/src/framewaits/sleeps.rs",
                      "apps/larp/src/record_room.rs",
                      "crates/larp-gpu/src/copyback/pitch.rs",
+                     # VODKA Continued, 2026-12-29. Include the shared VRAM record sources.
+                     "crates/larp-gpu/src/vram/record.rs",
+                     "crates/larp-gpu/src/vram/limit.rs",
+                     "crates/larp-gpu/src/cardmem/summary.rs",
                      "crates/larp-hle/src/modules/apu/workers/timing.rs",
                      "crates/larp-hle/src/modules/apu/workers/producer.rs",
                      "crates/larp-gpu/src/gamedisplay.rs", "crates/larp-gpu/src/windowplace.rs", "crates/larp-gpu/src/outputrate.rs",

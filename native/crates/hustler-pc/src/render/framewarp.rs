@@ -1586,14 +1586,26 @@ fn root_signature_from_params(
 /// One entry of the presenter's output ring. Air::open waits for its fence
 /// before any entry can be changed, including after a failed evaluation.
 /// Keeping the feature in the same slot avoids any time-based retirement.
-#[derive(Default)]
-pub(super) struct Slot {
+pub(super) struct Slot<R = ID3D12Resource, N = NgxLatewarpState, F = field::Field> {
     timer: timing::Timer,
-    ngx: Option<NgxLatewarpState>,
+    ngx: Option<N>,
     margin: margin::Margin,
-    output: Option<ID3D12Resource>,
-    field: Option<field::Field>,
-    depth: Option<ID3D12Resource>,
+    output: Option<R>,
+    field: Option<F>,
+    depth: Option<R>,
+}
+
+impl<R, N, F> Default for Slot<R, N, F> {
+    fn default() -> Self {
+        Self {
+            timer: timing::Timer::default(),
+            ngx: None,
+            margin: margin::Margin::default(),
+            output: None,
+            field: None,
+            depth: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1665,14 +1677,30 @@ fn predict(inputs: &WarpFrameInputs, path: WarpPath) -> Option<View> {
     ))
 }
 
-impl Slot {
+impl<R, N, F> Slot<R, N, F> {
     /// # Safety
     /// The presentation fence for this slot has passed, including all queries.
     pub(super) unsafe fn completed(&mut self) {
         // SAFETY: Air has proved the owning submission complete.
         unsafe { self.timer.complete() };
+        self.depth = None;
     }
 
+    // Only called before recording into a retired slot. Keep the timer and
+    // margin state across a missed present, but reset both on disable.
+    fn idle(&mut self, disabled: bool) {
+        if disabled {
+            *self = Self::default();
+            return;
+        }
+        self.ngx = None;
+        self.output = None;
+        self.field = None;
+        self.depth = None;
+    }
+}
+
+impl Slot {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &mut self,
@@ -1690,7 +1718,7 @@ impl Slot {
     ) -> Picture {
         let mut picture = Picture::default();
         if !wants_inputs() {
-            *self = Self::default();
+            self.idle(true);
             return picture;
         }
         // SAFETY: the scene is retained by the flight.
@@ -1706,12 +1734,15 @@ impl Slot {
         );
         let inputs = inputs.and_then(framegen::Inputs::warp);
         let (Ok(path), Some(inputs)) = (path, inputs) else {
+            self.idle(false);
             missed_present();
             note(path.err().unwrap_or(WarpState::NoInputs));
             return picture;
         };
         let target = predict(&inputs, path);
-        if path == WarpPath::RotationField && (target.is_some() || self.field.is_some()) {
+        if path != WarpPath::RotationField {
+            self.field = None;
+        } else if target.is_some() || self.field.is_some() {
             let made = field::Field::ensure(&mut self.field, device, size);
             if let Err(e) = made {
                 tracing::warn!(%e, "frame warp: could not create distortion field");
@@ -1838,7 +1869,10 @@ impl Slot {
                 transition(color, READ, color_state),
             ])
         };
-        if !ok && !padded {
+        if ok && padded {
+            // The margin owns a separate feature. This list did not use the direct one.
+            self.ngx = None;
+        } else if !ok && !padded {
             failed();
         }
         ok.then(|| out.clone())

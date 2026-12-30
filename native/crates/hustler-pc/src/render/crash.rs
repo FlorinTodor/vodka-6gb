@@ -1,6 +1,6 @@
 // VODKA Continued, 2026-12-27. Report partial or missing DRED history without guessing a pass.
-//! What is known of a card that stopped answering: why, and with `LARP_D3D12_DRED=1` the address it could not read, what lies there, and what
-//! it was at. (`LARP_D3D12_DRED=faults`: the address alone, which costs next to nothing.)
+//! On device loss, read any DRED output the runtime retained. `LARP_D3D12_DRED=faults` requests page faults before device creation,
+//! `hw` also requests breadcrumbs, and `1` adds our own command markers.
 //!
 //! The runtime then keeps the kinds of the commands of each list and how many of them the card has finished, but not whose they are. So each
 //! piece of our work has a marker in front of it, and what the markers stand for is kept here: the n-th marker in what the runtime kept of a
@@ -11,12 +11,20 @@ use std::fmt::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::Interface;
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_INVALID_CALL,
+};
+use windows::core::{HRESULT, Interface};
+use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use super::recorder::Open;
 
 /// So many names are told of a list that stopped, from the last one before the commands the card was at.
 const NAMES: usize = 40;
+
+// Bound both the walk and the more expensive history scans on the way out.
+const MAX_LISTS: usize = 256;
+const MAX_DETAILS: usize = 4;
 
 /// The names of the markers of each list, by the list's address, from when it was recorded last.
 static LISTS: Mutex<BTreeMap<usize, Vec<String>>> = Mutex::new(BTreeMap::new());
@@ -99,60 +107,101 @@ pub(crate) fn ask(says: Where) {
 
 /// All that is known of a device that is gone, for the end of a message.
 pub(crate) fn told(device: &ID3D12Device) -> String {
-    let mut text = String::new();
-    // SAFETY: a plain query.
-    if let Err(why) = unsafe { device.GetDeviceRemovedReason() } {
-        let _ = write!(text, "; the card's device is gone: {why}");
-    }
-    if watched() {
-        text += &fault(device);
-    }
-    if breadcrumbs() {
-        text += &lists_of(device);
+    // SAFETY: plain queries after a failed present. No event log reads or waits for the renderer.
+    let Err(why) = (unsafe { device.GetDeviceRemovedReason() }) else { return String::new() };
+    let mut text = reason(why.code());
+    let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the structure has the required size and is used only on success.
+    unsafe { context(&mut text, GetTickCount64(), (GlobalMemoryStatusEx(&mut memory) != 0).then_some(&memory)) };
+
+    // The runtime can collect DRED on its own even when we did not request it at startup.
+    match device.cast::<ID3D12DeviceRemovedExtendedData>() {
+        Err(e) => {
+            let _ = write!(text, "; DRED unavailable (0x{:08X})", e.code().0);
+        }
+        Ok(dred) => {
+            // SAFETY: the device owns both output chains for the duration of the report.
+            unsafe { append_dred(&mut text, dred.GetPageFaultAllocationOutput(), dred.GetAutoBreadcrumbsOutput(), &LISTS) };
+        }
     }
     text
 }
 
-/// The address the card could not read, what is there now, and what was there and went lately.
-fn fault(device: &ID3D12Device) -> String {
-    let Ok(kept) = device.cast::<ID3D12DeviceRemovedExtendedData>() else { return "; the runtime keeps nothing".into() };
-    // SAFETY: what the runtime kept is there as long as the device; the nodes are walked as they are linked, their names end with a nought.
-    unsafe {
-        let found = match kept.GetPageFaultAllocationOutput() {
-            Ok(found) if found.PageFaultVA != 0 => found,
-            Ok(_) => return "; no address it could not read".into(),
-            Err(e) => return format!("; nothing of an address it could not read ({e})"),
-        };
-        let mut text = format!("; it could not read {:#x}", found.PageFaultVA);
-        if let Some(what) = WHERE.get().and_then(|says| says(found.PageFaultVA)) {
-            let _ = write!(text, ": {what}");
-        }
-        for (what, mut node) in [("there now", found.pHeadExistingAllocationNode), ("gone lately", found.pHeadRecentFreedAllocationNode)] {
-            let mut all = Vec::new();
-            while let Some(n) = node.as_ref()
-                && all.len() < 12
-            {
-                let name = if n.ObjectNameW.is_null() { "without a name".into() } else { n.ObjectNameW.to_string().unwrap_or_default() };
-                all.push(format!("{name} (kind {})", n.AllocationType.0));
-                node = n.pNext;
-            }
-            let _ = write!(text, "; {what}: {}", if all.is_empty() { "nothing".into() } else { all.join(", ") });
-        }
-        text
+fn reason(code: HRESULT) -> String {
+    let kind = match code {
+        DXGI_ERROR_DEVICE_REMOVED => "DXGI_ERROR_DEVICE_REMOVED",
+        DXGI_ERROR_DEVICE_HUNG => "DXGI_ERROR_DEVICE_HUNG",
+        DXGI_ERROR_DEVICE_RESET => "DXGI_ERROR_DEVICE_RESET",
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR => "DXGI_ERROR_DRIVER_INTERNAL_ERROR",
+        DXGI_ERROR_INVALID_CALL => "DXGI_ERROR_INVALID_CALL",
+        _ => "unknown",
+    };
+    format!("; the card's device is gone: GetDeviceRemovedReason={kind} (0x{:08X})", code.0)
+}
+
+fn context(text: &mut String, uptime_ms: u64, memory: Option<&MEMORYSTATUSEX>) {
+    let _ = write!(text, "; system uptime {} s", uptime_ms / 1000);
+    if let Some(m) = memory {
+        let _ = write!(text, ", available RAM {} MiB, available commit {} MiB", m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20);
+    } else {
+        text.push_str(", memory unavailable");
     }
 }
 
-/// What the runtime kept of our lists the card did not finish.
-fn lists_of(device: &ID3D12Device) -> String {
-    let kept = match device.cast::<ID3D12DeviceRemovedExtendedData>() {
-        Ok(kept) => kept,
-        Err(e) => return format!("; DRED breadcrumbs unavailable ({e})"),
-    };
-    // SAFETY: the device owns the linked nodes, their counters and the retained command histories throughout the query.
-    unsafe {
-        match kept.GetAutoBreadcrumbsOutput() {
-            Ok(crumbs) => progress(crumbs.pHeadAutoBreadcrumbNode, &lists()),
-            Err(e) => format!("; DRED breadcrumb query failed ({e})"),
+/// # Safety
+/// Non-null allocation nodes must be live DRED output from this device.
+unsafe fn fault(found: &D3D12_DRED_PAGE_FAULT_OUTPUT) -> String {
+    if found.PageFaultVA == 0 {
+        return "; DRED page fault VA unavailable".into();
+    }
+    let mut text = format!("; DRED page fault VA {:#x}", found.PageFaultVA);
+    if let Some(what) = WHERE.get().and_then(|says| says(found.PageFaultVA)) {
+        let _ = write!(text, ": {what}");
+    }
+    // Driver and third-party object names can contain paths or account names. Keep only numeric allocation kinds.
+    for (what, mut node) in [("existing", found.pHeadExistingAllocationNode), ("recently freed", found.pHeadRecentFreedAllocationNode)] {
+        let _ = write!(text, "; {what} allocation kinds:");
+        if node.is_null() {
+            text += " none";
+        }
+        for _ in 0..12 {
+            // SAFETY: the chain belongs to the live DRED output above.
+            let Some(n) = (unsafe { node.as_ref() }) else { break };
+            let _ = write!(text, " {}", n.AllocationType.0);
+            node = n.pNext;
+        }
+        if !node.is_null() {
+            text += " ...";
+        }
+    }
+    text
+}
+
+/// # Safety
+/// Both output chains and their data must be live for the duration of the report.
+unsafe fn append_dred(
+    text: &mut String,
+    page: windows::core::Result<D3D12_DRED_PAGE_FAULT_OUTPUT>,
+    crumbs: windows::core::Result<D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT>,
+    markers: &Mutex<BTreeMap<usize, Vec<String>>>,
+) {
+    match page {
+        // SAFETY: the caller keeps the allocation nodes alive.
+        Ok(found) => text.push_str(&unsafe { fault(&found) }),
+        Err(e) => {
+            let _ = write!(text, "; DRED page fault unavailable (0x{:08X})", e.code().0);
+        }
+    }
+    match crumbs {
+        Ok(output) => {
+            // Never wait for a submission holding the marker table. The DRED counters stand on their own.
+            let lists = markers.try_lock().ok();
+            // SAFETY: the caller keeps the nodes, counters and command histories alive.
+            let summary = unsafe { progress(output.pHeadAutoBreadcrumbNode, lists.as_deref().unwrap_or(&BTreeMap::new())) };
+            text.push_str(&summary);
+        }
+        Err(e) => {
+            let _ = write!(text, "; DRED breadcrumbs unavailable (0x{:08X})", e.code().0);
         }
     }
 }
@@ -164,11 +213,12 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
         return "; DRED returned no command lists".into();
     }
 
-    let mut text = String::new();
+    let mut details = String::new();
     let (mut complete, mut zero, mut unknown, mut partial) = (0, 0, 0, 0);
     let (mut waiting, mut over, mut midway) = (0, 0, 0);
-    // SAFETY: nodes and their non-null counters belong to the chain above.
-    while let Some(n) = unsafe { node.as_ref() } {
+    for _ in 0..MAX_LISTS {
+        // SAFETY: nodes and their non-null counters belong to the chain above.
+        let Some(n) = (unsafe { node.as_ref() }) else { break };
         node = n.pNext;
         let count = n.BreadcrumbCount as usize;
         // SAFETY: a single counter in the node, if present.
@@ -189,25 +239,34 @@ unsafe fn progress(mut node: *const D3D12_AUTO_BREADCRUMB_NODE, lists: &BTreeMap
         } else {
             partial += 1;
             midway += usize::from(names.is_some());
-            let _ = write!(text, "; DRED list: {done} of {count} commands completed");
+            if partial > MAX_DETAILS {
+                continue;
+            }
+            let _ = write!(details, "; DRED list: {done} of {count} commands completed");
             // DRED retains only the last 65,536 operations. A wrapped history cannot be matched to our markers from the start.
             if count > 65_536 {
-                text += ", history wrapped";
+                details += ", history wrapped";
             } else if n.pCommandHistory.is_null() {
-                text += ", no command history";
+                details += ", no command history";
             } else {
                 // SAFETY: the history has not wrapped, and done is strictly within its count.
                 let history = unsafe { std::slice::from_raw_parts(n.pCommandHistory, count) };
-                let _ = write!(text, ", {}", at(history, names.map_or(&[], Vec::as_slice), done));
+                let _ = write!(details, ", {}", at(history, names.map_or(&[], Vec::as_slice), done));
             }
         }
+    }
+    let mut text = format!("; DRED lists: {partial} partial, {complete} complete, {zero} without progress, {unknown} with unknown progress");
+    if !node.is_null() {
+        text += " (truncated)";
+    }
+    if partial > MAX_DETAILS {
+        let _ = write!(text, ", showing first {MAX_DETAILS} partial lists");
     }
     // Hardware breadcrumbs have no marker table to identify our own lists.
     if midway + waiting + over != 0 {
         let _ = write!(text, "; of the PC renderer's lists {midway} stopped midway, {waiting} had not begun, {over} were over");
     }
-    let _ = write!(text, "; DRED lists: {partial} partial, {complete} complete, {zero} without progress, {unknown} with unknown progress");
-    text
+    text + &details
 }
 
 /// The work around the next recorded operation. Progress alone cannot identify the cause of a fault.
@@ -235,6 +294,90 @@ fn at(history: &[D3D12_AUTO_BREADCRUMB_OP], names: &[String], done: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_reason_keeps_the_exact_hresult_even_when_unrecognized() {
+        for (raw, kind) in [
+            (0x887A_0005u32, "DXGI_ERROR_DEVICE_REMOVED"),
+            (0x887A_0006, "DXGI_ERROR_DEVICE_HUNG"),
+            (0x887A_0007, "DXGI_ERROR_DEVICE_RESET"),
+            (0x887A_0020, "DXGI_ERROR_DRIVER_INTERNAL_ERROR"),
+            (0x887A_0001, "DXGI_ERROR_INVALID_CALL"),
+            (0x8000_4005, "unknown"),
+        ] {
+            assert!(reason(HRESULT(raw as i32)).ends_with(&format!("GetDeviceRemovedReason={kind} (0x{raw:08X})")));
+        }
+    }
+
+    #[test]
+    fn system_context_distinguishes_zero_memory_from_a_failed_query() {
+        let mut text = String::new();
+        let memory = MEMORYSTATUSEX { ullAvailPhys: (4096 << 20) + 1, ullAvailPageFile: 0, ..Default::default() };
+        context(&mut text, 5_000_000_999, Some(&memory));
+        assert_eq!(text, "; system uptime 5000000 s, available RAM 4096 MiB, available commit 0 MiB");
+        text.clear();
+        context(&mut text, 999, None);
+        assert_eq!(text, "; system uptime 0 s, memory unavailable");
+    }
+
+    #[test]
+    fn a_failed_dred_query_preserves_the_other_output_and_omits_external_names() {
+        let private = windows::core::w!("private_account/private_file");
+        let allocation = D3D12_DRED_ALLOCATION_NODE {
+            ObjectNameW: private,
+            ObjectNameA: c"private_account".as_ptr().cast(),
+            AllocationType: D3D12_DRED_ALLOCATION_TYPE(42),
+            ..Default::default()
+        };
+        let page = D3D12_DRED_PAGE_FAULT_OUTPUT {
+            PageFaultVA: 0x1234_5678_90ab,
+            pHeadExistingAllocationNode: &allocation,
+            ..Default::default()
+        };
+        let node = D3D12_AUTO_BREADCRUMB_NODE {
+            pCommandListDebugNameW: private,
+            pCommandQueueDebugNameW: private,
+            BreadcrumbCount: 2,
+            pLastBreadcrumbValue: &1,
+            ..Default::default()
+        };
+        let crumbs = D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT { pHeadAutoBreadcrumbNode: &node };
+        let failed = || windows::core::Error::new(HRESULT(0x8000_4005u32 as i32), "private_account");
+        let markers = Mutex::new(BTreeMap::new());
+        let _busy = markers.lock().unwrap();
+        let mut text = String::new();
+        // SAFETY: all nodes, names and counters are live across both reports.
+        unsafe {
+            append_dred(&mut text, Ok(page), Err(failed()), &markers);
+            assert!(text.contains("DRED page fault VA 0x1234567890ab") && text.contains("existing allocation kinds: 42"), "{text}");
+            assert!(text.contains("recently freed allocation kinds: none") && text.contains("breadcrumbs unavailable (0x80004005)"), "{text}");
+            assert!(!text.contains("private"), "{text}");
+            text.clear();
+            append_dred(&mut text, Err(failed()), Ok(crumbs), &markers);
+            assert!(text.contains("page fault unavailable (0x80004005)") && text.contains("1 partial") && text.contains("1 of 2"), "{text}");
+            assert!(!text.contains("private"), "{text}");
+        }
+    }
+
+    #[test]
+    fn missing_addresses_and_cyclic_dred_chains_are_bounded() {
+        let mut allocation = D3D12_DRED_ALLOCATION_NODE { AllocationType: D3D12_DRED_ALLOCATION_TYPE(42), ..Default::default() };
+        allocation.pNext = &allocation;
+        let mut page = D3D12_DRED_PAGE_FAULT_OUTPUT { pHeadRecentFreedAllocationNode: &allocation, ..Default::default() };
+        let mut node = D3D12_AUTO_BREADCRUMB_NODE { BreadcrumbCount: 2, pLastBreadcrumbValue: &1, ..Default::default() };
+        node.pNext = &node;
+        // SAFETY: both chains refer back to their own live node. Neither has a history.
+        unsafe {
+            assert_eq!(fault(&page), "; DRED page fault VA unavailable");
+            page.PageFaultVA = 1;
+            let report = fault(&page);
+            assert_eq!(report.matches(" 42").count(), 12);
+            assert!(report.ends_with(" ..."));
+            let report = progress(&node, &BTreeMap::new());
+            assert!(report.contains(&format!("{MAX_LISTS} partial")) && report.contains("(truncated)"), "{report}");
+            assert_eq!(report.matches("1 of 2").count(), MAX_DETAILS);
+        }
+    }
 
     #[test]
     fn hardware_diagnostics_are_distinct_from_named_markers() {

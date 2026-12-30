@@ -68,10 +68,16 @@ pub(in crate::render) fn sibling(hash: u64) -> Option<&'static Made> {
 pub(super) fn reset() {
     RENDER.store(0, Release);
     GENERATION.fetch_add(1, AcqRel);
+    if let Some(passes) = passes() {
+        passes.resize(|| None);
+    }
 }
 
 pub(super) fn render_size([width, height]: [u32; 2]) {
     RENDER.store(u64::from(width) << 32 | u64::from(height), Release);
+    if let Some(passes) = passes() {
+        passes.resize(|| size().filter(|_| crate::settings::raw_running()));
+    }
 }
 
 pub(in crate::render) fn size() -> Option<[u32; 2]> {
@@ -213,6 +219,8 @@ impl Flight {
         if offset & 3 != 0 || offset.checked_add(12).is_none_or(|end| end > bytes) {
             return;
         }
+        // Stock recovery runs only after raw capture is disabled. Keep its
+        // temporary count out of the retired capture pool.
         let Ok(read) = sheet::buffer(device, 12, D3D12_HEAP_TYPE_READBACK) else {
             return;
         };

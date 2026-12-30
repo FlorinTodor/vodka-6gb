@@ -27,7 +27,8 @@ fn raw_trace_samples_the_graphics_clock_at_execution() {
     let mut snapshots = Vec::new();
     for _ in 0..2 {
         gpu.run(|list| {
-            let sample = || passes.stamp(&gpu.device, list, &camera(0.0), [640, 360]).unwrap();
+            let ticket = Arc::default();
+            let sample = || passes.stamp(list, &camera(0.0), [640, 360], &ticket).unwrap();
             snapshots.push(sample());
             passes.next_frame(list);
             snapshots.push(sample());
@@ -117,6 +118,7 @@ fn an_in_place_indirect_cull_can_be_resolved_before_the_fence() {
     let textures = Textures::new(device).unwrap();
     let passes = Passes::new(device).unwrap();
     let size = [32, 32];
+    passes.resize(|| Some(size));
     let shape = shape(size, 42, TARGET | UNORDERED);
     let make = || {
         let id = api::plain(shape, 0);
@@ -129,6 +131,7 @@ fn an_in_place_indirect_cull_can_be_resolved_before_the_fence() {
     );
     let bytes: Vec<_> = [0u32, 1, 1, 1, 1, 1].into_iter().flat_map(u32::to_le_bytes).collect();
     gpu.write_buffer(&args, 0, &bytes);
+    let mut previous = None;
     for (offset, expected) in [(0, 3), (12, 9)] {
         let state = raw::State::default();
         let frame = Frame::now(5);
@@ -160,7 +163,7 @@ fn an_in_place_indirect_cull_can_be_resolved_before_the_fence() {
             });
             raw::transition(list, &source.tex.resource, dst, common);
             raw::transition(list, &after.tex.resource, src, common);
-            state.cull(frame, size, &flight.ticket, false, Some(source.clone()), |s| s.snapshot(device, list).ok()).unwrap();
+            state.cull(frame, size, &flight.ticket, false, Some(source.clone()), |s| s.snapshot(&passes, list, &flight.ticket).ok()).unwrap();
             let rays = state.take_rays(frame, size, None).unwrap().unwrap();
             assert!(rays.ordered(&flight.ticket, false));
             assert_eq!(gate.ticket.ran(), None);
@@ -171,7 +174,15 @@ fn an_in_place_indirect_cull_can_be_resolved_before_the_fence() {
         assert_eq!(flight.predicates[0].ticket.ran(), Some(offset != 0));
         assert_eq!(first_byte_at_center(&gpu, &after.tex.resource, size), 9);
         assert_eq!(first_byte_at_center(&gpu, &source.tex.resource, size), expected);
-        assert_eq!(first_byte_at_center(&gpu, &resolved.unwrap().resource, size), expected);
+        let frozen = resolved.unwrap();
+        let target: &ID3D12Resource = &frozen.resource;
+        assert_eq!(first_byte_at_center(&gpu, target, size), expected);
+        // Keep a COM reference solely for identity. A fresh allocation could
+        // otherwise occupy the same address after the first snapshot drops.
+        if let Some(old) = previous.replace(target.clone()) {
+            assert_eq!(&old, target);
+        }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
     for surface in [source, after] {
         assert_eq!(crate::render::objects::tests::call!(surface.object, 0x10), 0);
@@ -194,6 +205,7 @@ fn raw_guides_preserve_depth_and_reject_mismatched_gpu_stamps() {
     let size = [643, 361];
     let base = raw::empty_guides(device, size);
     let passes = Passes::new(device).expect("raw PSOs");
+    passes.resize(|| Some(size));
     let targets = [34, 42, 28, 41, 17, 61, 61, 40].map(|format| {
         let shape = shape(size, format, if format == 40 { DEPTH } else { TARGET });
         let id = api::plain(shape, 0);
@@ -216,17 +228,18 @@ fn raw_guides_preserve_depth_and_reject_mismatched_gpu_stamps() {
         [(0.0, false, false, 0), (0.25, false, false, 1), (0.0, true, false, 1), (0.0, false, true, 0)]
     {
         let mut converted = None;
+        let flight = dlss::raw::Flight::default();
         gpu.run(|list| {
             // SAFETY: the heaps and all reserved descriptors live through this fence.
             unsafe { list.SetDescriptorHeaps(&views.heaps()) };
-            let ticket = Arc::new(dlss::raw::Ticket::default());
+            let ticket = flight.ticket.clone();
             let frame = Frame::now(2);
             let context = raw::Context { device, views: &views, frame };
             let snapshot = |index: usize| {
                 let (object, tex) = &targets[index];
                 Surface::checked(*object, tex.clone(), None, false)
                     .unwrap()
-                    .snapshot(device, list)
+                    .snapshot(&passes, list, &ticket)
                     .unwrap()
             };
             let distance = snapshot(0);
@@ -242,7 +255,7 @@ fn raw_guides_preserve_depth_and_reject_mismatched_gpu_stamps() {
                 hit: distance.clone(),
                 owners: owners.clone(),
             };
-            let stamp = passes.stamp(device, list, &camera(sample_jitter), size).unwrap();
+            let stamp = passes.stamp(list, &camera(sample_jitter), size, &ticket).unwrap();
             if crossed_present {
                 passes.next_frame(list);
             }
@@ -311,6 +324,7 @@ fn raw_guides_preserve_depth_and_reject_mismatched_gpu_stamps() {
             assert!(convert(request, &targets[3].1).is_err());
             converted = Some(convert(request, &depth).unwrap());
         });
+        flight.complete();
         let guides = converted.unwrap();
         let guide = guides.raw.as_ref().unwrap();
         assert_eq!(mismatch(&guide.mismatch), expected);

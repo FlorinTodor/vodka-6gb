@@ -229,12 +229,13 @@ impl<'a> Capture<'a> {
     }
 
     fn freeze(&mut self, surface: Surface) -> Option<Frozen> {
+        let passes = raw::passes()?;
         let list = self.rec.list();
         let range = Range::whole(&surface.tex);
         self.rec.tracker.visit(&surface.tex, range);
         self.rec.tracker.memory();
         self.rec.tracker.emit(&list);
-        let frozen = surface.snapshot(&self.rec.r.device, &list);
+        let frozen = surface.snapshot(passes, &list, &self.list);
         self.rec.tracker.after_visit(&surface.tex, range);
         let frozen = frozen.ok()?;
         // The cache can be evicted by a resize or new capture before this
@@ -259,10 +260,10 @@ impl<'a> Capture<'a> {
         let distance = self.freeze(distance)?;
         let owners = self.freeze(owners)?;
         let stamp = raw::passes()?.stamp(
-            &self.rec.r.device,
             &self.rec.list(),
             &camera,
             self.size,
+            &self.list,
         )
         .ok()?;
         let data = Trace {
@@ -451,7 +452,7 @@ impl<'a> Capture<'a> {
         self.rec.tracker.memory();
         self.rec.tracker.emit(&list);
         let first = self.rec.ring_slots(8);
-        let result = passes.resolve(&self.rec.r.views, &list, first, size, &reads, &outputs, &source);
+        let result = passes.resolve(&self.rec.r.views, &list, first, size, &reads, &outputs, &source, &self.list);
         for input in reads.iter().chain(&outputs[..count]) {
             self.rec
                 .tracker

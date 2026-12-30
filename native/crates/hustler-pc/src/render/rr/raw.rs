@@ -134,13 +134,16 @@ impl<T> RawPool<T> {
                     Err(AllocationError::OutOfMemory) => {
                         let retired = {
                             let mut idle = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            if epoch != Some(idle.epoch) {
+                                return Err(AllocationError::OutOfMemory);
+                            }
                             std::mem::take(&mut idle.items)
                         };
                         if retired.is_empty() {
                             return Err(AllocationError::OutOfMemory);
                         }
                         // Release idle resources before the one retry. Keep the
-                        // original epoch even if a resize raced either allocation.
+                        // original epoch even if a resize races the retry.
                         drop(retired);
                         create()?
                     }
@@ -514,6 +517,39 @@ mod pool_tests {
         assert_eq!(calls, 2);
         drop(late);
         assert_eq!(count(&pool), 0);
+    }
+
+    #[test]
+    fn a_resize_during_the_first_oom_does_not_drain_or_retry_the_new_epoch() {
+        let pool = pool();
+        let work = Flight::default();
+        work.complete();
+        let mut calls = 0;
+        let result = pool.checkout(TEXTURE, &work.ticket, || {
+            calls += 1;
+            pool.resize(|| None);
+            pool.resize(|| Some(SIZE));
+            let fresh = pool.checkout(BUFFER, &work.ticket, || Ok((44, 8 * MIB))).unwrap();
+            drop(fresh);
+            Err(E_OUTOFMEMORY.into())
+        });
+        assert_eq!(result.err(), Some(AllocationError::OutOfMemory));
+        assert_eq!(calls, 1);
+        assert_eq!(idle_ids(&pool), [44]);
+
+        // An inactive checkout (epoch = None) must also leave an active pool intact on OOM.
+        let inactive_pool = RawPool::new();
+        let mut inactive_calls = 0;
+        let inactive_result = inactive_pool.checkout(TEXTURE, &work.ticket, || {
+            inactive_calls += 1;
+            inactive_pool.resize(|| Some(SIZE));
+            let fresh = inactive_pool.checkout(BUFFER, &work.ticket, || Ok((77, 8 * MIB))).unwrap();
+            drop(fresh);
+            Err(E_OUTOFMEMORY.into())
+        });
+        assert_eq!(inactive_result.err(), Some(AllocationError::OutOfMemory));
+        assert_eq!(inactive_calls, 1);
+        assert_eq!(idle_ids(&inactive_pool), [77]);
     }
 
     #[test]

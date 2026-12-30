@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.5 - Fixes for crashes and growing memory use
+
+All fixes in this version are by **Sinkleberg**, who also ran them for six hours against 1.1.4.
+
+- **Native, a crash right after the shader preparation:** the game found no room at low memory addresses when they were split into small pieces. It now looks for smaller ones too ([#920](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/920), reported in [#900](https://git.gtahub.st/ClemEsBot1/vodka-continued/issues/900)).
+- **Native, video memory that grew during play:** raw reflections made new buffers for every frame ([#932](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/932)), Ray Reconstruction and Frame Warp kept what they no longer used ([#912](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/912), [#934](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/934)), and moving textures together could promise the same free space twice ([#933](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/933)).
+- **Native, a copy to the card whose end was never reported** keeps its memory until it is safe to free ([#913](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/913)). This may be one cause of the graphics card stopping, but that is not proven.
+- **Legacy, less memory taken in the background:** shaders that were skipped at the start are loaded only while 1.5 GB is free, before 1 GB, and go on from 1.75 GB after a pause ([#935](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/935)).
+- **Native, better reports when the graphics card stops:** the exact reason, the free memory and what the driver kept, without names of files or accounts, and a log line at least once a minute ([#914](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/914), [#918](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/918)).
+- **Native, to try out:** moving unused pictures out of a full card (`LARP_PC_IDLE_TARGETS=1`, off by default) copies them on its own queue and skips those that do not fit ([#849](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/849)).
+
+**Still open:** the graphics card stopping in Native after 20 to 50 minutes is not known to be fixed. **Settings → Graphics → Renderer → Legacy** avoids it.
+
 ## 1.1.4 - Native is the default, multiplayer, and path tracing as an experiment
 
 This version includes everything from the three betas below. New since Beta 3:

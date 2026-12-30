@@ -8,9 +8,12 @@
 //! and a small page file. They are noted here and made in play, a few at a
 //! time and only while no other pipeline is wanted.
 //!
-//! The reserve in play is smaller. The game's own large allocations are over,
-//! and a pipeline that was drawn before takes this memory at its first draw
-//! anyway, some 30 KB. Pipelines never drawn keep the start's rule.
+//! The reserve in play is smaller than the start's 2 GiB floor because the
+//! game's own large allocations are over and a pipeline drawn before takes this
+//! memory at its first draw anyway, some 30 KB. It stays at 1.5 GiB instead of
+//! 1 GiB to leave extra margin against running low on commit headroom, pausing
+//! below 1.5 GiB and resuming only once both commit headroom and available RAM
+//! reach 1.75 GiB.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,9 +22,9 @@ use std::time::{Duration, Instant};
 
 use super::{NOT_QUEUED, PEAK, Pending, QUEUE, QUEUED, TIER_DRAWN, WAITING, WORKERS, Work, headroom};
 
-/// None are made with less commit or RAM free than this,
-const FLOOR: u64 = 1 << 30;
-/// and after a pause only from here on.
+/// Minimum headroom to queue or keep a deferred pipeline.
+const FLOOR: u64 = 1536 << 20;
+/// Require a margin before queuing again after a pause.
 const RESUME: u64 = FLOOR + (256 << 20);
 /// At most so many are queued at once, every time the queue is found empty
 /// (four times a second). Fewer than show the banner.
@@ -43,8 +46,10 @@ pub(super) fn phases_built() {
 pub(super) const NO: u8 = 0;
 /// left out at the start and not noted yet,
 const LEFT_OUT: u8 = 1;
-/// or queued from here.
+/// queued from here,
 const AGAIN: u8 = 2;
+/// or refused by a worker during a deferred retry; pause until RESUME on re-note.
+const PAUSED_OUT: u8 = 3;
 
 static MADE: AtomicU64 = AtomicU64::new(0);
 
@@ -66,7 +71,9 @@ pub(super) fn keeps(p: &Pending) -> Option<bool> {
 /// Memory did not allow to keep `p`.
 pub(super) fn left_out(p: &Pending) {
     if p.preload_tier() == TIER_DRAWN && super::drawn_preload_floor().is_some() && enabled() {
-        p.later.store(LEFT_OUT, Ordering::Relaxed);
+        if p.later.compare_exchange(AGAIN, PAUSED_OUT, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            let _ = p.later.compare_exchange(NO, LEFT_OUT, Ordering::Relaxed, Ordering::Relaxed);
+        }
     }
 }
 
@@ -96,6 +103,19 @@ impl Later {
         }
         batch
     }
+
+    fn note_state(&mut self, p: &Arc<Pending>, state: u8) {
+        match state {
+            LEFT_OUT if wanted(p) => self.list.push_back(Arc::downgrade(p)),
+            PAUSED_OUT => {
+                self.paused = true;
+                if wanted(p) {
+                    self.list.push_back(Arc::downgrade(p));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 static LATER: Mutex<Later> = Mutex::new(Later::new());
@@ -108,7 +128,8 @@ fn wanted(p: &Pending) -> bool {
 /// A worker is through with `p`.
 pub(super) fn note(p: &Arc<Pending>) {
     match p.later.swap(NO, Ordering::Relaxed) {
-        LEFT_OUT if wanted(p) => LATER.lock().unwrap_or_else(|e| e.into_inner()).list.push_back(Arc::downgrade(p)),
+        LEFT_OUT if wanted(p) => LATER.lock().unwrap_or_else(|e| e.into_inner()).note_state(p, LEFT_OUT),
+        PAUSED_OUT => LATER.lock().unwrap_or_else(|e| e.into_inner()).note_state(p, PAUSED_OUT),
         AGAIN if p.made.get().is_some() => {
             MADE.fetch_add(1, Ordering::Relaxed);
         }
@@ -188,6 +209,21 @@ mod tests {
     }
 
     #[test]
+    fn deferred_pipelines_pause_below_one_and_a_half_gib_and_resume_with_256_mib_to_spare() {
+        let floor = 1536 << 20;
+        let resume = 1792 << 20;
+        let p = drawn();
+        let mut later = Later::new();
+        later.list.push_back(Arc::downgrade(&p));
+
+        for free in [floor - 1, floor, floor + (128 << 20), resume - 1] {
+            assert!(later.next(Some(free)).is_empty(), "{free} bytes free");
+        }
+        let batch = later.next(Some(resume));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &p)));
+    }
+
+    #[test]
     fn what_a_draw_asked_for_or_is_gone_is_passed_over() {
         let (asked, gone, kept) = (drawn(), drawn(), drawn());
         let mut later = Later::new();
@@ -241,5 +277,57 @@ mod tests {
         unseen.preload_tier.store(super::super::TIER_NO_DEPTH_SHADOW, Ordering::Relaxed);
         left_out(&unseen);
         assert_eq!(unseen.later.load(Ordering::Relaxed), NO);
+    }
+
+    #[test]
+    fn worker_refusal_pauses_deferred_retries_until_resume() {
+        let p = drawn();
+        p.later.store(AGAIN, Ordering::Relaxed);
+        left_out(&p);
+        assert_eq!(p.later.load(Ordering::Relaxed), PAUSED_OUT);
+        // A second refusal before note() runs (e.g. from a racing worker) must keep PAUSED_OUT.
+        left_out(&p);
+        assert_eq!(p.later.load(Ordering::Relaxed), PAUSED_OUT);
+
+        let mut later = Later::new();
+        later.note_state(&p, p.later.swap(NO, Ordering::Relaxed));
+        assert!(later.paused);
+        assert!(later.next(Some(FLOOR)).is_empty());
+        assert!(later.next(Some(FLOOR + (128 << 20))).is_empty());
+        let batch = later.next(Some(RESUME));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &p)));
+        assert!(!later.paused);
+    }
+
+    #[test]
+    fn startup_omission_stays_unpaused_and_starts_at_floor() {
+        let p = drawn();
+        left_out(&p);
+        assert_eq!(p.later.load(Ordering::Relaxed), LEFT_OUT);
+
+        let mut later = Later::new();
+        later.note_state(&p, p.later.swap(NO, Ordering::Relaxed));
+        assert!(!later.paused);
+        let batch = later.next(Some(FLOOR));
+        assert!(matches!(batch.as_slice(), [only] if Arc::ptr_eq(only, &p)));
+    }
+
+    #[test]
+    fn simultaneous_draw_skips_requeue_on_worker_refusal_while_pausing_background() {
+        let p = drawn();
+        p.later.store(AGAIN, Ordering::Relaxed);
+        left_out(&p);
+        assert_eq!(p.later.load(Ordering::Relaxed), PAUSED_OUT);
+        // A second refusal before note() runs (e.g. from a racing worker) must keep PAUSED_OUT.
+        left_out(&p);
+        assert_eq!(p.later.load(Ordering::Relaxed), PAUSED_OUT);
+
+        // Concurrent real draw claims the pipeline before the worker finishes noting it.
+        p.asked.store(42, Ordering::Relaxed);
+        let mut later = Later::new();
+        later.note_state(&p, p.later.swap(NO, Ordering::Relaxed));
+        assert!(later.paused);
+        assert!(later.list.is_empty());
+        assert!(later.next(Some(RESUME)).is_empty());
     }
 }

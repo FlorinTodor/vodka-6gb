@@ -7,7 +7,8 @@
 //! page stays. But only where a list is open at that moment, which one always was; with our lists in place of its own a segment often ends
 //! without one, and each time the context would take another allocator on the same page.
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::fmt::Write;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 
 use super::engine::{block, rva};
 use crate::title::get;
@@ -65,15 +66,57 @@ impl Kept {
     }
 }
 
+const QUEUES: [&str; 2] = ["graphics", "compute"];
+
+struct Samples {
+    least: AtomicU32,
+    zero_hits: AtomicU64,
+    first_zero_ms: AtomicU64,
+    zero_episodes: AtomicU64,
+    zero_run: AtomicU64,
+    longest_zero_run: AtomicU64,
+}
+
+impl Samples {
+    const fn new() -> Self {
+        Self {
+            least: AtomicU32::new(u32::MAX),
+            zero_hits: AtomicU64::new(0),
+            first_zero_ms: AtomicU64::new(u64::MAX),
+            zero_episodes: AtomicU64::new(0),
+            zero_run: AtomicU64::new(0),
+            longest_zero_run: AtomicU64::new(0),
+        }
+    }
+
+    fn note(&self, kind: &'static str, frame: u64, ms: u64, free: u32, total: u32) {
+        self.least.fetch_min(free, Relaxed);
+        if free != 0 {
+            self.zero_run.store(0, Relaxed);
+            return;
+        }
+        // There may never be another frame to trigger the periodic report.
+        if self.first_zero_ms.compare_exchange(u64::MAX, ms, Relaxed, Relaxed).is_ok() {
+            tracing::warn!(kind, ms, frame, free, total, "PC renderer: first empty allocator queue");
+        }
+        let run = self.zero_run.fetch_add(1, Relaxed) + 1;
+        if run == 1 {
+            self.zero_episodes.fetch_add(1, Relaxed);
+        }
+        self.longest_zero_run.fetch_max(run, Relaxed);
+        self.zero_hits.fetch_add(1, Release);
+    }
+}
+
 /// How many objects the engine has left, by kind of queue.
 pub(super) struct Left {
     base: usize,
-    least: [AtomicU32; 2],
+    samples: [Samples; 2],
 }
 
 impl Left {
     pub(super) fn new(base: usize) -> Left {
-        Left { base, least: [const { AtomicU32::new(u32::MAX) }; 2] }
+        Left { base, samples: [const { Samples::new() }; 2] }
     }
 
     /// Goes through the free ones, which the engine chains by number. (Others take and give meanwhile: the count is about right.)
@@ -99,11 +142,11 @@ impl Left {
 
     /// # Safety
     /// As [`Self::free`].
-    pub(super) unsafe fn look(&self) {
-        for (kind, least) in self.least.iter().enumerate() {
+    pub(super) unsafe fn look_at(&self, frame: u64, ms: u64) {
+        for (kind, samples) in self.samples.iter().enumerate() {
             // SAFETY: the caller's.
-            if let Some((n, _)) = unsafe { self.free(kind) } {
-                least.fetch_min(n, Relaxed);
+            if let Some((free, total)) = unsafe { self.free(kind) } {
+                samples.note(QUEUES[kind], frame, ms, free, total);
             }
         }
     }
@@ -113,10 +156,23 @@ impl Left {
     pub(super) unsafe fn line(&self) -> String {
         // SAFETY: the caller's.
         let of = [0, 1].map(|k| match unsafe { self.free(k) } {
-            Some((n, all)) => format!("{n} of {all} free, {} at the least", self.least[k].load(Relaxed)),
+            Some((n, all)) => format!("{n} of {all} free, {} at the least", self.samples[k].least.load(Relaxed)),
             None => "none".into(),
         });
-        format!("the engine's allocators: graphics {}; compute {}; {} stayed over a segment's end", of[0], of[1], STAYED.load(Relaxed))
+        let mut line = format!(
+            "the engine's allocators: graphics {}; compute {}; {} stayed over a segment's end; free is live, minima and zero counts are sampled",
+            of[0], of[1], STAYED.load(Relaxed)
+        );
+        for (name, samples) in QUEUES.iter().zip(&self.samples) {
+            let hits = samples.zero_hits.load(Acquire);
+            if hits != 0 {
+                let first = samples.first_zero_ms.load(Relaxed) as f64 / 1000.0;
+                let episodes = samples.zero_episodes.load(Relaxed);
+                let longest = samples.longest_zero_run.load(Relaxed);
+                let _ = write!(line, "; {name} zero_hits={hits} first_zero_s={first:.3} zero_episodes={episodes} longest_zero_run={longest}");
+            }
+        }
+        line
     }
 }
 
@@ -184,6 +240,36 @@ mod tests {
     }
 
     #[test]
+    fn zero_samples_keep_the_first_time_per_queue_after_recovery() {
+        let mut objects = [[0u32; 12]; 1];
+        objects[0][11] = 1;
+        let mut image = [0u64; 24];
+        let base = (image.as_mut_ptr() as usize).wrapping_sub(rva::OBJECTS_NUMBER);
+        let left = Left::new(base);
+        // SAFETY: both queue records and their one object are in the test's memory.
+        unsafe {
+            ((base + rva::OBJECTS_NUMBER) as *mut u32).write(1);
+            let queue = |k: usize| (base + rva::OBJECTS[k]) as *mut [usize; 2];
+            queue(0).write([objects.as_ptr() as usize, 1]);
+            left.look_at(1, 0);
+            assert_eq!(left.samples[1].first_zero_ms.load(Relaxed), u64::MAX);
+            let line = left.line();
+            assert!(line.contains("graphics zero_hits=1 first_zero_s=0.000"), "{line}");
+            assert!(!line.contains("compute zero_hits"), "{line}");
+            queue(0).write([objects.as_ptr() as usize, 0]);
+            queue(1).write([objects.as_ptr() as usize, 1]);
+            left.look_at(2, 1250);
+            queue(0).write([objects.as_ptr() as usize, 1]);
+            left.look_at(3, 2500);
+            queue(1).write([objects.as_ptr() as usize, 0]);
+            left.look_at(4, 4000);
+            let line = left.line();
+            assert!(line.contains("graphics zero_hits=3 first_zero_s=0.000 zero_episodes=2 longest_zero_run=2"), "{line}");
+            assert!(line.contains("compute zero_hits=2 first_zero_s=1.250 zero_episodes=1 longest_zero_run=2"), "{line}");
+        }
+    }
+
+    #[test]
     fn the_free_ones_are_counted() {
         let mut objects = [[0u32; 12]; 5];
         // 3 is free first, then 1 and 4; 5 is the end.
@@ -202,14 +288,15 @@ mod tests {
         let left = Left::new(base.wrapping_sub(rva::OBJECTS_NUMBER));
         // SAFETY: the variables are there, by this base.
         unsafe {
-            left.look();
+            left.look_at(1, 0);
             (of(rva::OBJECTS[0]) as *mut [usize; 2]).write([objects.as_ptr() as usize, 1]);
             assert_eq!(left.free(0), Some((2, 5)));
-            left.look();
+            left.look_at(2, 10);
             (of(rva::OBJECTS[0]) as *mut [usize; 2]).write([objects.as_ptr() as usize, 3]);
-            left.look();
+            left.look_at(3, 20);
             let line = left.line();
             assert!(line.contains("graphics 3 of 5 free, 2 at the least; compute none"), "{line}");
+            assert!(!line.contains("zero_hits"), "{line}");
         }
     }
 }

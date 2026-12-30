@@ -8,9 +8,12 @@
 //! and a small page file. They are noted here and made in play, a few at a
 //! time and only while no other pipeline is wanted.
 //!
-//! In play we keep the same 2 GiB reserve as the default at startup for
-//! previously drawn pipelines. If either commit headroom or available RAM
-//! falls below it, new batches wait until both reach 2.25 GiB.
+//! The reserve in play is smaller than the start's 2 GiB floor because the
+//! game's own large allocations are over and a pipeline drawn before takes this
+//! memory at its first draw anyway, some 30 KB. It stays at 1.5 GiB instead of
+//! 1 GiB to leave extra margin against running low on commit headroom, pausing
+//! below 1.5 GiB and resuming only once both commit headroom and available RAM
+//! reach 1.75 GiB.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +23,7 @@ use std::time::{Duration, Instant};
 use super::{NOT_QUEUED, PEAK, Pending, QUEUE, QUEUED, TIER_DRAWN, WAITING, WORKERS, Work, headroom};
 
 /// Minimum headroom to queue or keep a deferred pipeline.
-const FLOOR: u64 = 2 << 30;
+const FLOOR: u64 = 1536 << 20;
 /// Require a margin before queuing again after a pause.
 const RESUME: u64 = FLOOR + (256 << 20);
 /// At most so many are queued at once, every time the queue is found empty
@@ -188,9 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn deferred_pipelines_pause_below_two_gib_and_resume_with_256_mib_to_spare() {
-        let floor = 2 << 30;
-        let resume = 2304 << 20;
+    fn deferred_pipelines_pause_below_one_and_a_half_gib_and_resume_with_256_mib_to_spare() {
+        let floor = 1536 << 20;
+        let resume = 1792 << 20;
         let p = drawn();
         let mut later = Later::new();
         later.list.push_back(Arc::downgrade(&p));

@@ -26,6 +26,28 @@ function fixture() {
 }
 const inputs = html => html.match(/<input[^>]*>/g) ?? []
 
+test('verified versions follow the VISE and NativeQuit rows without changing their toggle keys', () => {
+  const list = fixture()
+  const plugin = { name: 'nativeQUIT.asi', enabled: false, conflict: false }
+  list.vise.plugins.push(plugin)
+  list.quitGame = { installed: true, enabled: false, ownVise: false, viseVersion: '0.9.9', nativeQuitVersion: '0.4.3' }
+  const render = () => renderMods(list, '', false, false)
+  const html = render()
+  assert.match(html, /<bdi>VISE 0\.9\.9<\/bdi>/)
+  assert.match(html, /<bdi>nativeQUIT\.asi 0\.4\.3<\/bdi>/)
+  assert.match(html, /<bdi>vise-luau\.asi<\/bdi>/)
+  assert.ok(html.includes(encodeURIComponent(JSON.stringify({ kind: 'plugin', name: plugin.name }))))
+  list.quitGame.viseVersion = null
+  assert.match(render(), /<bdi>VISE<\/bdi>/)
+  assert.match(render(), /nativeQUIT\.asi 0\.4\.3/)
+  plugin.conflict = true
+  assert.doesNotMatch(render(), /0\.4\.3/)
+  plugin.conflict = false
+  list.quitGame.nativeQuitVersion = null
+  assert.match(render(), /<bdi>nativeQUIT\.asi<\/bdi>/)
+  assert.doesNotMatch(render(), /VISE \d|nativeQUIT\.asi \d/)
+})
+
 test('GitHub actions are separate from switches and only available on managed files', () => {
   const list = fixture()
   const path = list.mods[0].path

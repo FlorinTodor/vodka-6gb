@@ -16,7 +16,7 @@ export type Language =
   | 'ja'
   | 'ko'
   | 'vi'
-export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Multiplayer' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'buttons' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -38,6 +38,9 @@ export interface Paths {
 
 export interface LaunchOptions {
   console: string
+  renderer: 'normal' | 'native'
+  resizableBar: boolean
+  pathTracing: boolean
   resolution: string
   skipIntro: boolean
   streamBudget: number | null
@@ -160,6 +163,7 @@ export interface RuntimeStatus {
 }
 
 export interface Bootstrap {
+  nativePlay?: boolean
   platform: PlatformFacts
   startupStatus: import('./api/diagnostics').DiagnosticStatus | null
   firstRun: boolean
@@ -206,6 +210,8 @@ export interface GameDisplay {
 }
 
 export interface Hardware {
+  /** Local Native cache override, in MiB. Zero disables retention. */
+  nativeKeptTexturesMb?: number
   /** Of the display the game opens on. */
   displayWidth?: number
   displayHeight?: number
@@ -215,6 +221,8 @@ export interface Hardware {
   gpu: string | null
   vendorId: number | null
   vramBytes: number | null
+  /** Absent where it is not known. */
+  resizableBar?: boolean
   driverVersion?: string
   additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
@@ -222,11 +230,17 @@ export interface Hardware {
 }
 
 export interface ProcessStatus {
+  native?: boolean
+  nativeMenuKey?: string
+  nativeMenuPending?: boolean
   kind: ProcessKind
   active: boolean
   message: string
   done: number | null
   total: number | null
+  /** The game is to start in this run, but shaders are being prepared for it first. */
+  preparing?: boolean
+  waitingForGame?: boolean
   failed: boolean
   cancelled: boolean
   startupError: 'agility' | 'gameBuild' | 'enhancedBarriers' | { d3d12: number } | null

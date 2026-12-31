@@ -159,11 +159,24 @@ Open **System → Health → PC recommendations** to check the page file, GPU se
 
 To play with saves from LarpCity or another VODKA folder, open **Saves**. **Use this folder** switches to them without copying anything. **Import** copies them, and only while your current folder has no saves.
 
+### Native and Legacy renderer
+
+**Settings → Graphics → Renderer** switches between **Native** and **Legacy**, which was called **Normal** before 1.1.4 Beta 3. In that beta, new installations with a GeForce RTX or Radeon RX 9000 card start on Native. If you already play, the launcher asks you once. Native draws straight from the game's own data. In our city flight without DLSS it reached 65 instead of 60 FPS on an RTX 4070 SUPER that was told to use 8 GB, with about 0.2 GB more video memory. One PC and one route, so yours will differ.
+
+- **It needs** Windows 10 22H2 or newer and a card with mesh shaders and DXR 1.1. Radeon RX 6000 and RX 7000 cards are not open yet. Two players ran it on RX 9000 cards without a hang. Before Windows 11 24H2 it uses the Direct3D that comes with VODKA. If something is missing, the launcher's log says what.
+- **Resizable BAR** is used if it is on in your BIOS. Without it native keeps that data in normal memory, which is new and not measured yet. You can turn it off under **Settings → Advanced → Resizable BAR**, for both renderers.
+- **Graphics options** depend on the card, display and installed runtimes. Use F10 to check which options are available.
+- **The first start takes long.** Native prepares its own shaders and then opens the game once to find out which ones it needs. Go through the menu and start the story. The game closes by itself, prepares the rest and opens again. Let that window finish: with **Play now** the game can stand still for a long time.
+- **Your saves and settings are the same** in both. The launcher copies the saves before native starts, if they changed since the last copy. You find the copies under **Saves**.
+- Its shaders and logs are in the folder `native` inside the shader cache folder.
+
+It comes from Hustler by CoinTosser and contributors and was brought here by Ibn_razzi ([#340](https://git.gtahub.st/ClemEsBot1/vodka-continued/pulls/340)). See [its notes](../native/README.md).
+
 ### Crash reports
 
 At the first start, the launcher asks whether it may send a report when the game crashes. **Nothing is sent without a yes**, and closing the question counts as a no. Change the answer at any time under **Settings → Launcher → Send crash reports**. **Send a report** beside it sends one report by hand, with a few words of yours if you like.
 
-A report is the same text as **Copy diagnostics**, and you can read it before you agree: graphics card, processor, memory, Windows version, launcher and game settings, and the last lines of the log. User names, folder paths and network addresses are removed first. Saves, screenshots, mod files and memory dumps are never sent. Closing the game with Alt+F4 or ending it in Task Manager is no crash and sends nothing.
+A report is the same text as **Copy diagnostics**, and you can read it before you agree: graphics card, processor, memory, Windows version, launcher and game settings, a short summary of the frame rate and video memory of the last session, and the last lines of the log. User names, folder paths and network addresses are removed first. Saves, screenshots, mod files and memory dumps are never sent. Closing the game with Alt+F4 or ending it in Task Manager is no crash and sends nothing.
 
 Reports go through a relay at Cloudflare to a private channel of the developers. The [relay](../relay/README.md) keeps nothing and does not pass on your network address. You get a report number; mention it if you want your report deleted. Builds without a relay address do not offer reports.
 
@@ -174,6 +187,8 @@ Open **Mods → Folders** in the launcher and select **Open folder**. Copy trust
 Use **Mods → New profile** to start with all switches off. Enable the mods you want and their loaders. Luau scripts need both VISE and the `vise-luau.asi` plugin. Select a profile to restore its native mods, VISE loader, plugins and scripts. Changes save automatically. A new file added to an existing mod folder starts in the active profile. Enable it in other profiles as needed. A newly selected folder or newly installed loader keeps its live switches until you save a selection for it. The folders and mod data are shared. Local selections stay in `mod-profiles.json` when an older launcher saves its settings. After an interrupted switch, use **Restore mod profile** before switching again. Deleting a profile returns to **Default** and keeps the files.
 
 Close the game before switching mods on or off. The next launch uses the enabled files. Check **System → Logs** for load errors. The optional extra folder is searched first. Duplicate names can be skipped, and ViceHook manages nearby ASI files.
+
+The desktop launcher's **Mods** page applies to both renderers. Native loads the selected DLL and ASI files on play, after shader collection. A mod that depends on the Legacy executable may be incompatible with Native. Only enable code you trust. Standalone Native users can [choose their own mod folder](../native/README.md#standalone-mods).
 
 **Native mods** and **VISE** are separate. Disabling native mods leaves VISE active. If VISE is installed, manage its loader, plugins and scripts in its own section. Mods that come as one folder with a `vise.mod.json` belong in the `packages` folder beside the scripts folder. They appear under **Packages** and need a VISE version that loads them. Luau scripts need `vise-luau.asi`. The launcher leaves conflicting files alone.
 
@@ -347,7 +362,7 @@ Optional environment variables for troubleshooting are listed below. Set them in
 | `LARP_HIT_RECORD_ENDS=0` | On by default. In the programs that look up what a reflection or light ray hit, lists of 64-byte records (including batch paint records) are bound as bounded views so reads past a single-record view return zero as on the console. Setting `0` (or `off`/`false`/`no`) restores unbounded heap-offset reads, where an object seen in a reflection can flash another colour. Runtime-only; does not rebuild shaders or pipelines. |
 | `LARP_PLACE_VALUES=0` | Disable an optimization that lets some Radeon compute shaders reuse calculations across branches. Changing this setting can make VODKA prepare shaders and pipelines again. |
 | `LARP_HELPER_AT_ENTRY` | Set to `0` to disable the early helper-lane check used by five pixel shaders on native RDNA 3 drivers. Changing this setting can make VODKA prepare shaders and pipelines again. |
-| `LARP_SCRIPT_GUARD=0` | Disable recovery from two known script crashes on game version 1.0.2.1. Use this only to reproduce a crash. |
+| `LARP_SCRIPT_GUARD=0` | Disable recovery from three known script crashes on game version 1.0.2.1. Use this only to reproduce a crash. |
 | `LARP_RR_SPECULAR_MOTION=0` | Stop generating motion vectors for reflections when DLSS Ray Reconstruction is active. |
 | `LARP_STREAM_SPEED_RULE` | Experimental. At driving speed, `title` (default) keeps the game's limit on texture upgrades, `soft` relaxes it when memory and the loading queue have room, and `off` removes it. |
 | `LARP_STREAM_SCORE=1` | Log how long texture updates take and how long detail is held back. Search for `stream score`. |
@@ -357,10 +372,11 @@ Optional environment variables for troubleshooting are listed below. Set them in
 | `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |
 | `LARP_THIN_PRIORITY=normal-unthrottled` | Keep translator threads at normal priority while requesting the same Windows power policy as the default demand mode. Use this to test priority inheritance separately from power throttling. |
 | `LARP_REFLEX_CPU_SLEEP=always` | Let Reflex delay every game tick when it runs directly through the NVIDIA driver. By default (`auto`), VODKA skips that delay and pauses the driver's low latency mode while the processor limits the frame rate and the driver reports idle GPU time, and restores both when the GPU becomes the limit or the driver gives no report. `never` also skips it when the GPU is the limit. Frame generation keeps the delay in every mode. Has no effect when Reflex runs through Streamline. See [which Reflex setting applies](#which-reflex-setting-applies). |
-| `LARP_D3D12_BG_MODE=commit` | Experimental, for NVIDIA cards that crash with DLSS frame generation. Asks the driver to finish measuring and rebuilding shaders in the background. Same FPS in our tests. Not known yet whether it stops the crash. |
+| `LARP_D3D12_BG_MODE=commit` | Asks the graphics driver to finish its background shader work. Beta 3 of 1.1.2 did so on NVIDIA cards against crashes with DLSS frame generation, but they came as often as before. Try driver 617.42 instead. |
 | `LARP_DRIVER_CORES=2` | Experimental. During play, the graphics driver's shader compiler threads share this many processors, so that they compete less with the game on CPUs with few cores. Loading screens use all of them. Off by default. |
 | `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
 | `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental. Allow up to four times as many texture requests per frame after two slow frames. Keeps the game's page budget and returns to normal under RAM or VRAM pressure. Off by default. |
+| `LARP_PRELOAD_LATER=0` | Leave out for the run the prepared shaders that the start skipped for want of memory. By default those drawn in earlier sessions are loaded in play while 1.5 GB is free, and resume at 1.75 GB after a pause. |
 | `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
 | `LARP_D3D12_BG_MODE=no-work` | For [NVIDIA crash #1176](https://git.gtahub.st/github/skuza-oss--vodka/issues/1176) on Windows with Developer Mode already enabled, set this before starting the launcher. After startup pipelines drain, look for `D3D12 background processing mode applied` in the log. This stops new D3D12 background shader recompiles and may reduce performance. Remove the variable and restart the launcher to undo it. |
 | `LARP_LAZY_PIPELINES=1` | Skip replay of the full pipeline list. Compute, bake, cull and previously used graphics pipelines still load at startup. Leave Lazy Pipeline Compilation off for the smoothest first visit to a scene. |
@@ -429,7 +445,7 @@ VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its ups
 - **[YCX81](https://git.gtahub.st/github/skuza-oss--vodka/pulls/1327)** contributed launcher diagnostics for fatal missing imports.
 - **[CreativeNa](https://git.gtahub.st/github/skuza-oss--vodka/issues/1323)** reported a compiler compatibility problem in two replacement shaders.
 - **[VGLALALA](https://git.gtahub.st/github/VGLALALA--vodka-rdna/pulls/63)** identified five pixel shaders for the optional Radeon discard workaround.
-- **[joshdude/PengVIn](https://git.gtahub.st/joshdude/PengVIn)** (GPL-3.0-or-later) provided the basis for Linux PCIe and Resizable BAR diagnostics, log search that ignores ANSI escape sequences, and the sharded texture layout cache.
+- **[joshdude/PengVIn](https://git.gtahub.st/joshdude/PengVIn)** (GPL-3.0-or-later) provided the basis for Linux PCIe and Resizable BAR diagnostics, log search that ignores ANSI escape sequences, the sharded texture layout cache, and the mouse cursor on the weapon wheel with its measured boxes.
 - **[larp-more-better](https://github.com/larp-more-better/larp-more-better)** (GPL-3.0-or-later): **EmanuelErnesto** provided single-pass mip-0 detiling and direct plain-file DirectStorage reads (larp-more-better PR #219). VODKA also adapted v0.6.3's small-buffer packing, streaming category floors and graphics presets (the latter also from recompdev/tequila v0.3.0, `49973e7`). Later ports include resource cleanup, frame timing and descriptor waits from v0.8.0.
 - **[larpalpatin/LarpCeption](https://github.com/larpalpatin/LarpCeption)** v2 (REA's `super4-gpu-only`, `35bfab6`, GPL-3.0-or-later) originated dynamic LPT scheduling with ready-phase hoisting, the lighting splits and the phase 11 scene/water/SSR split. VODKA adapted this work via **[cuddlyblanket/larp-frontier](https://git.gtahub.st/cuddlyblanket/larp-frontier)** and larp-more-better. See [Frontier's credits](https://git.gtahub.st/cuddlyblanket/larp-frontier/src/commit/2d1a38811dfb9806b04db75a51a4eaf5ba389fcc/CREDITS.md).
 - **[mythical](https://git.gtahub.st/cuddlyblanket/larp-frontier/commit/96e6ddc141e05df91d8282e8d45e2327834d3d66)** wrote the screen-space reflection ray pre-pass and idle LDS read rules in larpcity/larp #4059 (GPL-3.0-or-later). VODKA adapted the rules in `whole.rs` and `idle_lds_reads.rs` via Frontier, SousaTrashBin/larp (`959b4f0`) and [VGLALALA/vodka-rdna #39](https://git.gtahub.st/github/VGLALALA--vodka-rdna/pulls/39).
